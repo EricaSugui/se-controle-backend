@@ -1,0 +1,61 @@
+// Saída comum de todos os leitores de extrato (OFX, TXT do Itaú e, depois,
+// CSV do Nubank e Excel do BTG). A linha é evidência bancária, não um
+// lançamento: quem decide o que ela vira é a pessoa, na revisão.
+
+export type FormatoExtrato = 'ofx' | 'itau_txt';
+
+export type LinhaExtrato = {
+  /** Data em que o banco lançou o movimento (AAAA-MM-DD). */
+  dataLancamento: string;
+  /** Data real do movimento quando o banco a coloca na descrição (Pix). */
+  dataOriginal: string | null;
+  /** Valor em centavos, com sinal: negativo = saída. */
+  valorCentavos: number;
+  /** Descrição como veio no arquivo. */
+  descricao: string;
+  /** Tipo do lançamento segundo o banco (ex.: "Pagamento de fatura"). */
+  acao: string | null;
+  /** Favorecido ou pagador por extenso, quando o arquivo traz. */
+  contraparte: string | null;
+  /** Categoria técnica do banco (ex.: PIX, BOLETO, CREDIT). */
+  tipoBanco: string | null;
+  /** Identificador do banco para a transação, quando existe (FITID do OFX). */
+  fitid: string | null;
+  /** Trecho do arquivo de onde a linha saiu, sem alteração. */
+  linhaOriginal: string;
+};
+
+export type LinhaIlegivel = {
+  /** Número da linha no arquivo (TXT) ou posição da transação (OFX). */
+  posicao: number;
+  texto: string;
+  motivo: string;
+};
+
+export type LeituraExtrato = {
+  formato: FormatoExtrato;
+  periodo: { inicio: string; fim: string } | null;
+  /** Código do banco e final da conta, para conferir a conta escolhida. */
+  conta: { banco: string | null; finalConta: string | null };
+  linhas: LinhaExtrato[];
+  /** Linhas de saldo descartadas (não são movimentos). */
+  totalSaldos: number;
+  ilegiveis: LinhaIlegivel[];
+};
+
+export type LinhaComChave = LinhaExtrato & {
+  descricaoNormalizada: string;
+  ordinal: number;
+  chaveNatural: string;
+};
+
+export type ExtratoLido = Omit<LeituraExtrato, 'linhas'> & { linhas: LinhaComChave[] };
+
+export class FormatoNaoReconhecido extends Error {
+  constructor() {
+    super(
+      'Não conseguimos interpretar este arquivo. Por enquanto, o Tenência lê extratos em OFX e o TXT do Itaú.'
+    );
+    this.name = 'FormatoNaoReconhecido';
+  }
+}
