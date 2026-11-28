@@ -1,0 +1,178 @@
+// Grava um extrato lido: o lote, as linhas novas e a passagem das já vistas.
+// Não abre transação: quem chama faz BEGIN/COMMIT (a rota) ou BEGIN/ROLLBACK
+// (o teste contra o banco).
+//
+// Identidade da linha (plano, seção 4), por ordem:
+// 1. mesmo fitid na mesma conta → mesma linha;
+// 2. mesma chave natural → mesma linha, salvo se as duas têm fitid e eles
+//    diferem: aí são movimentos distintos que só coincidiram na chave, e a
+//    nova ganha o fitid na chave para não colidir.
+// Linha já vista mantém a decisão; os campos que estavam vazios são
+// completados (ex.: TXT do Itaú depois do OFX traz ação e favorecido).
+
+import { chaveMemoria, limparNomeArquivo } from './normalizar';
+import type { ExtratoLido, LinhaComChave } from './tipos';
+
+type Consulta = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
+
+export type ResumoImportacao = {
+  importacao: {
+    id: number;
+    cartao_conta_id: number;
+    formato: string;
+    nome_arquivo: string | null;
+    periodo_inicio: string | null;
+    periodo_fim: string | null;
+    total_lidas: number;
+    total_novas: number;
+    total_ja_vistas: number;
+    total_ja_resolvidas: number;
+    total_saldos: number;
+    total_ilegiveis: number;
+    linhas_ilegiveis: unknown[];
+    created_at: string;
+  };
+  avisos: string[];
+};
+
+/** Bloqueio por conta: duas importações da mesma conta ao mesmo tempo esperam uma pela outra. */
+const CHAVE_BLOQUEIO = 72011;
+
+function emReais(centavos: number): string {
+  const sinal = centavos < 0 ? '-' : '';
+  const abs = Math.abs(centavos);
+  return `${sinal}${Math.floor(abs / 100)}.${String(abs % 100).padStart(2, '0')}`;
+}
+
+function periodoDoArquivo(lido: ExtratoLido): { inicio: string | null; fim: string | null } {
+  if (lido.periodo) return lido.periodo;
+  const datas = lido.linhas.map((l) => l.dataLancamento).sort();
+  return { inicio: datas[0] ?? null, fim: datas[datas.length - 1] ?? null };
+}
+
+async function avisosDaConta(db: Consulta, cartaoContaId: number, lido: ExtratoLido): Promise<string[]> {
+  const { rows } = await db.query(
+    `SELECT banco, final_conta FROM importacoes_extrato
+      WHERE cartao_conta_id = $1 AND (banco IS NOT NULL OR final_conta IS NOT NULL)
+      ORDER BY created_at DESC, id DESC LIMIT 1`,
+    [cartaoContaId]
+  );
+  if (rows.length === 0) return [];
+  const anterior = rows[0];
+  const bancoDiferente = anterior.banco && lido.conta.banco && anterior.banco !== lido.conta.banco;
+  const contaDiferente = anterior.final_conta && lido.conta.finalConta && anterior.final_conta !== lido.conta.finalConta;
+  return bancoDiferente || contaDiferente
+    ? ['Este arquivo parece ser de outra conta: o banco ou o final da conta é diferente da importação anterior. Confira se escolheu a conta certa.']
+    : [];
+}
+
+type Existente = { id: number; fitid: string | null; resolvido: boolean };
+
+async function buscarExistente(db: Consulta, cartaoContaId: number, linha: LinhaComChave): Promise<{ existente: Existente | null; chave: string }> {
+  const colunas = `id, fitid, (compra_id IS NOT NULL OR receita_id IS NOT NULL OR motivo_sem_lancamento IS NOT NULL) AS resolvido`;
+
+  if (linha.fitid) {
+    const { rows } = await db.query(
+      `SELECT ${colunas} FROM movimentos_bancarios WHERE cartao_conta_id = $1 AND fitid = $2`,
+      [cartaoContaId, linha.fitid]
+    );
+    if (rows.length > 0) return { existente: rows[0], chave: linha.chaveNatural };
+  }
+
+  const { rows } = await db.query(
+    `SELECT ${colunas} FROM movimentos_bancarios WHERE cartao_conta_id = $1 AND chave_natural = $2`,
+    [cartaoContaId, linha.chaveNatural]
+  );
+  if (rows.length === 0) return { existente: null, chave: linha.chaveNatural };
+
+  const encontrada: Existente = rows[0];
+  if (encontrada.fitid && linha.fitid && encontrada.fitid !== linha.fitid) {
+    return { existente: null, chave: `${linha.chaveNatural}|${linha.fitid}` };
+  }
+  return { existente: encontrada, chave: linha.chaveNatural };
+}
+
+export async function importarExtrato(
+  db: Consulta,
+  params: { pessoaId: number; cartaoContaId: number; nomeArquivo: string | null; lido: ExtratoLido }
+): Promise<ResumoImportacao> {
+  const { pessoaId, cartaoContaId, nomeArquivo, lido } = params;
+
+  await db.query('SELECT pg_advisory_xact_lock($1, $2)', [CHAVE_BLOQUEIO, cartaoContaId]);
+
+  const avisos = await avisosDaConta(db, cartaoContaId, lido);
+  const periodo = periodoDoArquivo(lido);
+
+  const { rows: loteRows } = await db.query(
+    `INSERT INTO importacoes_extrato
+       (cartao_conta_id, importado_por_id, formato, nome_arquivo, banco, final_conta,
+        periodo_inicio, periodo_fim, total_saldos, total_ilegiveis, linhas_ilegiveis)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+     RETURNING id`,
+    [
+      cartaoContaId, pessoaId, lido.formato, nomeArquivo ? limparNomeArquivo(nomeArquivo) : null,
+      lido.conta.banco, lido.conta.finalConta, periodo.inicio, periodo.fim,
+      lido.totalSaldos, lido.ilegiveis.length, JSON.stringify(lido.ilegiveis),
+    ]
+  );
+  const importacaoId: number = loteRows[0].id;
+
+  let novas = 0;
+  let jaVistas = 0;
+  let jaResolvidas = 0;
+
+  for (const linha of lido.linhas) {
+    const { existente, chave } = await buscarExistente(db, cartaoContaId, linha);
+    let movimentoId: number;
+
+    if (existente) {
+      jaVistas++;
+      if (existente.resolvido) jaResolvidas++;
+      movimentoId = existente.id;
+      await db.query(
+        `UPDATE movimentos_bancarios SET
+           fitid = COALESCE(fitid, $2),
+           data_original = COALESCE(data_original, $3),
+           hora_lancamento = COALESCE(hora_lancamento, $4),
+           acao = COALESCE(acao, $5),
+           contraparte = COALESCE(contraparte, $6),
+           tipo_banco = COALESCE(tipo_banco, $7)
+         WHERE id = $1`,
+        [movimentoId, linha.fitid, linha.dataOriginal, linha.horaLancamento ?? null, linha.acao, linha.contraparte, linha.tipoBanco]
+      );
+    } else {
+      novas++;
+      const { rows } = await db.query(
+        `INSERT INTO movimentos_bancarios
+           (cartao_conta_id, chave_natural, fitid, data_lancamento, hora_lancamento, data_original, valor,
+            descricao, acao, contraparte, tipo_banco, linha_original, primeira_importacao_id, chave_memoria)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+         RETURNING id`,
+        [
+          cartaoContaId, chave, linha.fitid, linha.dataLancamento, linha.horaLancamento ?? null, linha.dataOriginal,
+          emReais(linha.valorCentavos), linha.descricao, linha.acao, linha.contraparte, linha.tipoBanco,
+          linha.linhaOriginal, importacaoId, chaveMemoria(linha, lido.conta.banco),
+        ]
+      );
+      movimentoId = rows[0].id;
+    }
+
+    await db.query(
+      `INSERT INTO importacao_movimentos (importacao_id, movimento_id) VALUES ($1, $2) ON CONFLICT DO NOTHING`,
+      [importacaoId, movimentoId]
+    );
+  }
+
+  const { rows } = await db.query(
+    `UPDATE importacoes_extrato
+        SET total_lidas = $2, total_novas = $3, total_ja_vistas = $4, total_ja_resolvidas = $5
+      WHERE id = $1
+      RETURNING id, cartao_conta_id, formato, nome_arquivo,
+                periodo_inicio::text AS periodo_inicio, periodo_fim::text AS periodo_fim,
+                total_lidas, total_novas, total_ja_vistas, total_ja_resolvidas, total_saldos,
+                total_ilegiveis, linhas_ilegiveis, created_at`,
+    [importacaoId, lido.linhas.length, novas, jaVistas, jaResolvidas]
+  );
+
+  return { importacao: rows[0], avisos };
+}

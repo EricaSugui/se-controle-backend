@@ -52,14 +52,23 @@ router.get('/', autenticar, async (req, res, next) => {
     const pessoaId = (req as any).usuario.id;
     const params: unknown[] = [pessoaId];
     let query = `
-      SELECT cc.*, (cc.titular_id = $1) AS pode_editar
+      SELECT cc.*,
+             (cc.titular_id = $1 OR g.pessoa_id IS NOT NULL) AS pode_editar,
+             CASE WHEN cc.titular_id = $1 THEN 'titular' WHEN g.pessoa_id IS NOT NULL THEN 'gestor' END AS papel,
+             COALESCE((
+               SELECT json_agg(json_build_object('pessoa_id', p.id, 'nome', p.nome) ORDER BY p.nome)
+               FROM cartao_conta_gestores cg JOIN pessoas p ON p.id = cg.pessoa_id
+               WHERE cg.cartao_conta_id = cc.id
+             ), '[]'::json) AS gestores
       FROM cartoes_contas cc
-      WHERE cc.titular_id = $1
+      LEFT JOIN cartao_conta_gestores g ON g.cartao_conta_id = cc.id AND g.pessoa_id = $1
+      WHERE (cc.titular_id = $1
+         OR g.pessoa_id IS NOT NULL
          OR EXISTS (
            SELECT 1 FROM cartao_casa_visibilidade v
            WHERE v.cartao_id = cc.id AND v.compartilhado = true
              AND v.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1)
-         )
+         ))
     `;
 
     if (ativo !== undefined) {
@@ -103,40 +112,149 @@ router.post('/', autenticar, async (req, res, next) => {
       if (!permRows[0].pode) return res.status(403).json({ erro: 'Você não pode atribuir este cartão/conta a essa pessoa' });
     }
 
-    const { rows } = await pool.query(
-      `INSERT INTO cartoes_contas (nome, tipo, titular_id, limite, dia_fechamento, dia_vencimento, saldo_base, saldo_base_data, conta_debito_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
-      [nome, tipo, titular_id, orNull(limite), orNull(dia_fechamento), orNull(dia_vencimento), orNull(saldo_base), orNull(saldo_base_data), orNull(conta_debito_id)]
-    );
-    res.status(201).json(rows[0]);
+    const titularId = Number(titular_id);
+    const gestores = lerGestoresIds(req.body.gestores_ids);
+    if (gestores === 'invalido') return res.status(400).json({ erro: 'gestores_ids deve ser uma lista de ids' });
+    // só o titular escolhe quem gerencia; quem cadastra para outra pessoa
+    // passa a gerenciar sozinha (o titular vê e pode retirar)
+    if (gestores !== null && titularId !== pessoaId) {
+      return res.status(403).json({ erro: 'Só o titular escolhe quem mais gerencia a conta' });
+    }
+    const idsGestores = titularId === pessoaId ? gestores ?? [] : [pessoaId];
+    if (titularId === pessoaId) {
+      const erroGestores = await validarGestores(titularId, idsGestores);
+      if (erroGestores) return res.status(400).json({ erro: erroGestores });
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const { rows } = await client.query(
+        `INSERT INTO cartoes_contas (nome, tipo, titular_id, limite, dia_fechamento, dia_vencimento, saldo_base, saldo_base_data, conta_debito_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
+        [nome, tipo, titular_id, orNull(limite), orNull(dia_fechamento), orNull(dia_vencimento), orNull(saldo_base), orNull(saldo_base_data), orNull(conta_debito_id)]
+      );
+      await gravarGestores(client, rows[0].id, idsGestores, pessoaId);
+      await client.query('COMMIT');
+      res.status(201).json(rows[0]);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
   } catch (err) {
     next(err);
   }
 });
 
-// Confere se `pessoaId` é o titular do registro — mirror estrito da RLS
+// null = campo ausente (não mexe na lista); [] = ninguém além do titular.
+function lerGestoresIds(valor: unknown): number[] | null | 'invalido' {
+  if (valor === undefined || valor === null) return null;
+  if (!Array.isArray(valor) || !valor.every((v) => Number.isInteger(v))) return 'invalido';
+  return [...new Set(valor as number[])];
+}
+
+// Quem gerencia precisa ter login e participar de alguma casa com o titular
+// (a mesma regra de atribuir o titular).
+async function validarGestores(titularId: number, ids: number[]): Promise<string | null> {
+  const outros = ids.filter((id) => id !== titularId);
+  if (outros.length !== ids.length) return 'o titular não precisa estar entre quem gerencia';
+  if (outros.length === 0) return null;
+  const { rows } = await pool.query(
+    `SELECT p.id
+       FROM pessoas p
+      WHERE p.id = ANY($1::int[])
+        AND p.supabase_user_id IS NOT NULL
+        AND EXISTS (
+          SELECT 1 FROM casa_pessoas cp1
+          JOIN casa_pessoas cp2 ON cp2.casa_id = cp1.casa_id
+          WHERE cp1.pessoa_id = p.id AND cp2.pessoa_id = $2
+        )`,
+    [outros, titularId]
+  );
+  return rows.length === outros.length
+    ? null
+    : 'quem gerencia a conta precisa ter login e participar de alguma casa com o titular';
+}
+
+async function gravarGestores(
+  client: { query: (sql: string, params?: unknown[]) => Promise<unknown> },
+  cartaoContaId: number,
+  ids: number[],
+  concedidoPorId: number
+): Promise<void> {
+  await client.query(
+    'DELETE FROM cartao_conta_gestores WHERE cartao_conta_id = $1 AND NOT (pessoa_id = ANY($2::int[]))',
+    [cartaoContaId, ids]
+  );
+  if (ids.length === 0) return;
+  await client.query(
+    `INSERT INTO cartao_conta_gestores (cartao_conta_id, pessoa_id, concedido_por_id)
+     SELECT $1, unnest($2::int[]), $3
+     ON CONFLICT DO NOTHING`,
+    [cartaoContaId, ids, concedidoPorId]
+  );
+}
+
+// Titular ou quem gerencia (cartao_conta_gestores) — espelha a RLS
 // (cartoes_contas_update_titular), sem fallback de admin de casa compartilhada.
-async function autorizarGerenciamento(
+async function papelNaConta(
   pessoaId: number,
   cartaoContaId: string
-): Promise<'ok' | 'nao_encontrado' | 'sem_permissao'> {
-  const { rows } = await pool.query('SELECT titular_id FROM cartoes_contas WHERE id = $1', [cartaoContaId]);
+): Promise<{ papel: 'titular' | 'gestor' | null; titularId: number | null } | 'nao_encontrado'> {
+  const { rows } = await pool.query(
+    `SELECT cc.titular_id,
+            EXISTS (SELECT 1 FROM cartao_conta_gestores g WHERE g.cartao_conta_id = cc.id AND g.pessoa_id = $2) AS gerencia
+       FROM cartoes_contas cc WHERE cc.id = $1`,
+    [cartaoContaId, pessoaId]
+  );
   if (rows.length === 0) return 'nao_encontrado';
-  return rows[0].titular_id === pessoaId ? 'ok' : 'sem_permissao';
+  const { titular_id, gerencia } = rows[0];
+  const papel = titular_id === pessoaId ? 'titular' : gerencia ? 'gestor' : null;
+  return { papel, titularId: titular_id };
 }
 
 router.put('/:id', autenticar, async (req, res, next) => {
   try {
     const pessoaId = (req as any).usuario.id;
-    const autorizacao = await autorizarGerenciamento(pessoaId, req.params.id);
-    if (autorizacao === 'nao_encontrado') return res.status(404).json({ erro: 'Registro não encontrado' });
-    if (autorizacao === 'sem_permissao') return res.status(403).json({ erro: 'Você não tem permissão para editar este cartão/conta' });
+    const acesso = await papelNaConta(pessoaId, req.params.id);
+    if (acesso === 'nao_encontrado') return res.status(404).json({ erro: 'Registro não encontrado' });
+    if (acesso.papel === null) return res.status(403).json({ erro: 'Você não tem permissão para editar este cartão/conta' });
 
     const { nome, tipo, titular_id, limite, dia_fechamento, dia_vencimento, saldo_base, saldo_base_data, conta_debito_id } = req.body;
 
     if (!nome || !tipo) return res.status(400).json({ erro: 'nome e tipo são obrigatórios' });
     if (titular_id === undefined || titular_id === null) {
       return res.status(400).json({ erro: 'titular_id é obrigatório' });
+    }
+
+    const gestores = lerGestoresIds(req.body.gestores_ids);
+    if (gestores === 'invalido') return res.status(400).json({ erro: 'gestores_ids deve ser uma lista de ids' });
+    if (acesso.papel === 'gestor') {
+      if (Number(titular_id) !== acesso.titularId) {
+        return res.status(403).json({ erro: 'Só o titular pode trocar o titular da conta' });
+      }
+      if (gestores !== null) {
+        return res.status(403).json({ erro: 'Só o titular escolhe quem mais gerencia a conta' });
+      }
+    }
+    const novoTitular = Number(titular_id);
+    if (acesso.papel === 'titular' && novoTitular !== pessoaId) {
+      // mesma regra do POST para atribuir a conta a outra pessoa
+      const { rows: permRows } = await pool.query(
+        `SELECT EXISTS (
+           SELECT 1 FROM casa_pessoas cp_titular
+           JOIN casa_pessoas cp_user ON cp_user.casa_id = cp_titular.casa_id
+           WHERE cp_titular.pessoa_id = $1 AND cp_user.pessoa_id = $2 AND cp_user.papel = 'admin'
+         ) AS pode`,
+        [novoTitular, pessoaId]
+      );
+      if (!permRows[0].pode) return res.status(403).json({ erro: 'Você não pode atribuir este cartão/conta a essa pessoa' });
+    }
+    if (gestores !== null) {
+      const erroGestores = await validarGestores(novoTitular, gestores);
+      if (erroGestores) return res.status(400).json({ erro: erroGestores });
     }
 
     const erroCampos = await validarCamposCartaoConta(req.body);
@@ -157,15 +275,27 @@ router.put('/:id', autenticar, async (req, res, next) => {
       }
     }
 
-    const { rows } = await pool.query(
-      `UPDATE cartoes_contas
-       SET nome = $1, tipo = $2, titular_id = $3, limite = $4, dia_fechamento = $5, dia_vencimento = $6,
-           saldo_base = $7, saldo_base_data = $8, conta_debito_id = $9
-       WHERE id = $10 RETURNING *`,
-      [nome, tipo, titular_id, orNull(limite), orNull(dia_fechamento), orNull(dia_vencimento), orNull(saldo_base), orNull(saldo_base_data), orNull(conta_debito_id), req.params.id]
-    );
-
-    res.json(rows[0]);
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const { rows } = await client.query(
+        `UPDATE cartoes_contas
+         SET nome = $1, tipo = $2, titular_id = $3, limite = $4, dia_fechamento = $5, dia_vencimento = $6,
+             saldo_base = $7, saldo_base_data = $8, conta_debito_id = $9
+         WHERE id = $10 RETURNING *`,
+        [nome, tipo, titular_id, orNull(limite), orNull(dia_fechamento), orNull(dia_vencimento), orNull(saldo_base), orNull(saldo_base_data), orNull(conta_debito_id), req.params.id]
+      );
+      if (gestores !== null) await gravarGestores(client, rows[0].id, gestores, pessoaId);
+      // quem virou titular não precisa constar entre quem gerencia
+      await client.query('DELETE FROM cartao_conta_gestores WHERE cartao_conta_id = $1 AND pessoa_id = $2', [rows[0].id, novoTitular]);
+      await client.query('COMMIT');
+      res.json(rows[0]);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
   } catch (err) {
     next(err);
   }
@@ -174,9 +304,10 @@ router.put('/:id', autenticar, async (req, res, next) => {
 async function setAtivo(req: any, res: any, next: any, ativo: boolean) {
   try {
     const pessoaId = req.usuario.id;
-    const autorizacao = await autorizarGerenciamento(pessoaId, req.params.id);
-    if (autorizacao === 'nao_encontrado') return res.status(404).json({ erro: 'Registro não encontrado' });
-    if (autorizacao === 'sem_permissao') return res.status(403).json({ erro: 'Você não tem permissão para alterar este cartão/conta' });
+    // ativar e desativar continuam só com o titular
+    const acesso = await papelNaConta(pessoaId, req.params.id);
+    if (acesso === 'nao_encontrado') return res.status(404).json({ erro: 'Registro não encontrado' });
+    if (acesso.papel !== 'titular') return res.status(403).json({ erro: 'Você não tem permissão para alterar este cartão/conta' });
 
     const { rows } = await pool.query(
       'UPDATE cartoes_contas SET ativo = $1 WHERE id = $2 RETURNING *',

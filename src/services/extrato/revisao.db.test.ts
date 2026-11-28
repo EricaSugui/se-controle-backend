@@ -1,0 +1,208 @@
+// Revisão (sugestões, candidatos, memória e decisão) contra um Postgres de
+// verdade (o DEV local). Roda só com TESTE_DB_URL, sempre em ROLLBACK:
+//
+//   TESTE_DB_URL=<DATABASE_URL do .env.dev> npx jest revisao.db
+
+import { Client } from 'pg';
+import { lerExtrato } from './index';
+import { importarExtrato } from './importar';
+import { desfazerDecisao, listarMovimentos, registrarDecisao } from './revisao';
+
+const URL = process.env.TESTE_DB_URL;
+const descrever = URL ? describe : describe.skip;
+
+const txt = (linhas: string[]) =>
+  Buffer.from(
+    `CONTA;0001234-5\nPERÍODO;2026-08-01;2026-08-31\n\n[LANÇAMENTOS RECENTES]\n` +
+      `DATA;AÇÃO;IMPACTO;DESCRIÇÃO;TIPO;VALOR ASSINADO;SALDO\n${linhas.join('\n')}\n`,
+    'utf-8'
+  );
+
+const PADARIA = '2026-08-13;Pagamento de Pix QR Code;PADARIA SOL LTDA;PIX QRS PADARIA SOL12/08;PIX;-42,50;';
+const FATURA = '2026-08-10;Pagamento de fatura;Fatura Paga Itau;FATURA PAGA ITAU UNICLAS;TEF;-320,00;';
+const PARA_MIM = '2026-08-11;Pix enviado;FULANA BELTRANA DE TAL;PIX TRANSF FULANA 11/08;PIX;-100,00;';
+const SALARIO = '2026-08-05;Entrada;PAGTO SALARIO;PAGTO SALARIO;CONTA_CORRENTE;3.000,00;';
+const IOF = '2026-08-03;IOF limite da conta;BANCO;IOF LIMITE DA CONTA;CONTA_CORRENTE;-0,29;';
+
+descrever('revisão do extrato (banco real)', () => {
+  const db = new Client({ connectionString: URL });
+  let pessoaId: number;
+  let estranhoId: number;
+  let contaId: number;
+  let casaId: number;
+  let categoriaId: number;
+  let taxasId: number;
+
+  beforeAll(() => db.connect());
+  afterAll(() => db.end());
+
+  beforeEach(async () => {
+    await db.query('BEGIN');
+    const sufixo = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
+    // primeiro e último nome batem com o favorecido de PARA_MIM
+    pessoaId = (await db.query(`INSERT INTO pessoas (nome) VALUES ($1) RETURNING id`, [`Fulana ${sufixo} Beltrana`])).rows[0].id;
+    estranhoId = (await db.query(`INSERT INTO pessoas (nome) VALUES ($1) RETURNING id`, [`Estranho ${sufixo}`])).rows[0].id;
+    contaId = (await db.query(`INSERT INTO cartoes_contas (nome, tipo, titular_id) VALUES ('Itaú', 'debito', $1) RETURNING id`, [pessoaId])).rows[0].id;
+    casaId = (await db.query(`INSERT INTO casas (nome) VALUES ($1) RETURNING id`, [`Casa ${sufixo}`])).rows[0].id;
+    await db.query(`INSERT INTO casa_pessoas (casa_id, pessoa_id, papel) VALUES ($1, $2, 'admin')`, [casaId, pessoaId]);
+    categoriaId = (await db.query(`INSERT INTO categorias (nome) VALUES ($1) RETURNING id`, [`Alimentação ${sufixo}`])).rows[0].id;
+    await db.query(`INSERT INTO categorias (nome) VALUES ('Impostos e taxas') ON CONFLICT (nome) DO NOTHING`);
+    taxasId = (await db.query(`SELECT id FROM categorias WHERE nome = 'Impostos e taxas'`)).rows[0].id;
+  });
+
+  afterEach(() => db.query('ROLLBACK'));
+
+  const importar = async (linhas: string[]) =>
+    (await importarExtrato(db, { pessoaId, cartaoContaId: contaId, nomeArquivo: null, lido: lerExtrato(txt(linhas)) })).importacao.id;
+
+  const compra = async (data: string, valor: string, extra: { cartao?: number | null } = {}) => {
+    const id = (
+      await db.query(
+        `INSERT INTO compras (casa_id, pessoa_id, lancado_por_id, categoria_id, data, competencia, total_parcelas, cartao_conta_id, descricao)
+         VALUES ($1, $2, $2, $3, $4, 'ago-26', 1, $5, 'Padaria') RETURNING id`,
+        [casaId, pessoaId, categoriaId, data, extra.cartao === undefined ? contaId : extra.cartao]
+      )
+    ).rows[0].id;
+    await db.query(`INSERT INTO parcelas (compra_id, numero_parcela, valor, data_propria) VALUES ($1, 1, $2, $3)`, [id, valor, data]);
+    return id;
+  };
+
+  const revisar = (lote: number, filtro: 'todos' | 'pendentes' | 'resolvidos' = 'todos', quem = pessoaId) =>
+    listarMovimentos(db, quem, lote, filtro);
+
+  const linha = async (lote: number, descricao: string) => (await revisar(lote))!.movimentos.find((m) => m.descricao === descricao)!;
+
+  it('lista com contagem e filtro', async () => {
+    const lote = await importar([PADARIA, SALARIO]);
+    const r = await revisar(lote);
+    expect(r!.contagem).toEqual({ todos: 2, pendentes: 2, resolvidos: 0 });
+    expect(r!.movimentos.map((m) => m.status)).toEqual(['pendente', 'pendente']);
+    expect((await revisar(lote, 'resolvidos'))!.movimentos).toHaveLength(0);
+  });
+
+  it('quem não importa a conta não vê o lote', async () => {
+    const lote = await importar([PADARIA]);
+    expect(await revisar(lote, 'todos', estranhoId)).toBeNull();
+  });
+
+  it('candidato: mesma conta, mesmo valor, até 3 dias da data real do Pix', async () => {
+    const certa = await compra('2026-08-12', '42.50');
+    await compra('2026-08-20', '42.50'); // longe demais
+    await compra('2026-08-12', '42.51'); // valor diferente
+    const lote = await importar([PADARIA]);
+    const padaria = await linha(lote, 'PIX QRS PADARIA SOL12/08');
+    expect(padaria.candidatos.map((c) => c.id)).toEqual([certa]);
+    expect(padaria.candidatos[0]).toMatchObject({ tipo: 'compra', dias_de_diferenca: 0, categoria_nome: expect.stringContaining('Alimentação') });
+    expect(padaria.sugestoes).toEqual([{ origem: 'candidato', decisao: 'vinculo', tipo: 'compra', id: certa }]);
+  });
+
+  it('candidato some quando a compra já está vinculada a outra linha', async () => {
+    const id = await compra('2026-08-12', '42.50', { cartao: null });
+    const lote = await importar([PADARIA]);
+    const padaria = await linha(lote, 'PIX QRS PADARIA SOL12/08');
+    await registrarDecisao(db, pessoaId, padaria.id, { compra_id: id });
+    const r = await revisar(lote);
+    expect(r!.movimentos[0].status).toBe('resolvido');
+    expect(r!.movimentos[0].decisao).toMatchObject({ tipo: 'compra', compra_id: id, registro: { valor: 42.5 } });
+  });
+
+  it('receita candidata para entrada', async () => {
+    const receita = (
+      await db.query(
+        `INSERT INTO receitas (casa_id, pessoa_id, lancado_por_id, valor_liquido, data, conta_destino_id) VALUES ($1, $2, $2, 3000, '2026-08-05', $3) RETURNING id`,
+        [casaId, pessoaId, contaId]
+      )
+    ).rows[0].id;
+    const lote = await importar([SALARIO]);
+    const salario = await linha(lote, 'PAGTO SALARIO');
+    expect(salario.candidatos.map((c) => [c.tipo, c.id])).toEqual([['receita', receita]]);
+  });
+
+  it('sugere "não é gasto" para pagamento de fatura e transferência para a titular', async () => {
+    const lote = await importar([FATURA, PARA_MIM]);
+    expect((await linha(lote, 'FATURA PAGA ITAU UNICLAS')).sugestoes).toEqual([
+      { origem: 'fatura', decisao: 'sem_lancamento', motivo: 'fatura', nota: null },
+    ]);
+    expect((await linha(lote, 'PIX TRANSF FULANA 11/08')).sugestoes[0]).toMatchObject({ origem: 'transferencia', motivo: 'transferencia' });
+  });
+
+  it('sugere despesa em "Impostos e taxas" para IOF e juros', async () => {
+    const lote = await importar([IOF]);
+    expect((await linha(lote, 'IOF LIMITE DA CONTA')).sugestoes).toEqual([
+      { origem: 'juros', decisao: 'compra', preenchimento: { categoria_id: taxasId } },
+    ]);
+  });
+
+  it('memória: a decisão de agosto vira sugestão em setembro, com o preenchimento', async () => {
+    const id = await compra('2026-08-12', '42.50');
+    const agosto = await importar([PADARIA]);
+    await registrarDecisao(db, pessoaId, (await linha(agosto, 'PIX QRS PADARIA SOL12/08')).id, { compra_id: id });
+
+    const setembro = await importar(['2026-09-14;Pagamento de Pix QR Code;PADARIA SOL LTDA;PIX QRS PADARIA SOL13/09;PIX;-18,00;']);
+    const sugestoes = (await linha(setembro, 'PIX QRS PADARIA SOL13/09')).sugestoes;
+    expect(sugestoes).toEqual([
+      {
+        origem: 'memoria',
+        decisao: 'compra',
+        preenchimento: { casa_id: casaId, categoria_id: categoriaId, pessoa_id: pessoaId, forma_pagamento_id: null, descricao: 'Padaria' },
+      },
+    ]);
+  });
+
+  it('memória com decisões diferentes mostra as alternativas, sem escolher', async () => {
+    const lote = await importar([
+      '2026-08-01;Pix enviado;PADARIA;PIX QRS PADARIA SOL01/08;PIX;-1,00;',
+      '2026-08-02;Pix enviado;PADARIA;PIX QRS PADARIA SOL02/08;PIX;-2,00;',
+      '2026-08-03;Pix enviado;PADARIA;PIX QRS PADARIA SOL03/08;PIX;-3,00;',
+    ]);
+    const r = (await revisar(lote))!.movimentos;
+    await registrarDecisao(db, pessoaId, r.find((m) => m.descricao.endsWith('01/08'))!.id, { motivo: 'outro', nota: 'emprestado' });
+    await registrarDecisao(db, pessoaId, r.find((m) => m.descricao.endsWith('02/08'))!.id, { motivo: 'estorno' });
+    const terceira = (await linha(lote, 'PIX QRS PADARIA SOL03/08')).sugestoes;
+    expect(terceira.map((s: any) => s.motivo).sort()).toEqual(['estorno', 'outro']);
+  });
+
+  it('decisão: entrada não vira despesa; vínculo duplicado dá 409; valor diferente avisa', async () => {
+    const lote = await importar([PADARIA, SALARIO, '2026-08-14;Pix;X;PIX OUTRA PADARIA;PIX;-42,00;']);
+    const r = (await revisar(lote))!.movimentos;
+    const salario = r.find((m) => m.descricao === 'PAGTO SALARIO')!;
+    const padaria = r.find((m) => m.descricao === 'PIX QRS PADARIA SOL12/08')!;
+    const outra = r.find((m) => m.descricao === 'PIX OUTRA PADARIA')!;
+    const id = await compra('2026-08-12', '42.50');
+
+    await expect(registrarDecisao(db, pessoaId, salario.id, { compra_id: id })).rejects.toMatchObject({ status: 400 });
+    expect(await registrarDecisao(db, pessoaId, padaria.id, { compra_id: id })).toEqual({ avisos: [] });
+    await db.query('SAVEPOINT antes');
+    await expect(registrarDecisao(db, pessoaId, outra.id, { compra_id: id })).rejects.toMatchObject({ status: 409 });
+    await db.query('ROLLBACK TO SAVEPOINT antes');
+
+    const outraCompra = await compra('2026-08-14', '40.00');
+    expect((await registrarDecisao(db, pessoaId, outra.id, { compra_id: outraCompra })).avisos).toHaveLength(1);
+  });
+
+  it('decisão: compra de casa alheia não é encontrada; estranho não decide', async () => {
+    const lote = await importar([PADARIA]);
+    const padaria = await linha(lote, 'PIX QRS PADARIA SOL12/08');
+    const outraCasa = (await db.query(`INSERT INTO casas (nome) VALUES ($1) RETURNING id`, [`Alheia ${Date.now()}`])).rows[0].id;
+    const alheia = (
+      await db.query(
+        `INSERT INTO compras (casa_id, pessoa_id, lancado_por_id, categoria_id, data, competencia, total_parcelas) VALUES ($1, $2, $2, $3, '2026-08-12', 'ago-26', 1) RETURNING id`,
+        [outraCasa, estranhoId, categoriaId]
+      )
+    ).rows[0].id;
+    await expect(registrarDecisao(db, pessoaId, padaria.id, { compra_id: alheia })).rejects.toMatchObject({ status: 404 });
+    await expect(registrarDecisao(db, estranhoId, padaria.id, { motivo: 'outro' })).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('desfazer volta a pendente e não apaga a compra', async () => {
+    const id = await compra('2026-08-12', '42.50');
+    const lote = await importar([PADARIA]);
+    const padaria = await linha(lote, 'PIX QRS PADARIA SOL12/08');
+    await registrarDecisao(db, pessoaId, padaria.id, { compra_id: id });
+    await desfazerDecisao(db, pessoaId, padaria.id);
+    const depois = await linha(lote, 'PIX QRS PADARIA SOL12/08');
+    expect(depois.status).toBe('pendente');
+    expect(depois.candidatos.map((c) => c.id)).toEqual([id]);
+    expect((await db.query('SELECT 1 FROM compras WHERE id = $1', [id])).rows).toHaveLength(1);
+  });
+});

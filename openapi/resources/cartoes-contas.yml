@@ -8,9 +8,10 @@ paths:
         mais os de outras pessoas que tenham sido explicitamente
         compartilhados (`compartilhado = true` em
         /cartoes-contas/{cartaoId}/visibilidade) com alguma casa da qual o
-        usuário participa. Privado por padrão — compartilhar uma casa com o
-        titular não é suficiente por si só. Cada item inclui `pode_editar`,
-        verdadeiro somente quando o usuário autenticado é o titular.
+        usuário participa, e os que ele gerencia (`cartao_conta_gestores`).
+        Privado por padrão — compartilhar uma casa com o titular não é
+        suficiente por si só. Cada item inclui `pode_editar` (titular ou quem
+        gerencia), `papel` e `gestores`.
       security:
         - bearerAuth: []
       parameters:
@@ -34,7 +35,9 @@ paths:
       description: >
         `titular_id`, se informado e diferente do próprio usuário autenticado,
         exige que o usuário seja admin em alguma casa compartilhada com a
-        pessoa indicada.
+        pessoa indicada; nesse caso quem cadastra passa a gerenciar a conta e
+        não pode enviar `gestores_ids` (403). Só o titular escolhe
+        `gestores_ids`.
       security:
         - bearerAuth: []
       requestBody:
@@ -61,7 +64,10 @@ paths:
     put:
       tags: [Cartões e Contas]
       summary: Atualiza um cartão ou conta
-      description: Requer que o usuário autenticado seja o titular do registro.
+      description: >
+        Titular ou quem gerencia a conta. Quem gerencia não troca
+        `titular_id` nem envia `gestores_ids` (403). O titular só passa a conta
+        para alguém de casa em que é admin (403).
       security:
         - bearerAuth: []
       parameters:
@@ -311,6 +317,18 @@ schemas:
         nullable: true
         description: Data de referência do saldo_base (apenas contas).
         example: "2026-07-01"
+      gestores_ids:
+        type: array
+        nullable: true
+        items:
+          type: integer
+        description: >
+          Quem gerencia a conta além do titular: importa extratos e edita a
+          conta, mas não troca o titular, não mexe nesta lista e não ativa nem
+          desativa. Cada pessoa precisa ter login e participar de alguma casa
+          com o titular (400). Só o titular envia (403 para quem gerencia).
+          Ausente = não muda a lista; [] = ninguém além do titular.
+        example: [2]
 
   CartaoConta:
     allOf:
@@ -329,8 +347,28 @@ schemas:
           pode_editar:
             type: boolean
             readOnly: true
-            description: Se o usuário autenticado é o titular deste registro. Presente apenas na listagem.
+            description: Se o usuário autenticado é o titular ou gerencia este registro. Presente apenas na listagem.
             example: true
+          papel:
+            type: string
+            nullable: true
+            enum: [titular, gestor]
+            readOnly: true
+            description: Relação do usuário autenticado com a conta (null quando só a vê por uma casa). Presente apenas na listagem.
+            example: titular
+          gestores:
+            type: array
+            readOnly: true
+            description: Quem gerencia a conta além do titular. Presente apenas na listagem.
+            items:
+              type: object
+              properties:
+                pessoa_id:
+                  type: integer
+                  example: 2
+                nome:
+                  type: string
+                  example: Fulana
 
   CartaoCasaVisibilidadeInput:
     type: object

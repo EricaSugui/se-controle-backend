@@ -1,0 +1,130 @@
+// Importação de extrato de conta (P4a). Plano: se-controle-workspace,
+// docs/planos/importacao-extrato-p4a.md, seção 7.
+//
+// O arquivo chega em base64 (o .xls do BTG é binário) e é lido no back. O
+// arquivo em si não é guardado: só as linhas lidas.
+
+import { Router } from 'express';
+import pool from '../db';
+import { autenticar } from '../middleware/auth';
+import { lerExtrato, FormatoNaoReconhecido } from '../services/extrato';
+import { acessoConta } from '../services/extrato/acessoConta';
+import { importarExtrato } from '../services/extrato/importar';
+import { listarMovimentos, type Filtro } from '../services/extrato/revisao';
+
+const router = Router();
+
+export const TAMANHO_MAXIMO = 1024 * 1024; // 1 MB, já decodificado
+
+function decodificarBase64(valor: string): Buffer | null {
+  const limpo = valor.replace(/^data:[^;]*;base64,/, '').replace(/\s/g, '');
+  if (limpo === '' || !/^[A-Za-z0-9+/]*={0,2}$/.test(limpo)) return null;
+  return Buffer.from(limpo, 'base64');
+}
+
+router.post('/', autenticar, async (req, res, next) => {
+  try {
+    const pessoaId = (req as any).usuario.id;
+    const { cartao_conta_id, nome_arquivo, conteudo_base64 } = req.body ?? {};
+
+    if (!Number.isInteger(cartao_conta_id) || typeof conteudo_base64 !== 'string') {
+      return res.status(400).json({ erro: 'cartao_conta_id e conteudo_base64 são obrigatórios' });
+    }
+    if (nome_arquivo !== undefined && nome_arquivo !== null && typeof nome_arquivo !== 'string') {
+      return res.status(400).json({ erro: 'nome_arquivo deve ser texto' });
+    }
+
+    const bytes = decodificarBase64(conteudo_base64);
+    if (!bytes || bytes.length === 0) return res.status(400).json({ erro: 'conteudo_base64 inválido' });
+    if (bytes.length > TAMANHO_MAXIMO) {
+      return res.status(413).json({ erro: 'O arquivo passa de 1 MB. Exporte um período menor.' });
+    }
+
+    const acesso = await acessoConta(pool, pessoaId, cartao_conta_id);
+    // 404 também sem acesso: não revela que a conta existe
+    if (!acesso) return res.status(404).json({ erro: 'Conta não encontrada' });
+    if (acesso.conta.tipo !== 'debito') {
+      return res.status(400).json({ erro: 'Por enquanto, só dá para importar extrato de conta corrente.' });
+    }
+    if (!acesso.conta.ativo) return res.status(400).json({ erro: 'Esta conta está desativada.' });
+
+    let lido;
+    try {
+      lido = lerExtrato(bytes);
+    } catch (err) {
+      if (err instanceof FormatoNaoReconhecido) return res.status(400).json({ erro: err.message, codigo: 'formato_nao_reconhecido' });
+      throw err;
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const resumo = await importarExtrato(client, {
+        pessoaId,
+        cartaoContaId: cartao_conta_id,
+        nomeArquivo: nome_arquivo ?? null,
+        lido,
+      });
+      await client.query('COMMIT');
+      res.status(201).json(resumo);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Lotes das contas que a pessoa importa (titular ou quem gerencia), com
+// quantas linhas de cada lote ainda estão para revisar.
+router.get('/', autenticar, async (req, res, next) => {
+  try {
+    const pessoaId = (req as any).usuario.id;
+    const { rows } = await pool.query(
+      `SELECT ie.id, ie.cartao_conta_id, cc.nome AS conta_nome, ie.formato, ie.nome_arquivo,
+              ie.periodo_inicio::text AS periodo_inicio, ie.periodo_fim::text AS periodo_fim,
+              ie.total_lidas, ie.total_novas, ie.total_ja_vistas, ie.total_ja_resolvidas,
+              ie.total_saldos, ie.total_ilegiveis, ie.created_at,
+              (SELECT count(*)::int
+                 FROM importacao_movimentos im
+                 JOIN movimentos_bancarios mb ON mb.id = im.movimento_id
+                WHERE im.importacao_id = ie.id
+                  AND mb.compra_id IS NULL AND mb.receita_id IS NULL AND mb.motivo_sem_lancamento IS NULL
+              ) AS pendentes
+         FROM importacoes_extrato ie
+         JOIN cartoes_contas cc ON cc.id = ie.cartao_conta_id
+        WHERE cc.titular_id = $1
+           OR EXISTS (SELECT 1 FROM cartao_conta_gestores g WHERE g.cartao_conta_id = cc.id AND g.pessoa_id = $1)
+        ORDER BY ie.created_at DESC, ie.id DESC`,
+      [pessoaId]
+    );
+    res.json(rows);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Linhas de um lote para a revisão, com decisão, sugestões e candidatos.
+router.get('/:id/movimentos', autenticar, async (req, res, next) => {
+  try {
+    const pessoaId = (req as any).usuario.id;
+    const importacaoId = Number(req.params.id);
+    if (!Number.isInteger(importacaoId)) return res.status(400).json({ erro: 'id inválido' });
+
+    const filtro = (req.query.filtro ?? 'todos') as Filtro;
+    if (!['todos', 'pendentes', 'resolvidos'].includes(filtro)) {
+      return res.status(400).json({ erro: "filtro deve ser 'todos', 'pendentes' ou 'resolvidos'" });
+    }
+
+    const revisao = await listarMovimentos(pool, pessoaId, importacaoId, filtro);
+    if (!revisao) return res.status(404).json({ erro: 'Importação não encontrada' });
+    res.json(revisao);
+  } catch (err) {
+    next(err);
+  }
+});
+
+export default router;

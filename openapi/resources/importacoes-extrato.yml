@@ -1,0 +1,401 @@
+paths:
+  importacoes-extrato:
+    post:
+      tags: [Importação de Extrato]
+      summary: Importa um extrato de conta corrente
+      description: >
+        Lê o arquivo no back (OFX, TXT do Itaú, Excel .xls do BTG ou CSV do
+        Nubank; detectado pelo conteúdo) e grava cada movimento uma vez por
+        conta. Reimportar um período sobreposto não duplica: a linha já vista
+        mantém a decisão e tem os campos vazios completados (ex.: o TXT do
+        Itaú traz ação e favorecido para linhas vindas do OFX). Identidade da
+        linha: `fitid` do banco quando existe, senão data (e hora), valor,
+        descrição normalizada e ordinal. O arquivo em si não é guardado, e o
+        nome é gravado sem sequências longas de dígitos (CPF). Só o titular
+        da conta ou quem a gerencia importa; só conta corrente (`debito`).
+        O corpo aceita até 2 MB (arquivo de até 1 MB em base64).
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/schemas/ImportacaoExtratoInput"
+      responses:
+        "201":
+          description: Extrato importado
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/ResumoImportacaoExtrato"
+        "400":
+          description: >
+            Dados inválidos, conta que não é corrente ou desativada, ou formato
+            não reconhecido (`codigo: formato_nao_reconhecido`).
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          description: Conta não encontrada ou sem acesso (não revela se a conta existe)
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
+        "413":
+          description: Arquivo acima de 1 MB
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
+    get:
+      tags: [Importação de Extrato]
+      summary: Lista as importações
+      description: >
+        Lotes das contas em que o usuário é titular ou que gerencia, mais
+        recentes primeiro, com quantas linhas de cada lote ainda estão para
+        revisar.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Lotes de importação
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  allOf:
+                    - $ref: "#/schemas/ImportacaoExtrato"
+                    - type: object
+                      properties:
+                        conta_nome:
+                          type: string
+                          example: Itaú
+                        pendentes:
+                          type: integer
+                          description: Linhas do lote sem decisão.
+                          example: 12
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+
+  importacoes-extrato-id-movimentos:
+    get:
+      tags: [Importação de Extrato]
+      summary: Linhas de um lote para revisão
+      description: >
+        Linhas do lote com a decisão atual. Nas pendentes, `sugestoes` e
+        `candidatos` (compras de uma parcela ou receitas sem vínculo, nas casas
+        do usuário, na mesma conta ou sem conta, com o mesmo valor e até 3 dias
+        de diferença da data real do movimento). Sugestões, em ordem: memória
+        (o que o usuário decidiu para a mesma descrição, com alternativas
+        quando as decisões diferem), pagamento de fatura, transferência para a
+        própria titular ou vinda de investimento, candidato único, e juros e
+        IOF em "Impostos e taxas". Nada é decidido sem a pessoa.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: filtro
+          in: query
+          schema:
+            type: string
+            enum: [todos, pendentes, resolvidos]
+            default: todos
+      responses:
+        "200":
+          description: Revisão do lote
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/RevisaoImportacao"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+
+  movimentos-bancarios-id-decisao:
+    put:
+      tags: [Importação de Extrato]
+      summary: Decide o que uma linha do extrato é
+      description: >
+        Exatamente um entre `compra_id` (saída), `receita_id` (entrada) ou
+        `motivo` (não é gasto nem receita). Substitui a decisão anterior.
+        "Criar despesa" é POST /compras seguido deste PUT. Valor diferente do
+        extrato não bloqueia e volta em `avisos`. 409 se a compra ou receita
+        já estiver vinculada a outra linha. Titular da conta ou quem a
+        gerencia; a compra ou receita precisa ser de uma casa do usuário.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/schemas/DecisaoMovimentoInput"
+      responses:
+        "200":
+          description: Decisão gravada
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: integer
+                  avisos:
+                    type: array
+                    items:
+                      type: string
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "409":
+          description: Registro já vinculado a outra linha do extrato
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
+    delete:
+      tags: [Importação de Extrato]
+      summary: Desfaz a decisão
+      description: A linha volta a pendente. Não exclui a despesa ou receita criada.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "204":
+          description: Decisão desfeita
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+
+schemas:
+  DecisaoMovimentoInput:
+    type: object
+    properties:
+      compra_id:
+        type: integer
+      receita_id:
+        type: integer
+      motivo:
+        type: string
+        enum: [fatura, transferencia, estorno, outro]
+      nota:
+        type: string
+        nullable: true
+        description: Só com motivo.
+
+  MovimentoRevisao:
+    type: object
+    properties:
+      id:
+        type: integer
+      data_lancamento:
+        type: string
+        format: date
+      hora_lancamento:
+        type: string
+        nullable: true
+        example: "18:40"
+      data_original:
+        type: string
+        format: date
+        nullable: true
+        description: Data real do movimento quando o banco a põe na descrição (Pix do Itaú).
+      valor:
+        type: number
+        description: Com sinal; negativo é saída.
+        example: -42.5
+      descricao:
+        type: string
+      acao:
+        type: string
+        nullable: true
+        example: Pagamento de Pix QR Code
+      contraparte:
+        type: string
+        nullable: true
+      tipo_banco:
+        type: string
+        nullable: true
+      status:
+        type: string
+        enum: [pendente, resolvido]
+      decisao:
+        type: object
+        nullable: true
+        description: >
+          tipo compra (compra_id e registro com descrição, data, valor e
+          categoria), receita (receita_id e registro com origem) ou
+          sem_lancamento (motivo e nota).
+      sugestoes:
+        type: array
+        items:
+          type: object
+          description: >
+            origem (memoria, fatura, transferencia, candidato ou juros) e
+            decisao (compra, receita, sem_lancamento ou vinculo), com
+            preenchimento, motivo ou o candidato.
+      candidatos:
+        type: array
+        items:
+          type: object
+          properties:
+            tipo:
+              type: string
+              enum: [compra, receita]
+            id:
+              type: integer
+            data:
+              type: string
+              format: date
+            valor:
+              type: number
+            descricao:
+              type: string
+              nullable: true
+            casa_nome:
+              type: string
+            categoria_nome:
+              type: string
+              nullable: true
+              description: Categoria (compra) ou origem (receita).
+            dias_de_diferenca:
+              type: integer
+
+  RevisaoImportacao:
+    type: object
+    properties:
+      importacao:
+        $ref: "#/schemas/ImportacaoExtrato"
+      contagem:
+        type: object
+        properties:
+          todos:
+            type: integer
+          pendentes:
+            type: integer
+          resolvidos:
+            type: integer
+      movimentos:
+        type: array
+        items:
+          $ref: "#/schemas/MovimentoRevisao"
+
+  ImportacaoExtratoInput:
+    type: object
+    required: [cartao_conta_id, conteudo_base64]
+    properties:
+      cartao_conta_id:
+        type: integer
+        example: 3
+      nome_arquivo:
+        type: string
+        nullable: true
+        example: extrato-agosto.txt
+      conteudo_base64:
+        type: string
+        format: byte
+        description: Arquivo em base64; aceita o prefixo `data:...;base64,`.
+
+  ImportacaoExtrato:
+    type: object
+    properties:
+      id:
+        type: integer
+        example: 1
+      cartao_conta_id:
+        type: integer
+        example: 3
+      formato:
+        type: string
+        enum: [ofx, itau_txt, btg_xls, nubank_csv]
+        example: itau_txt
+      nome_arquivo:
+        type: string
+        nullable: true
+        example: extrato-agosto.txt
+      periodo_inicio:
+        type: string
+        format: date
+        nullable: true
+        description: Do arquivo; quando ele não informa (CSV do Nubank), a primeira data lida.
+        example: "2026-08-01"
+      periodo_fim:
+        type: string
+        format: date
+        nullable: true
+        example: "2026-08-31"
+      total_lidas:
+        type: integer
+        description: Movimentos lidos (sem linhas de saldo).
+        example: 38
+      total_novas:
+        type: integer
+        example: 19
+      total_ja_vistas:
+        type: integer
+        example: 19
+      total_ja_resolvidas:
+        type: integer
+        description: Das já vistas, quantas já tinham decisão.
+        example: 15
+      total_saldos:
+        type: integer
+        description: Linhas de saldo descartadas.
+        example: 19
+      total_ilegiveis:
+        type: integer
+        example: 0
+      linhas_ilegiveis:
+        type: array
+        description: Linhas que não deu para ler, com o texto original e o motivo.
+        items:
+          type: object
+          properties:
+            posicao:
+              type: integer
+            texto:
+              type: string
+            motivo:
+              type: string
+              example: Sem valor legível
+      created_at:
+        type: string
+        format: date-time
+
+  ResumoImportacaoExtrato:
+    type: object
+    properties:
+      importacao:
+        $ref: "#/schemas/ImportacaoExtrato"
+      avisos:
+        type: array
+        description: "Orientações que não bloqueiam (por exemplo, arquivo que parece ser de outra conta)."
+        items:
+          type: string
