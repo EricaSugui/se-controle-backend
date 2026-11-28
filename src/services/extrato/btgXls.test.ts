@@ -3,7 +3,7 @@
 // meio e rodapé. Colunas nas mesmas posições do arquivo real (B, C, D, G, K).
 
 import * as XLSX from 'xlsx';
-import { lerExtrato } from './index';
+import { lerExtrato, FormatoNaoReconhecido } from './index';
 import { limparNomeArquivo } from './normalizar';
 
 type Linha = (string | number | null)[];
@@ -102,7 +102,7 @@ describe('lerExtrato: Excel do BTG', () => {
   it('recusa .xls que não tem a tabela do extrato', () => {
     const livro = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(livro, XLSX.utils.aoa_to_sheet([['Nome', 'Idade'], ['A', 1]]), 'Planilha');
-    expect(() => lerExtrato(XLSX.write(livro, { type: 'buffer', bookType: 'xls' }))).toThrow(/Excel do BTG/);
+    expect(() => lerExtrato(XLSX.write(livro, { type: 'buffer', bookType: 'xls' }))).toThrow(FormatoNaoReconhecido);
   });
 });
 

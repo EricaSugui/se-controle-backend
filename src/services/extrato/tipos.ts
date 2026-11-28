@@ -2,7 +2,7 @@
 // CSV do Nubank e Excel do BTG). A linha é evidência bancária, não um
 // lançamento: quem decide o que ela vira é a pessoa, na revisão.
 
-export type FormatoExtrato = 'ofx' | 'itau_txt' | 'btg_xls';
+export type FormatoExtrato = 'ofx' | 'itau_txt' | 'btg_xls' | 'nubank_csv';
 
 export type LinhaExtrato = {
   /** Data em que o banco lançou o movimento (AAAA-MM-DD). */
@@ -56,7 +56,7 @@ export type ExtratoLido = Omit<LeituraExtrato, 'linhas'> & { linhas: LinhaComCha
 export class FormatoNaoReconhecido extends Error {
   constructor() {
     super(
-      'Não conseguimos interpretar este arquivo. Por enquanto, o Tenência lê extratos em OFX, o TXT do Itaú e o Excel do BTG.'
+      'Não conseguimos interpretar este arquivo. Por enquanto, o Tenência lê extratos em OFX, o TXT do Itaú, o Excel do BTG e o CSV do Nubank.'
     );
     this.name = 'FormatoNaoReconhecido';
   }

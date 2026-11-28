@@ -5,6 +5,7 @@
 import { ehBtgXls, lerBtgXls } from './btgXls';
 import { lerItauTxt, ehItauTxt } from './itauTxt';
 import { atribuirChaves, decodificar } from './normalizar';
+import { ehNubankCsv, lerNubankCsv } from './nubank';
 import { ehOfx, lerOfx } from './ofx';
 import { FormatoNaoReconhecido, type ExtratoLido, type LeituraExtrato } from './tipos';
 
@@ -18,6 +19,7 @@ const LEITORES: Leitor[] = [
   { reconhece: ehBtgXls, ler: lerBtgXls },
   { reconhece: ehOfx, ler: lerOfx },
   { reconhece: ehItauTxt, ler: lerItauTxt },
+  { reconhece: ehNubankCsv, ler: lerNubankCsv },
 ];
 
 export function lerExtrato(bytes: Buffer): ExtratoLido {

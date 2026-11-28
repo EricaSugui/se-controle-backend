@@ -3,6 +3,7 @@
 // conta como suportado depois de testado com um arquivo real.
 
 import { dataIso, ehLinhaDeSaldo, extrairDataOriginal, finalDaConta, valorEmCentavos } from './normalizar';
+import { BANCO_NUBANK, separarDescricaoNubank } from './nubank';
 import type { LeituraExtrato, LinhaExtrato, LinhaIlegivel } from './tipos';
 
 export function ehOfx(texto: string): boolean {
@@ -31,6 +32,7 @@ export function lerOfx(texto: string): LeituraExtrato {
   const ilegiveis: LinhaIlegivel[] = [];
   let totalSaldos = 0;
 
+  const banco = tag(texto, 'BANKID');
   const blocos = texto.match(/<STMTTRN>[\s\S]*?(?=<\/STMTTRN>|<STMTTRN>|<\/BANKTRANLIST>)/gi) ?? [];
 
   blocos.forEach((bloco, i) => {
@@ -55,13 +57,18 @@ export function lerOfx(texto: string): LeituraExtrato {
       return;
     }
 
+    const nome = tag(bloco, 'NAME');
+    const separada =
+      banco === BANCO_NUBANK
+        ? separarDescricaoNubank(descricao)
+        : { acao: null, contraparte: nome !== descricao ? nome : null };
+
     linhas.push({
       dataLancamento,
       dataOriginal: extrairDataOriginal(descricao, dataLancamento),
       valorCentavos,
       descricao,
-      acao: null,
-      contraparte: tag(bloco, 'NAME') !== descricao ? tag(bloco, 'NAME') : null,
+      ...separada,
       tipoBanco: tag(bloco, 'TRNTYPE'),
       fitid: tag(bloco, 'FITID'),
       linhaOriginal: original,
@@ -76,7 +83,7 @@ export function lerOfx(texto: string): LeituraExtrato {
   return {
     formato: 'ofx',
     periodo: periodoInicio && periodoFim ? { inicio: periodoInicio, fim: periodoFim } : null,
-    conta: { banco: tag(texto, 'BANKID'), finalConta: finalDaConta(tag(texto, 'ACCTID')) },
+    conta: { banco, finalConta: finalDaConta(tag(texto, 'ACCTID')) },
     linhas,
     totalSaldos,
     ilegiveis,
