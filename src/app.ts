@@ -27,10 +27,15 @@ import fechamentoMensalRouter from './routes/fechamentoMensal';
 import convitesRouter from './routes/convites';
 import authRouter from './routes/auth';
 import onboardingRouter from './routes/onboarding';
+import importacoesExtratoRouter from './routes/importacoesExtrato';
+import movimentosBancariosRouter from './routes/movimentosBancarios';
 
 const app = express();
 
 app.use(cors());
+// Extrato vem em base64 (até 1 MB de arquivo); o parser global aceita 100 KB.
+// Registrado antes do global, que pula o corpo já lido.
+app.use('/importacoes-extrato', express.json({ limit: '2mb' }));
 app.use(express.json());
 
 app.use('/health', healthRouter);
@@ -60,6 +65,8 @@ app.use('/fechamento-mensal', fechamentoMensalRouter);
 app.use('/convites', convitesRouter);
 app.use('/auth', authRouter);
 app.use('/onboarding', onboardingRouter);
+app.use('/importacoes-extrato', importacoesExtratoRouter);
+app.use('/movimentos-bancarios', movimentosBancariosRouter);
 
 app.use((err: Error & { status?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   console.error(err);
