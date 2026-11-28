@@ -2,6 +2,7 @@
 // (pelo conteúdo, não pela extensão) e o lê. Para incluir um banco novo
 // (CSV do Nubank, Excel do BTG), basta acrescentar um item em LEITORES.
 
+import { ehBtgXls, lerBtgXls } from './btgXls';
 import { lerItauTxt, ehItauTxt } from './itauTxt';
 import { atribuirChaves, decodificar } from './normalizar';
 import { ehOfx, lerOfx } from './ofx';
@@ -13,6 +14,8 @@ type Leitor = {
 };
 
 const LEITORES: Leitor[] = [
+  // Binários primeiro: o texto decodificado de um .xls não significa nada.
+  { reconhece: ehBtgXls, ler: lerBtgXls },
   { reconhece: ehOfx, ler: lerOfx },
   { reconhece: ehItauTxt, ler: lerItauTxt },
 ];
@@ -27,4 +30,5 @@ export function lerExtrato(bytes: Buffer): ExtratoLido {
 }
 
 export { FormatoNaoReconhecido } from './tipos';
+export { limparNomeArquivo } from './normalizar';
 export type { ExtratoLido, LinhaComChave } from './tipos';

@@ -93,15 +93,17 @@ export function normalizarDescricao(descricao: string): string {
 }
 
 /**
- * Atribui a chave natural de cada linha: data | centavos | descrição
- * normalizada | ordinal. O ordinal separa linhas idênticas no mesmo arquivo
- * (dois cafés iguais no mesmo dia), na ordem em que aparecem.
+ * Atribui a chave natural de cada linha: data (com hora, se o banco informa)
+ * | centavos | descrição normalizada | ordinal. O ordinal separa linhas
+ * idênticas no mesmo arquivo (dois cafés iguais no mesmo dia), na ordem em
+ * que aparecem.
  */
 export function atribuirChaves(linhas: LinhaExtrato[]): LinhaComChave[] {
   const vistas = new Map<string, number>();
   return linhas.map((linha) => {
     const descricaoNormalizada = normalizarDescricao(linha.descricao);
-    const base = `${linha.dataLancamento}|${linha.valorCentavos}|${descricaoNormalizada}`;
+    const quando = linha.horaLancamento ? `${linha.dataLancamento} ${linha.horaLancamento}` : linha.dataLancamento;
+    const base = `${quando}|${linha.valorCentavos}|${descricaoNormalizada}`;
     const ordinal = (vistas.get(base) ?? 0) + 1;
     vistas.set(base, ordinal);
     return { ...linha, descricaoNormalizada, ordinal, chaveNatural: `${base}|${ordinal}` };
@@ -110,7 +112,15 @@ export function atribuirChaves(linhas: LinhaExtrato[]): LinhaComChave[] {
 
 /** Linhas de saldo que alguns bancos misturam com os movimentos. */
 export function ehLinhaDeSaldo(descricao: string): boolean {
-  return /^SALDO (ANTERIOR|TOTAL|DO DIA|DISPON)/i.test(descricao.trim());
+  return /^SALDO (ANTERIOR|TOTAL|DO DIA|DISPON|DI[AÁ]RIO)/i.test(descricao.trim());
+}
+
+/**
+ * Nome do arquivo para gravar no lote, sem sequências de 11 dígitos ou mais
+ * (o BTG põe o CPF no nome: "Extrato_<período>_<CPF>.xls").
+ */
+export function limparNomeArquivo(nome: string): string {
+  return nome.replace(/\d[\d.\-]{9,}\d/g, (trecho) => (trecho.replace(/\D/g, '').length >= 11 ? '…' : trecho)).slice(0, 200);
 }
 
 /** Só os 4 últimos dígitos da conta: o suficiente para conferir, sem guardar o número. */

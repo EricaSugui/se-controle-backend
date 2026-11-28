@@ -302,6 +302,6 @@ describe('mesma linha em formatos e períodos diferentes', () => {
 describe('formato desconhecido', () => {
   it('recusa com mensagem que orienta', () => {
     expect(() => lerExtrato(bytes('Data,Valor\n2026-08-01,10'))).toThrow(FormatoNaoReconhecido);
-    expect(() => lerExtrato(bytes('qualquer coisa'))).toThrow(/OFX e o TXT do Itaú/);
+    expect(() => lerExtrato(bytes('qualquer coisa'))).toThrow(/OFX, o TXT do Itaú e o Excel do BTG/);
   });
 });
