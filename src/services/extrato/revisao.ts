@@ -40,9 +40,17 @@ export function ehPagamentoDeFatura(m: { acao: string | null; descricao: string 
   return /PAGAMENTO DE FATURA/.test(semAcento(m.acao)) || /^FATURA PAGA/.test(semAcento(m.descricao));
 }
 
-/** Juros, IOF e encargos do limite da conta (BTG). */
-export function ehTarifaOuJuros(m: { acao: string | null; tipo_banco: string | null }): boolean {
-  return /(JUROS|IOF|ENCARGOS|TARIFA)/.test(semAcento(m.acao)) || /IMPOSTOS E TRIBUTOS|CREDITO E FINANCIAMENTO/.test(semAcento(m.tipo_banco));
+/**
+ * Juros, IOF, tarifas, encargos e impostos cobrados na conta: rótulos do BTG
+ * ("IOF limite da conta", categoria "Impostos e Tributos") e do Itaú
+ * ("Pagamento de imposto" com descrição "IOF").
+ */
+export function ehTarifaOuJuros(m: { acao: string | null; tipo_banco: string | null; descricao?: string | null }): boolean {
+  return (
+    /(JUROS|IOF|ENCARGOS|TARIFA|IMPOSTO)/.test(semAcento(m.acao)) ||
+    /IMPOSTOS E TRIBUTOS|CREDITO E FINANCIAMENTO/.test(semAcento(m.tipo_banco)) ||
+    /\b(IOF|JUROS|TARIFA|ENCARGOS?)\b/.test(semAcento(m.descricao))
+  );
 }
 
 /** Resgate ou transferência vinda de investimento (BTG: categoria Investimentos). */

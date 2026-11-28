@@ -97,5 +97,10 @@ describe('regras de sugestão', () => {
     expect(ehTarifaOuJuros({ acao: 'IOF limite da conta', tipo_banco: null })).toBe(true);
     expect(ehTarifaOuJuros({ acao: 'Algo', tipo_banco: 'Impostos e Tributos' })).toBe(true);
     expect(ehTarifaOuJuros({ acao: 'Pix enviado', tipo_banco: 'Transferência' })).toBe(false);
+    // Itaú: "Pagamento de imposto" com descrição "IOF"
+    expect(ehTarifaOuJuros({ acao: 'Pagamento de imposto', tipo_banco: 'CONTA_CORRENTE', descricao: 'IOF' })).toBe(true);
+    expect(ehTarifaOuJuros({ acao: null, tipo_banco: 'DEBIT', descricao: 'IOF' })).toBe(true);
+    expect(ehTarifaOuJuros({ acao: null, tipo_banco: 'DEBIT', descricao: 'TARIFA PACOTE SERVICOS' })).toBe(true);
+    expect(ehTarifaOuJuros({ acao: 'Pix enviado', tipo_banco: 'PIX', descricao: 'PIX TRANSF JUROSA' })).toBe(false);
   });
 });
