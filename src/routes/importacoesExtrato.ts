@@ -10,6 +10,7 @@ import { autenticar } from '../middleware/auth';
 import { lerExtrato, FormatoNaoReconhecido } from '../services/extrato';
 import { acessoConta } from '../services/extrato/acessoConta';
 import { importarExtrato } from '../services/extrato/importar';
+import { listarMovimentos, type Filtro } from '../services/extrato/revisao';
 
 const router = Router();
 
@@ -101,6 +102,26 @@ router.get('/', autenticar, async (req, res, next) => {
       [pessoaId]
     );
     res.json(rows);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Linhas de um lote para a revisão, com decisão, sugestões e candidatos.
+router.get('/:id/movimentos', autenticar, async (req, res, next) => {
+  try {
+    const pessoaId = (req as any).usuario.id;
+    const importacaoId = Number(req.params.id);
+    if (!Number.isInteger(importacaoId)) return res.status(400).json({ erro: 'id inválido' });
+
+    const filtro = (req.query.filtro ?? 'todos') as Filtro;
+    if (!['todos', 'pendentes', 'resolvidos'].includes(filtro)) {
+      return res.status(400).json({ erro: "filtro deve ser 'todos', 'pendentes' ou 'resolvidos'" });
+    }
+
+    const revisao = await listarMovimentos(pool, pessoaId, importacaoId, filtro);
+    if (!revisao) return res.status(404).json({ erro: 'Importação não encontrada' });
+    res.json(revisao);
   } catch (err) {
     next(err);
   }

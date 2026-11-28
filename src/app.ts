@@ -28,6 +28,7 @@ import convitesRouter from './routes/convites';
 import authRouter from './routes/auth';
 import onboardingRouter from './routes/onboarding';
 import importacoesExtratoRouter from './routes/importacoesExtrato';
+import movimentosBancariosRouter from './routes/movimentosBancarios';
 
 const app = express();
 
@@ -65,6 +66,7 @@ app.use('/convites', convitesRouter);
 app.use('/auth', authRouter);
 app.use('/onboarding', onboardingRouter);
 app.use('/importacoes-extrato', importacoesExtratoRouter);
+app.use('/movimentos-bancarios', movimentosBancariosRouter);
 
 app.use((err: Error & { status?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   console.error(err);

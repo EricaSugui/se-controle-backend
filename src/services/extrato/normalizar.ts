@@ -128,3 +128,24 @@ export function finalDaConta(conta: string | null | undefined): string | null {
   const digitos = (conta ?? '').replace(/\D/g, '');
   return digitos.length >= 4 ? digitos.slice(-4) : null;
 }
+
+/**
+ * Descrição comparável para a memória ("da última vez, isto virou..."): sem a
+ * data do Pix no fim. No Nubank a descrição traz documento, banco e agência,
+ * então a memória usa só tipo e favorecido.
+ */
+export function chaveMemoria(
+  linha: { descricao: string; acao: string | null; contraparte: string | null },
+  banco: string | null
+): string {
+  if (banco === '0260' && linha.contraparte) {
+    return `${linha.acao ?? ''} ${linha.contraparte}`
+      .normalize('NFD')
+      .replace(/[̀-ͯ]/g, '')
+      .toUpperCase()
+      .replace(/[^A-Z0-9]+/g, ' ')
+      .trim()
+      .slice(0, 200);
+  }
+  return normalizarDescricao(linha.descricao).replace(/\s*\d{2} \d{2}$/, '').trim();
+}

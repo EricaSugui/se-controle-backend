@@ -63,6 +63,8 @@ exports.up = (pgm) => {
       acao varchar(120),
       contraparte varchar(200),
       tipo_banco varchar(80),
+      -- descrição comparável para a memória ("o que decidi da última vez")
+      chave_memoria varchar(200) NOT NULL,
       linha_original text NOT NULL,
       primeira_importacao_id integer NOT NULL REFERENCES importacoes_extrato(id) ON DELETE CASCADE,
       compra_id integer REFERENCES compras(id) ON DELETE SET NULL,
@@ -85,6 +87,8 @@ exports.up = (pgm) => {
       ON movimentos_bancarios (compra_id) WHERE compra_id IS NOT NULL;
     CREATE UNIQUE INDEX movimentos_bancarios_receita_unique
       ON movimentos_bancarios (receita_id) WHERE receita_id IS NOT NULL;
+    CREATE INDEX movimentos_bancarios_memoria_idx
+      ON movimentos_bancarios (decidido_por_id, chave_memoria) WHERE decidido_por_id IS NOT NULL;
     CREATE INDEX movimentos_bancarios_conta_data_idx
       ON movimentos_bancarios (cartao_conta_id, data_lancamento);
 

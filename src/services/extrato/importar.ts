@@ -10,7 +10,7 @@
 // Linha já vista mantém a decisão; os campos que estavam vazios são
 // completados (ex.: TXT do Itaú depois do OFX traz ação e favorecido).
 
-import { limparNomeArquivo } from './normalizar';
+import { chaveMemoria, limparNomeArquivo } from './normalizar';
 import type { ExtratoLido, LinhaComChave } from './tipos';
 
 type Consulta = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
@@ -145,13 +145,13 @@ export async function importarExtrato(
       const { rows } = await db.query(
         `INSERT INTO movimentos_bancarios
            (cartao_conta_id, chave_natural, fitid, data_lancamento, hora_lancamento, data_original, valor,
-            descricao, acao, contraparte, tipo_banco, linha_original, primeira_importacao_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+            descricao, acao, contraparte, tipo_banco, linha_original, primeira_importacao_id, chave_memoria)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
          RETURNING id`,
         [
           cartaoContaId, chave, linha.fitid, linha.dataLancamento, linha.horaLancamento ?? null, linha.dataOriginal,
           emReais(linha.valorCentavos), linha.descricao, linha.acao, linha.contraparte, linha.tipoBanco,
-          linha.linhaOriginal, importacaoId,
+          linha.linhaOriginal, importacaoId, chaveMemoria(linha, lido.conta.banco),
         ]
       );
       movimentoId = rows[0].id;

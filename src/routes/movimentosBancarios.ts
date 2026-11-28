@@ -1,0 +1,57 @@
+// Decisão sobre uma linha do extrato (P4a, plano seção 7): vincular a uma
+// compra ou receita, ou marcar "não é gasto nem receita" com o motivo.
+// "Criar despesa" no front é POST /compras seguido deste PUT com compra_id.
+
+import { Router } from 'express';
+import pool from '../db';
+import { autenticar } from '../middleware/auth';
+import { desfazerDecisao, ErroDecisao, registrarDecisao } from '../services/extrato/revisao';
+
+const router = Router();
+
+function lerId(valor: string): number | null {
+  const id = Number(valor);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+router.put('/:id/decisao', autenticar, async (req, res, next) => {
+  try {
+    const pessoaId = (req as any).usuario.id;
+    const id = lerId(req.params.id);
+    if (!id) return res.status(400).json({ erro: 'id inválido' });
+
+    const corpo = req.body ?? {};
+    const informados = ['compra_id', 'receita_id', 'motivo'].filter((campo) => corpo[campo] !== undefined && corpo[campo] !== null);
+    if (informados.length !== 1) {
+      return res.status(400).json({ erro: 'Informe exatamente um entre compra_id, receita_id e motivo' });
+    }
+
+    const entrada =
+      informados[0] === 'compra_id'
+        ? { compra_id: corpo.compra_id }
+        : informados[0] === 'receita_id'
+          ? { receita_id: corpo.receita_id }
+          : { motivo: corpo.motivo, nota: corpo.nota };
+
+    const { avisos } = await registrarDecisao(pool, pessoaId, id, entrada);
+    res.json({ id, avisos });
+  } catch (err) {
+    if (err instanceof ErroDecisao) return res.status(err.status).json({ erro: err.message });
+    next(err);
+  }
+});
+
+router.delete('/:id/decisao', autenticar, async (req, res, next) => {
+  try {
+    const pessoaId = (req as any).usuario.id;
+    const id = lerId(req.params.id);
+    if (!id) return res.status(400).json({ erro: 'id inválido' });
+    await desfazerDecisao(pool, pessoaId, id);
+    res.status(204).send();
+  } catch (err) {
+    if (err instanceof ErroDecisao) return res.status(err.status).json({ erro: err.message });
+    next(err);
+  }
+});
+
+export default router;
