@@ -1,0 +1,177 @@
+paths:
+  importacoes-extrato:
+    post:
+      tags: [Importação de Extrato]
+      summary: Importa um extrato de conta corrente
+      description: >
+        Lê o arquivo no back (OFX, TXT do Itaú, Excel .xls do BTG ou CSV do
+        Nubank; detectado pelo conteúdo) e grava cada movimento uma vez por
+        conta. Reimportar um período sobreposto não duplica: a linha já vista
+        mantém a decisão e tem os campos vazios completados (ex.: o TXT do
+        Itaú traz ação e favorecido para linhas vindas do OFX). Identidade da
+        linha: `fitid` do banco quando existe, senão data (e hora), valor,
+        descrição normalizada e ordinal. O arquivo em si não é guardado, e o
+        nome é gravado sem sequências longas de dígitos (CPF). Só o titular
+        da conta ou quem a gerencia importa; só conta corrente (`debito`).
+        O corpo aceita até 2 MB (arquivo de até 1 MB em base64).
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/schemas/ImportacaoExtratoInput"
+      responses:
+        "201":
+          description: Extrato importado
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/ResumoImportacaoExtrato"
+        "400":
+          description: >
+            Dados inválidos, conta que não é corrente ou desativada, ou formato
+            não reconhecido (`codigo: formato_nao_reconhecido`).
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          description: Conta não encontrada ou sem acesso (não revela se a conta existe)
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
+        "413":
+          description: Arquivo acima de 1 MB
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
+    get:
+      tags: [Importação de Extrato]
+      summary: Lista as importações
+      description: >
+        Lotes das contas em que o usuário é titular ou que gerencia, mais
+        recentes primeiro, com quantas linhas de cada lote ainda estão para
+        revisar.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Lotes de importação
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  allOf:
+                    - $ref: "#/schemas/ImportacaoExtrato"
+                    - type: object
+                      properties:
+                        conta_nome:
+                          type: string
+                          example: Itaú
+                        pendentes:
+                          type: integer
+                          description: Linhas do lote sem decisão.
+                          example: 12
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+
+schemas:
+  ImportacaoExtratoInput:
+    type: object
+    required: [cartao_conta_id, conteudo_base64]
+    properties:
+      cartao_conta_id:
+        type: integer
+        example: 3
+      nome_arquivo:
+        type: string
+        nullable: true
+        example: extrato-agosto.txt
+      conteudo_base64:
+        type: string
+        format: byte
+        description: Arquivo em base64; aceita o prefixo `data:...;base64,`.
+
+  ImportacaoExtrato:
+    type: object
+    properties:
+      id:
+        type: integer
+        example: 1
+      cartao_conta_id:
+        type: integer
+        example: 3
+      formato:
+        type: string
+        enum: [ofx, itau_txt, btg_xls, nubank_csv]
+        example: itau_txt
+      nome_arquivo:
+        type: string
+        nullable: true
+        example: extrato-agosto.txt
+      periodo_inicio:
+        type: string
+        format: date
+        nullable: true
+        description: Do arquivo; quando ele não informa (CSV do Nubank), a primeira data lida.
+        example: "2026-08-01"
+      periodo_fim:
+        type: string
+        format: date
+        nullable: true
+        example: "2026-08-31"
+      total_lidas:
+        type: integer
+        description: Movimentos lidos (sem linhas de saldo).
+        example: 38
+      total_novas:
+        type: integer
+        example: 19
+      total_ja_vistas:
+        type: integer
+        example: 19
+      total_ja_resolvidas:
+        type: integer
+        description: Das já vistas, quantas já tinham decisão.
+        example: 15
+      total_saldos:
+        type: integer
+        description: Linhas de saldo descartadas.
+        example: 19
+      total_ilegiveis:
+        type: integer
+        example: 0
+      linhas_ilegiveis:
+        type: array
+        description: Linhas que não deu para ler, com o texto original e o motivo.
+        items:
+          type: object
+          properties:
+            posicao:
+              type: integer
+            texto:
+              type: string
+            motivo:
+              type: string
+              example: Sem valor legível
+      created_at:
+        type: string
+        format: date-time
+
+  ResumoImportacaoExtrato:
+    type: object
+    properties:
+      importacao:
+        $ref: "#/schemas/ImportacaoExtrato"
+      avisos:
+        type: array
+        description: "Orientações que não bloqueiam (por exemplo, arquivo que parece ser de outra conta)."
+        items:
+          type: string
