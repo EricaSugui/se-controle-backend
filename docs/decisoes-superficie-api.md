@@ -163,6 +163,11 @@ que paga** (`conta_debito_id` nos cartões de crédito, mesma titularidade).
   `formas_pagamento` (curado pelo admin do sistema), sem enum novo. Compra
   com forma exigente e sem conta após a herança → 400. Dinheiro físico é a
   única categoria legitimamente sem conta — fica fora da projeção.
+  **Divergência (conferida em 2026-11-28):** em PROD todas as formas estão
+  com `exige_conta = false`, inclusive PIX — a regra existe no código, mas o
+  catálogo não a liga. Intenção da autora: **PIX, Débito e Crédito** devem
+  exigir conta (o cartão também é um meio com conta própria); Boleto e
+  Dinheiro, não. Pendente no `backlog.md`.
 - **Saldo é opt-in por conta × casa**: `compartilha_saldo` em
   `cartao_casa_visibilidade`, separado do `compartilhado` de lançamentos —
   consentimentos independentes (casal compartilha tudo; filha compartilha
@@ -175,6 +180,52 @@ que paga** (`conta_debito_id` nos cartões de crédito, mesma titularidade).
   em vez de falhar.
 - Fora de escopo: `portador_id` formal (cosmético — `compras.pessoa_id` já
   rastreia quem gastou).
+
+### Importação de extrato e de fatura — evidência separada do lançamento
+
+Contratos 3.13.0 (extrato de conta) e 3.14.0 (fatura de cartão), em PROD
+desde 2026-11-28. Plano no workspace: `docs/planos/importacao-extrato-p4a.md`.
+
+- **Importar não é lançar.** A linha do extrato (`movimentos_bancarios`) é
+  evidência bancária; compra e receita continuam sendo os eventos do domínio.
+  Cada linha recebe no máximo uma decisão: vínculo a compra (e, na fatura, à
+  **parcela** da compra), vínculo a receita, ou "não é gasto nem receita" com
+  motivo (`fatura`, `transferencia`, `estorno`, `outro`). O status (pendente
+  ou resolvido) é derivado dessas colunas, nunca gravado.
+- **Tabelas só do backend**: `importacoes_extrato`, `movimentos_bancarios` e
+  `importacao_movimentos` têm RLS negando tudo a `anon`/`authenticated`
+  (como `convites`). Extrato é dado sensível e nada no app lê essas tabelas
+  pela API REST.
+- **O arquivo não é guardado**, só as linhas lidas e a linha original de
+  cada uma. Cabeçalhos com nome, CPF, agência e conta são descartados na
+  leitura; do nome do arquivo saem as sequências de 11+ dígitos (CPF).
+- **Leitura no back**, a partir dos bytes (o front manda base64; o parser
+  JSON da rota aceita 2 MB). Formatos detectados pelo conteúdo: OFX, TXT do
+  Itaú, Excel do BTG, CSV do Nubank, fatura do Itaú (`.xlsx`), fatura do BTG
+  (`.xlsx`/`.ods`) e fatura do Mercado Pago (PDF, via `pdfjs-dist`, que
+  exige Node >= 22.13). PDF com senha: a senha vem no POST, é usada só em
+  memória e nunca gravada (`pdf_com_senha`, `senha_incorreta`). Planilha com
+  senha não é aberta: a mensagem explica como salvar sem senha.
+- **Identidade da linha (reimportar não duplica)**: `fitid` do banco quando
+  existe (OFX, CSV do Nubank, código de autorização do BTG com parcela e
+  sinal); senão chave natural (data e hora, valor, descrição normalizada em
+  25 caracteres, parcela "N/M" e ordinal). Linha já vista mantém a decisão e
+  tem os campos vazios completados (o TXT do Itaú completa ação e favorecido
+  do OFX).
+- **Vínculo por compra + número da parcela** (`compra_parcela`), não pelo id
+  da parcela: `PUT /compras` apaga e recria as parcelas. Unicidade por
+  (compra, parcela); compra à vista continua com uma linha só.
+- **Sugestões só sugerem** (memória da última decisão para a mesma
+  descrição, pagamento de fatura, transferência para a titular, estorno,
+  candidato de "já lançado", tarifas em "Impostos e taxas"). Nada é
+  decidido sem a pessoa.
+- **Quem gerencia a conta** (`cartao_conta_gestores`): além do titular,
+  importa extratos e edita a conta; não troca o titular nem a lista, não
+  ativa nem desativa. Quem cadastra conta para outra pessoa passa a
+  gerenciá-la. Um trigger impede a troca de titular pela API REST por quem
+  não é o titular.
+- Fora de escopo por ora: relações 1:N e N:1 entre linha e lançamento,
+  diferença de valores, painel de regras, histórico com justificativa.
 
 ### Fuso horário — "hoje" é do usuário, não do servidor
 
