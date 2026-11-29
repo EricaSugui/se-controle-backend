@@ -1,9 +1,21 @@
 # Backlog — se-controle-backend
 
-> Atualizado em 2026-11-26. Fonte da verdade dos pendentes; as decisões já
+> Atualizado em 2026-11-28. Fonte da verdade dos pendentes; as decisões já
 > tomadas estão em `decisoes-superficie-api.md`.
 
 ## Entregue recentemente
+
+- ✅ **Importação de fatura de cartão** (#77/#78, contrato 3.14.0, em PROD
+  em 2026-11-28) — faturas do Itaú (`.xlsx`), do BTG (`.xlsx`/`.ods` sem
+  senha) e do Mercado Pago (PDF com senha opcional, `pdfjs-dist`); parcela
+  na linha e vínculo por compra + número da parcela; conferência do total.
+  Migration `1785300000002`; `engines.node >= 22.13`.
+- ✅ **Importação de extrato de conta e quem gerencia a conta** (#75/#76,
+  contrato 3.13.0, em PROD em 2026-11-28) — leitores de OFX, TXT do Itaú,
+  Excel do BTG e CSV do Nubank (SheetJS vendorizado); revisão com sugestões,
+  candidatos e decisão por linha; `cartao_conta_gestores`. Migrations
+  `1785300000000` e `1785300000001` (catálogo fixo de categorias e formas de
+  pagamento). Plano no workspace: `docs/planos/importacao-extrato-p4a.md`.
 
 - ✅ **Espaço pessoal (Casa Pessoal)** (#71, contrato 3.12.0, em PROD em
   2026-11-26) — `casas.pessoal` e `dono_pessoa_id`; criado para toda
@@ -87,9 +99,11 @@ Pendências relacionadas, fora deste item:
   `README.md` e `docs/ambiente/release.md` no workspace).
 - Guarda opcional `APP_ENV` (4.7, item 7 do plano).
 
-Estado das migrations conferido em 2026-11-26 (dry-run antes da release
-#73): a última migration aplicada em **prod** e no **TCC** é
-`1785200000000` (Casa Pessoal). Ambientes alinhados.
+Estado das migrations em 2026-11-28: em **prod**, a última aplicada é
+`1785300000002` (fatura de cartão; antes, `1785300000000` e
+`1785300000001` na release #76). O **TCC** segue em `1785200000000` (Casa
+Pessoal): depois da baseline `tcc-baseline-v1`, ele só muda por decisão
+registrada no plano de ambientes.
 
 ## ✅ Backup e restauração (resolvido em 2026-11-19)
 

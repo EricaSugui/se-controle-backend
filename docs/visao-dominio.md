@@ -37,7 +37,10 @@ mudar. Detalhes de marca e posicionamento em `tenencia.md`.
   só os consome.
 - **Cartões e contas** — os meios de pagamento têm dono (titular) e tipo:
   conta (débito/aplicação) ou cartão de crédito. Cartão de crédito gera
-  **faturas** (fecham num dia, vencem noutro) que desaguam numa conta.
+  **faturas** (fecham num dia, vencem noutro) que desaguam numa conta. Além
+  do titular, a conta pode ter **quem a gerencia** (ex.: quem administra as
+  contas do marido): importa extratos e edita a conta, mas não troca o
+  titular.
 
 ## O dinheiro em movimento
 
@@ -46,6 +49,13 @@ mudar. Detalhes de marca e posicionamento em `tenencia.md`.
   na fatura do cartão (crédito) ou em datas próprias (débito/dinheiro).
 - **Receita** — dinheiro que entra de verdade no orçamento da casa
   (salário, mesada). Reembolso entre pessoas NÃO é receita (ver acerto).
+- **Extrato importado** — o extrato da conta ou a fatura do cartão, trazidos
+  de um arquivo do banco. Cada linha é **evidência**, não lançamento: a
+  pessoa decide se ela vira uma despesa ou receita (nova ou já lançada, e na
+  fatura, a parcela certa de uma compra parcelada) ou se não é gasto nem
+  receita (pagamento de fatura, transferência entre contas próprias,
+  estorno). Importar o mesmo período de novo não duplica nada, e o sistema
+  sugere com base no que a pessoa já decidiu antes.
 
 ## Os dois eixos de leitura (conceito central do produto)
 
