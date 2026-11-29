@@ -3,38 +3,15 @@
 // página. A tabela é achada pelos títulos ("Data e hora", "Valor"...), não
 // por posição fixa; só as linhas com data e hora viram movimento.
 
-import * as XLSX from 'xlsx';
 import { dataIso, ehLinhaDeSaldo, finalDaConta, valorEmCentavos } from './normalizar';
+import { lerAba, rotulo, type Celula } from './planilha';
 import type { LeituraExtrato, LinhaExtrato, LinhaIlegivel } from './tipos';
 
-const ASSINATURA_OLE = Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
 const DATA_HORA = /^(\d{2})\/(\d{2})\/(\d{4}) (\d{2}):(\d{2})$/;
 
-type Celula = string | number | boolean | null;
-
-function rotulo(valor: Celula): string {
-  return typeof valor === 'string'
-    ? valor.normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().replace(/:$/, '').trim()
-    : '';
-}
-
-function lerPlanilha(bytes: Buffer): Celula[][] | null {
-  try {
-    const livro = XLSX.read(bytes, { type: 'buffer', cellDates: false, cellHTML: false, cellFormula: false });
-    for (const nome of livro.SheetNames) {
-      const linhas = XLSX.utils.sheet_to_json<Celula[]>(livro.Sheets[nome], {
-        header: 1, raw: true, defval: null, blankrows: false,
-      });
-      if (linhas.some((l) => l.some((c) => rotulo(c) === 'DATA E HORA'))) return linhas;
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
+const lerPlanilha = (bytes: Buffer) => lerAba(bytes, ['DATA E HORA']);
 
 export function ehBtgXls(_texto: string, bytes: Buffer): boolean {
-  if (!bytes.subarray(0, 8).equals(ASSINATURA_OLE)) return false;
   return lerPlanilha(bytes) !== null;
 }
 
