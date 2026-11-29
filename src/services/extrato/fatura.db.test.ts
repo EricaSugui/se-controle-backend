@@ -137,6 +137,16 @@ descrever('fatura de cartão (banco real)', () => {
     expect((await linha(lote.id, () => true)).status).toBe('resolvido');
   });
 
+  it('excluir a compra ligada a uma parcela funciona e devolve a linha para pendente', async () => {
+    const id = await compraParcelada('2026-03-26', 12, [10.05]);
+    const lote = await importar([MERCADO_6]);
+    await registrarDecisao(db, pessoaId, (await linha(lote.id, () => true)).id, { compra_id: id, parcela: 6 });
+    await db.query('DELETE FROM compras WHERE id = $1', [id]);
+    const depois = await linha(lote.id, () => true);
+    expect(depois.status).toBe('pendente');
+    expect(depois.decisao).toBeNull();
+  });
+
   it('sugestões da fatura: pagamento, cancelamento e anuidade', async () => {
     await db.query(`INSERT INTO categorias (nome) VALUES ('Impostos e taxas') ON CONFLICT (nome) DO NOTHING`);
     const lote = await importar([PAGAMENTO, CANCELAMENTO, ANUIDADE]);

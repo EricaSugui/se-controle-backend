@@ -26,9 +26,9 @@ exports.up = (pgm) => {
       ADD COLUMN parcela_total smallint CHECK (parcela_total >= 1),
       ADD COLUMN compra_parcela smallint CHECK (compra_parcela >= 1);
 
-    -- o número da parcela só faz sentido com a compra
-    ALTER TABLE movimentos_bancarios ADD CONSTRAINT movimentos_bancarios_compra_parcela_com_compra
-      CHECK (compra_parcela IS NULL OR compra_id IS NOT NULL);
+    -- Sem CHECK "compra_parcela só com compra": excluir a compra zera
+    -- compra_id (ON DELETE SET NULL) e a CHECK barraria a exclusão. Sem
+    -- compra, o número da parcela não vale nada (o status vem de compra_id).
 
     DROP INDEX movimentos_bancarios_compra_unique;
     CREATE UNIQUE INDEX movimentos_bancarios_compra_unique
@@ -42,7 +42,6 @@ exports.down = (pgm) => {
     -- volta a uma linha por compra; falha se já houver parcelas vinculadas
     CREATE UNIQUE INDEX movimentos_bancarios_compra_unique
       ON movimentos_bancarios (compra_id) WHERE compra_id IS NOT NULL;
-    ALTER TABLE movimentos_bancarios DROP CONSTRAINT movimentos_bancarios_compra_parcela_com_compra;
     ALTER TABLE movimentos_bancarios
       DROP COLUMN compra_parcela,
       DROP COLUMN parcela_total,
