@@ -8,6 +8,8 @@ import { ehBtgFatura, lerBtgFatura } from './btgFatura';
 import { lerItauTxt, ehItauTxt } from './itauTxt';
 import { atribuirChaves, decodificar } from './normalizar';
 import { ehPlanilhaComSenha } from './planilha';
+import { ehPdf, extrairItensPdf } from './pdf';
+import { ehMercadoPagoPdf, lerMercadoPagoPdf } from './mercadoPagoPdf';
 import { ehNubankCsv, lerNubankCsv } from './nubank';
 import { ehOfx, lerOfx } from './ofx';
 import { FormatoNaoReconhecido, type ExtratoLido, type LeituraExtrato } from './tipos';
@@ -41,7 +43,22 @@ export function lerExtrato(bytes: Buffer): ExtratoLido {
   return { ...leitura, linhas: atribuirChaves(leitura.linhas) };
 }
 
+/**
+ * Como lerExtrato, mas também lê PDF (assíncrono: a pdf.js abre o arquivo,
+ * com a senha, se houver). É o que a rota de importação usa.
+ */
+export async function lerExtratoArquivo(bytes: Buffer, opcoes: { senha?: string | null } = {}): Promise<ExtratoLido> {
+  if (!ehPdf(bytes)) return lerExtrato(bytes);
+  const itens = await extrairItensPdf(bytes, opcoes.senha);
+  if (!ehMercadoPagoPdf(itens)) {
+    throw new FormatoNaoReconhecido('Por enquanto, o Tenência lê em PDF só a fatura do cartão Mercado Pago.');
+  }
+  const leitura = lerMercadoPagoPdf(itens);
+  return { ...leitura, linhas: atribuirChaves(leitura.linhas) };
+}
+
 export { FormatoNaoReconhecido } from './tipos';
+export { PdfComSenha } from './pdf';
 export { limparNomeArquivo } from './normalizar';
 export type { ExtratoLido, LinhaComChave } from './tipos';
 export { FORMATOS_FATURA } from './tipos';

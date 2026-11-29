@@ -52,7 +52,7 @@ export function ehTarifaOuJuros(m: { acao: string | null; tipo_banco: string | n
   return (
     /(JUROS|IOF|ENCARGOS|TARIFA|IMPOSTO)/.test(semAcento(m.acao)) ||
     /IMPOSTOS E TRIBUTOS|CREDITO E FINANCIAMENTO/.test(semAcento(m.tipo_banco)) ||
-    /\b(IOF|JUROS|TARIFA|ENCARGOS?|ANUIDADE)\b/.test(semAcento(m.descricao))
+    /\b(IOF|JUROS|TARIFA|ENCARGOS?|ANUIDADE|MULTA)\b/.test(semAcento(m.descricao))
   );
 }
 
@@ -145,6 +145,13 @@ export async function listarMovimentos(db: Consulta, pessoaId: number, importaca
   const categoriaTaxas = pendentes.some(ehTarifaOuJuros)
     ? (await db.query('SELECT id FROM categorias WHERE nome = $1 AND ativo', [CATEGORIA_TAXAS])).rows[0]?.id ?? null
     : null;
+  // Mercado Pago: compra à vista que virou parcelada volta como crédito
+  // ("Valor parcelado de compra") do mesmo valor; a despesa é a parcelada
+  const valoresParcelados = new Set(
+    todos
+      .filter((m) => Number(m.valor) > 0 && /^VALOR PARCELADO/.test(semAcento(m.descricao)))
+      .map((m) => Math.round(Number(m.valor) * 100))
+  );
   const conferencia = importacao.fatura_vencimento
     ? await conferirFatura(db, importacao.cartao_conta_id, importacao.fatura_vencimento, importacao.fatura_total)
     : null;
@@ -171,7 +178,7 @@ export async function listarMovimentos(db: Consulta, pessoaId: number, importaca
     return {
       ...base,
       decisao: null,
-      sugestoes: sugerir(m, meus, memorias.get(m.chave_memoria) ?? [], titular_nome, categoriaTaxas, ehCartao),
+      sugestoes: sugerir(m, meus, memorias.get(m.chave_memoria) ?? [], titular_nome, categoriaTaxas, ehCartao, valoresParcelados),
       candidatos: meus,
     };
   });
@@ -421,7 +428,8 @@ function sugerir(
   memorias: Memoria[],
   nomeTitular: string | null,
   categoriaTaxas: number | null,
-  ehCartao = false
+  ehCartao = false,
+  valoresParcelados: Set<number> = new Set()
 ): Sugestao[] {
   const saida = Number(m.valor) < 0;
   if (ehCartao) {
@@ -430,6 +438,14 @@ function sugerir(
     // resolvido no extrato) ou estorno
     if (!saida && /^PAGAMENTO/.test(descricao)) {
       return [{ origem: 'fatura', decisao: 'sem_lancamento', motivo: 'fatura', nota: null }];
+    }
+    // compra à vista que virou parcelada: o crédito e a compra à vista se
+    // anulam; a despesa é a "Compra parcelada de ..." (Parcela 1 de N)
+    if (!saida && /^VALOR PARCELADO/.test(descricao)) {
+      return [{ origem: 'estorno', decisao: 'sem_lancamento', motivo: 'outro', nota: 'Compra que virou parcelada' }];
+    }
+    if (saida && !m.parcela_numero && valoresParcelados.has(Math.round(Math.abs(Number(m.valor)) * 100))) {
+      return [{ origem: 'estorno', decisao: 'sem_lancamento', motivo: 'outro', nota: 'Virou compra parcelada' }];
     }
     // crédito pelo parcelamento da fatura: a fatura anterior foi parcelada, não paga
     if (!saida && /PARCELAMENTO/.test(descricao)) {

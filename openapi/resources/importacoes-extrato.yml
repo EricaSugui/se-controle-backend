@@ -5,7 +5,7 @@ paths:
       summary: Importa um extrato de conta corrente ou uma fatura de cartão
       description: >
         Lê o arquivo no back (OFX, TXT do Itaú, Excel .xls do BTG, CSV do
-        Nubank, ou fatura dos cartões Itaú ou BTG em .xlsx ou .ods; detectado pelo conteúdo) e
+        Nubank, fatura dos cartões Itaú ou BTG em .xlsx ou .ods, ou fatura do Mercado Pago em PDF; detectado pelo conteúdo) e
         grava cada movimento uma vez por conta. Reimportar um período
         sobreposto não duplica: a linha já vista mantém a decisão e tem os
         campos vazios completados (ex.: o TXT do Itaú traz ação e favorecido
@@ -36,8 +36,11 @@ paths:
                 $ref: "#/schemas/ResumoImportacaoExtrato"
         "400":
           description: >
-            Dados inválidos, conta que não é corrente ou desativada, ou formato
-            não reconhecido (`codigo: formato_nao_reconhecido`).
+            Dados inválidos, conta incompatível (`codigo: conta_incompativel`)
+            ou desativada, formato não reconhecido (`codigo:
+            formato_nao_reconhecido`, também para planilha com senha), PDF que
+            pede senha (`codigo: pdf_com_senha`) ou senha que não abriu o PDF
+            (`codigo: senha_incorreta`).
           content:
             application/json:
               schema:
@@ -375,6 +378,13 @@ schemas:
         type: string
         format: byte
         description: Arquivo em base64; aceita o prefixo `data:...;base64,`.
+      senha:
+        type: string
+        nullable: true
+        maxLength: 200
+        description: >
+          Só para PDF protegido (fatura do Mercado Pago). Usada para abrir o
+          arquivo em memória; nunca é gravada nem registrada.
 
   ImportacaoExtrato:
     type: object
@@ -387,7 +397,7 @@ schemas:
         example: 3
       formato:
         type: string
-        enum: [ofx, itau_txt, btg_xls, nubank_csv, itau_fatura, btg_fatura]
+        enum: [ofx, itau_txt, btg_xls, nubank_csv, itau_fatura, btg_fatura, mercadopago_pdf]
         example: itau_txt
       nome_arquivo:
         type: string

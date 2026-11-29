@@ -2,10 +2,10 @@
 // CSV do Nubank e Excel do BTG). A linha é evidência bancária, não um
 // lançamento: quem decide o que ela vira é a pessoa, na revisão.
 
-export type FormatoExtrato = 'ofx' | 'itau_txt' | 'btg_xls' | 'nubank_csv' | 'itau_fatura' | 'btg_fatura';
+export type FormatoExtrato = 'ofx' | 'itau_txt' | 'btg_xls' | 'nubank_csv' | 'itau_fatura' | 'btg_fatura' | 'mercadopago_pdf';
 
 /** Formatos de fatura de cartão de crédito (os outros são extrato de conta). */
-export const FORMATOS_FATURA: FormatoExtrato[] = ['itau_fatura', 'btg_fatura'];
+export const FORMATOS_FATURA: FormatoExtrato[] = ['itau_fatura', 'btg_fatura', 'mercadopago_pdf'];
 
 export type LinhaExtrato = {
   /** Data em que o banco lançou o movimento (AAAA-MM-DD). */
@@ -65,7 +65,7 @@ export class FormatoNaoReconhecido extends Error {
   constructor(mensagem?: string) {
     super(
       mensagem ??
-      'Não conseguimos interpretar este arquivo. Por enquanto, o Tenência lê extratos em OFX, o TXT do Itaú, o Excel do BTG, o CSV do Nubank e as faturas dos cartões Itaú e BTG em planilha.'
+      'Não conseguimos interpretar este arquivo. Por enquanto, o Tenência lê extratos em OFX, o TXT do Itaú, o Excel do BTG, o CSV do Nubank e as faturas dos cartões Itaú e BTG em planilha e a do Mercado Pago em PDF.'
     );
     this.name = 'FormatoNaoReconhecido';
   }

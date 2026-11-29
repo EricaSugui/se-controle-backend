@@ -16,7 +16,7 @@ exports.up = (pgm) => {
   pgm.sql(`
     ALTER TABLE importacoes_extrato DROP CONSTRAINT importacoes_extrato_formato_check;
     ALTER TABLE importacoes_extrato ADD CONSTRAINT importacoes_extrato_formato_check
-      CHECK (formato IN ('ofx', 'itau_txt', 'btg_xls', 'nubank_csv', 'itau_fatura', 'btg_fatura'));
+      CHECK (formato IN ('ofx', 'itau_txt', 'btg_xls', 'nubank_csv', 'itau_fatura', 'btg_fatura', 'mercadopago_pdf'));
     ALTER TABLE importacoes_extrato
       ADD COLUMN fatura_vencimento date,
       ADD COLUMN fatura_total numeric(12,2);

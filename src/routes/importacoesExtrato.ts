@@ -7,7 +7,7 @@
 import { Router } from 'express';
 import pool from '../db';
 import { autenticar } from '../middleware/auth';
-import { lerExtrato, FormatoNaoReconhecido, FORMATOS_FATURA } from '../services/extrato';
+import { lerExtratoArquivo, FormatoNaoReconhecido, FORMATOS_FATURA, PdfComSenha } from '../services/extrato';
 import { acessoConta } from '../services/extrato/acessoConta';
 import { importarExtrato } from '../services/extrato/importar';
 import { listarMovimentos, type Filtro } from '../services/extrato/revisao';
@@ -25,7 +25,11 @@ function decodificarBase64(valor: string): Buffer | null {
 router.post('/', autenticar, async (req, res, next) => {
   try {
     const pessoaId = (req as any).usuario.id;
-    const { cartao_conta_id, nome_arquivo, conteudo_base64 } = req.body ?? {};
+    // senha: só para abrir PDF protegido, em memória; nunca gravada nem logada
+    const { cartao_conta_id, nome_arquivo, conteudo_base64, senha } = req.body ?? {};
+    if (senha !== undefined && senha !== null && (typeof senha !== 'string' || senha.length > 200)) {
+      return res.status(400).json({ erro: 'senha inválida' });
+    }
 
     if (!Number.isInteger(cartao_conta_id) || typeof conteudo_base64 !== 'string') {
       return res.status(400).json({ erro: 'cartao_conta_id e conteudo_base64 são obrigatórios' });
@@ -50,9 +54,10 @@ router.post('/', autenticar, async (req, res, next) => {
 
     let lido;
     try {
-      lido = lerExtrato(bytes);
+      lido = await lerExtratoArquivo(bytes, { senha: senha || null });
     } catch (err) {
       if (err instanceof FormatoNaoReconhecido) return res.status(400).json({ erro: err.message, codigo: 'formato_nao_reconhecido' });
+      if (err instanceof PdfComSenha) return res.status(400).json({ erro: err.message, codigo: err.codigo });
       throw err;
     }
 

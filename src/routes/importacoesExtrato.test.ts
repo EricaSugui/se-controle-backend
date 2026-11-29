@@ -151,3 +151,37 @@ describe('GET /importacoes-extrato', () => {
     expect(res.json).toHaveBeenCalledWith([{ id: 1, pendentes: 3 }]);
   });
 });
+
+describe('POST /importacoes-extrato: PDF com senha', () => {
+  const post = handler('/', 'post');
+  const extrato = require('../services/extrato');
+  const pdf = Buffer.from('%PDF-1.7\n').toString('base64');
+
+  beforeEach(() => {
+    query.mockReset();
+    query.mockResolvedValue(conta({ tipo: 'credito' }));
+  });
+  afterEach(() => jest.restoreAllMocks());
+
+  it('PDF que pede senha: 400 com código, para a tela pedir a senha', async () => {
+    jest.spyOn(extrato, 'lerExtratoArquivo').mockRejectedValueOnce(new extrato.PdfComSenha('pdf_com_senha'));
+    const res = criarRes();
+    await post({ body: { cartao_conta_id: 3, conteudo_base64: pdf }, usuario }, res, jest.fn());
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(res.json.mock.calls[0][0]).toMatchObject({ codigo: 'pdf_com_senha' });
+  });
+
+  it('repassa a senha à leitura e diferencia senha errada', async () => {
+    const spy = jest.spyOn(extrato, 'lerExtratoArquivo').mockRejectedValueOnce(new extrato.PdfComSenha('senha_incorreta'));
+    const res = criarRes();
+    await post({ body: { cartao_conta_id: 3, conteudo_base64: pdf, senha: 'segredo' }, usuario }, res, jest.fn());
+    expect(spy.mock.calls[0][1]).toEqual({ senha: 'segredo' });
+    expect(res.json.mock.calls[0][0]).toMatchObject({ codigo: 'senha_incorreta' });
+  });
+
+  it('recusa senha que não é texto', async () => {
+    const res = criarRes();
+    await post({ body: { cartao_conta_id: 3, conteudo_base64: pdf, senha: 123 }, usuario }, res, jest.fn());
+    expect(res.status).toHaveBeenCalledWith(400);
+  });
+});
