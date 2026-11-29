@@ -163,6 +163,11 @@ que paga** (`conta_debito_id` nos cartões de crédito, mesma titularidade).
   `formas_pagamento` (curado pelo admin do sistema), sem enum novo. Compra
   com forma exigente e sem conta após a herança → 400. Dinheiro físico é a
   única categoria legitimamente sem conta — fica fora da projeção.
+  **Divergência (conferida em 2026-11-28):** em PROD todas as formas estão
+  com `exige_conta = false`, inclusive PIX — a regra existe no código, mas o
+  catálogo não a liga. Intenção da autora: **PIX, Débito e Crédito** devem
+  exigir conta (o cartão também é um meio com conta própria); Boleto e
+  Dinheiro, não. Pendente no `backlog.md`.
 - **Saldo é opt-in por conta × casa**: `compartilha_saldo` em
   `cartao_casa_visibilidade`, separado do `compartilhado` de lançamentos —
   consentimentos independentes (casal compartilha tudo; filha compartilha

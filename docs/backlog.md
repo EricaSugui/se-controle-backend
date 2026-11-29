@@ -149,6 +149,15 @@ ponta no TCC. Procedimento: `se-controle-workspace/docs/ambiente/backup-restaura
 
 ## Micro-melhorias (fazer quando incomodar)
 
+- **Ligar `exige_conta` no catálogo** (anotado em 2026-11-28) — a regra
+  "forma exigente sem conta → 400" existe, mas em PROD todas as formas
+  estão com `exige_conta = false`. Intenção da autora: `true` para **PIX,
+  Débito e Crédito**; Boleto e Dinheiro seguem `false`. Antes de ligar,
+  contar em PROD as compras com essas formas e sem `cartao_conta_id`: a
+  regra só vale para lançamentos novos e editados, mas editar uma compra
+  antiga sem conta passaria a dar 400. Feito por migration de dados (como o
+  catálogo fixo `1785300000001`) ou pela Administração do app.
+
 - **`pode_editar` nos GETs de despesas/receitas fixas** — compras/receitas
   têm; fixas não. Adicionar se o frontend sentir falta (o app pode inferir
   pelo papel na casa enquanto isso).
