@@ -5,7 +5,7 @@ paths:
       summary: Importa um extrato de conta corrente ou uma fatura de cartão
       description: >
         Lê o arquivo no back (OFX, TXT do Itaú, Excel .xls do BTG, CSV do
-        Nubank ou fatura do cartão Itaú em .xlsx; detectado pelo conteúdo) e
+        Nubank, ou fatura dos cartões Itaú ou BTG em .xlsx ou .ods; detectado pelo conteúdo) e
         grava cada movimento uma vez por conta. Reimportar um período
         sobreposto não duplica: a linha já vista mantém a decisão e tem os
         campos vazios completados (ex.: o TXT do Itaú traz ação e favorecido
@@ -387,7 +387,7 @@ schemas:
         example: 3
       formato:
         type: string
-        enum: [ofx, itau_txt, btg_xls, nubank_csv, itau_fatura]
+        enum: [ofx, itau_txt, btg_xls, nubank_csv, itau_fatura, btg_fatura]
         example: itau_txt
       nome_arquivo:
         type: string

@@ -4,8 +4,10 @@
 
 import { ehBtgXls, lerBtgXls } from './btgXls';
 import { ehItauFatura, lerItauFatura } from './itauFatura';
+import { ehBtgFatura, lerBtgFatura } from './btgFatura';
 import { lerItauTxt, ehItauTxt } from './itauTxt';
 import { atribuirChaves, decodificar } from './normalizar';
+import { ehPlanilhaComSenha } from './planilha';
 import { ehNubankCsv, lerNubankCsv } from './nubank';
 import { ehOfx, lerOfx } from './ofx';
 import { FormatoNaoReconhecido, type ExtratoLido, type LeituraExtrato } from './tipos';
@@ -19,6 +21,7 @@ const LEITORES: Leitor[] = [
   // Binários primeiro: o texto decodificado de um .xls não significa nada.
   { reconhece: ehBtgXls, ler: lerBtgXls },
   { reconhece: ehItauFatura, ler: lerItauFatura },
+  { reconhece: ehBtgFatura, ler: lerBtgFatura },
   { reconhece: ehOfx, ler: lerOfx },
   { reconhece: ehItauTxt, ler: lerItauTxt },
   { reconhece: ehNubankCsv, ler: lerNubankCsv },
@@ -27,6 +30,11 @@ const LEITORES: Leitor[] = [
 export function lerExtrato(bytes: Buffer): ExtratoLido {
   const texto = decodificar(bytes);
   const leitor = LEITORES.find((l) => l.reconhece(texto, bytes));
+  if (!leitor && ehPlanilhaComSenha(bytes)) {
+    throw new FormatoNaoReconhecido(
+      'Este arquivo está protegido por senha. Abra no Excel ou no LibreOffice com a senha, salve uma cópia sem senha e importe a cópia.'
+    );
+  }
   if (!leitor) throw new FormatoNaoReconhecido();
 
   const leitura = leitor.ler(texto, bytes);

@@ -50,3 +50,14 @@ export function dataDaCelula(valor: Celula): string | null {
   }
   return null;
 }
+
+/** Planilha criptografada (a fatura do BTG vem com senha). */
+export function ehPlanilhaComSenha(bytes: Buffer): boolean {
+  if (!ehPlanilha(bytes)) return false;
+  try {
+    XLSX.read(bytes, { type: 'buffer', bookSheets: true });
+    return false;
+  } catch (err) {
+    return /password|encrypt/i.test((err as Error).message ?? '');
+  }
+}

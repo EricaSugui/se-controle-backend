@@ -145,7 +145,7 @@ export async function listarMovimentos(db: Consulta, pessoaId: number, importaca
   const categoriaTaxas = pendentes.some(ehTarifaOuJuros)
     ? (await db.query('SELECT id FROM categorias WHERE nome = $1 AND ativo', [CATEGORIA_TAXAS])).rows[0]?.id ?? null
     : null;
-  const conferencia = importacao.formato === 'itau_fatura'
+  const conferencia = importacao.fatura_vencimento
     ? await conferirFatura(db, importacao.cartao_conta_id, importacao.fatura_vencimento, importacao.fatura_total)
     : null;
 
@@ -430,6 +430,10 @@ function sugerir(
     // resolvido no extrato) ou estorno
     if (!saida && /^PAGAMENTO/.test(descricao)) {
       return [{ origem: 'fatura', decisao: 'sem_lancamento', motivo: 'fatura', nota: null }];
+    }
+    // crédito pelo parcelamento da fatura: a fatura anterior foi parcelada, não paga
+    if (!saida && /PARCELAMENTO/.test(descricao)) {
+      return [{ origem: 'fatura', decisao: 'sem_lancamento', motivo: 'fatura', nota: 'Parcelamento da fatura' }];
     }
     if (!saida && /(CANCELAMENTO|ESTORNO|DEVOLUCAO|REEMBOLSO)/.test(descricao)) {
       return [{ origem: 'estorno', decisao: 'sem_lancamento', motivo: 'estorno', nota: null }];
