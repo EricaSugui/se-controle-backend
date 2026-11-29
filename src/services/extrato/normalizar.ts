@@ -103,7 +103,10 @@ export function atribuirChaves(linhas: LinhaExtrato[]): LinhaComChave[] {
   return linhas.map((linha) => {
     const descricaoNormalizada = normalizarDescricao(linha.descricao);
     const quando = linha.horaLancamento ? `${linha.dataLancamento} ${linha.horaLancamento}` : linha.dataLancamento;
-    const base = `${quando}|${linha.valorCentavos}|${descricaoNormalizada}`;
+    // na fatura, a mesma compra volta todo mês com a data original: o número
+    // da parcela separa a 5/12 da 6/12
+    const parcela = linha.parcelaNumero ? `|p${linha.parcelaNumero}/${linha.parcelaTotal ?? ''}` : '';
+    const base = `${quando}|${linha.valorCentavos}|${descricaoNormalizada}${parcela}`;
     const ordinal = (vistas.get(base) ?? 0) + 1;
     vistas.set(base, ordinal);
     return { ...linha, descricaoNormalizada, ordinal, chaveNatural: `${base}|${ordinal}` };

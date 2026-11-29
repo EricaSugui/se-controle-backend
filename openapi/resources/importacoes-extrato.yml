@@ -2,18 +2,23 @@ paths:
   importacoes-extrato:
     post:
       tags: [Importação de Extrato]
-      summary: Importa um extrato de conta corrente
+      summary: Importa um extrato de conta corrente ou uma fatura de cartão
       description: >
-        Lê o arquivo no back (OFX, TXT do Itaú, Excel .xls do BTG ou CSV do
-        Nubank; detectado pelo conteúdo) e grava cada movimento uma vez por
-        conta. Reimportar um período sobreposto não duplica: a linha já vista
-        mantém a decisão e tem os campos vazios completados (ex.: o TXT do
-        Itaú traz ação e favorecido para linhas vindas do OFX). Identidade da
-        linha: `fitid` do banco quando existe, senão data (e hora), valor,
-        descrição normalizada e ordinal. O arquivo em si não é guardado, e o
-        nome é gravado sem sequências longas de dígitos (CPF). Só o titular
-        da conta ou quem a gerencia importa; só conta corrente (`debito`).
-        O corpo aceita até 2 MB (arquivo de até 1 MB em base64).
+        Lê o arquivo no back (OFX, TXT do Itaú, Excel .xls do BTG, CSV do
+        Nubank, fatura dos cartões Itaú ou BTG em .xlsx ou .ods, ou fatura do Mercado Pago em PDF; detectado pelo conteúdo) e
+        grava cada movimento uma vez por conta. Reimportar um período
+        sobreposto não duplica: a linha já vista mantém a decisão e tem os
+        campos vazios completados (ex.: o TXT do Itaú traz ação e favorecido
+        para linhas vindas do OFX). Identidade da linha: `fitid` do banco
+        quando existe, senão data (e hora), valor, descrição normalizada,
+        parcela ("5 de 12", na fatura) e ordinal. Na fatura, compra é saída
+        (valor negativo) e crédito é entrada, e a data da parcela é a da
+        compra original. O arquivo em si não é guardado, e o nome é gravado
+        sem sequências longas de dígitos (CPF). Só o titular da conta ou quem
+        a gerencia importa; extrato só em conta corrente (`debito`) e fatura
+        só em cartão de crédito (`credito`), senão 400 com `codigo:
+        conta_incompativel`. O corpo aceita até 2 MB (arquivo de até 1 MB em
+        base64).
       security:
         - bearerAuth: []
       requestBody:
@@ -31,8 +36,11 @@ paths:
                 $ref: "#/schemas/ResumoImportacaoExtrato"
         "400":
           description: >
-            Dados inválidos, conta que não é corrente ou desativada, ou formato
-            não reconhecido (`codigo: formato_nao_reconhecido`).
+            Dados inválidos, conta incompatível (`codigo: conta_incompativel`)
+            ou desativada, formato não reconhecido (`codigo:
+            formato_nao_reconhecido`, também para planilha com senha), PDF que
+            pede senha (`codigo: pdf_com_senha`) ou senha que não abriu o PDF
+            (`codigo: senha_incorreta`).
           content:
             application/json:
               schema:
@@ -200,6 +208,13 @@ schemas:
     properties:
       compra_id:
         type: integer
+      parcela:
+        type: integer
+        nullable: true
+        description: >
+          Só com compra_id, na fatura parcelada: a parcela da compra que a
+          linha representa. A unicidade é por (compra, parcela); 400 se a
+          compra não tiver essa parcela.
       receita_id:
         type: integer
       motivo:
@@ -243,6 +258,13 @@ schemas:
       tipo_banco:
         type: string
         nullable: true
+      parcela_numero:
+        type: integer
+        nullable: true
+        description: Fatura parcelada ("Parcela 5 de 12" → 5).
+      parcela_total:
+        type: integer
+        nullable: true
       status:
         type: string
         enum: [pendente, resolvido]
@@ -250,17 +272,19 @@ schemas:
         type: object
         nullable: true
         description: >
-          tipo compra (compra_id e registro com descrição, data, valor e
-          categoria), receita (receita_id e registro com origem) ou
-          sem_lancamento (motivo e nota).
+          tipo compra (compra_id, parcela quando ligada a uma parcela, e
+          registro com descrição, data, valor — o da parcela, se for o caso —,
+          categoria e total_parcelas), receita (receita_id e registro com
+          origem) ou sem_lancamento (motivo e nota).
       sugestoes:
         type: array
         items:
           type: object
           description: >
-            origem (memoria, fatura, transferencia, candidato ou juros) e
-            decisao (compra, receita, sem_lancamento ou vinculo), com
-            preenchimento, motivo ou o candidato.
+            origem (memoria, fatura, transferencia, estorno, candidato ou
+            juros) e decisao (compra, receita, sem_lancamento ou vinculo), com
+            preenchimento, motivo ou o candidato (e a parcela, na fatura). Na
+            fatura, a parcela de compra já lançada vem antes da memória.
       candidatos:
         type: array
         items:
@@ -287,6 +311,14 @@ schemas:
               description: Categoria (compra) ou origem (receita).
             dias_de_diferenca:
               type: integer
+            parcela:
+              type: integer
+              description: >
+                Fatura: parcela da compra parcelada no mesmo cartão (mesmo
+                total de parcelas, até 3 dias da data da compra, valor com
+                tolerância de 10 centavos).
+            total_parcelas:
+              type: integer
 
   RevisaoImportacao:
     type: object
@@ -306,6 +338,30 @@ schemas:
         type: array
         items:
           $ref: "#/schemas/MovimentoRevisao"
+      conferencia:
+        type: object
+        nullable: true
+        description: >
+          Só na fatura: total do banco x total das parcelas da fatura do
+          Tenência que vence no mesmo mês. Só avisa.
+        properties:
+          vencimento:
+            type: string
+            format: date
+          total_banco:
+            type: number
+            nullable: true
+          fatura_id:
+            type: integer
+            nullable: true
+          mes_referencia:
+            type: string
+            nullable: true
+          total_tenencia:
+            type: number
+          diferenca:
+            type: number
+            nullable: true
 
   ImportacaoExtratoInput:
     type: object
@@ -322,6 +378,13 @@ schemas:
         type: string
         format: byte
         description: Arquivo em base64; aceita o prefixo `data:...;base64,`.
+      senha:
+        type: string
+        nullable: true
+        maxLength: 200
+        description: >
+          Só para PDF protegido (fatura do Mercado Pago). Usada para abrir o
+          arquivo em memória; nunca é gravada nem registrada.
 
   ImportacaoExtrato:
     type: object
@@ -334,7 +397,7 @@ schemas:
         example: 3
       formato:
         type: string
-        enum: [ofx, itau_txt, btg_xls, nubank_csv]
+        enum: [ofx, itau_txt, btg_xls, nubank_csv, itau_fatura, btg_fatura, mercadopago_pdf]
         example: itau_txt
       nome_arquivo:
         type: string
@@ -388,6 +451,14 @@ schemas:
       created_at:
         type: string
         format: date-time
+      fatura_vencimento:
+        type: string
+        format: date
+        nullable: true
+        description: Fatura de cartão, segundo o banco.
+      fatura_total:
+        type: number
+        nullable: true
 
   ResumoImportacaoExtrato:
     type: object

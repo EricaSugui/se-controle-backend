@@ -15,13 +15,16 @@ export type Candidato = {
   casa_nome: string;
   categoria_nome: string | null;
   dias_de_diferenca: number;
+  /** Fatura: a parcela da compra que a linha representa. */
+  parcela?: number;
+  total_parcelas?: number;
 };
 
 export type Sugestao =
   | { origem: 'memoria' | 'juros'; decisao: 'compra'; preenchimento: Record<string, unknown> }
   | { origem: 'memoria'; decisao: 'receita'; preenchimento: Record<string, unknown> }
-  | { origem: 'memoria' | 'fatura' | 'transferencia'; decisao: 'sem_lancamento'; motivo: string; nota: string | null }
-  | { origem: 'candidato'; decisao: 'vinculo'; tipo: 'compra' | 'receita'; id: number };
+  | { origem: 'memoria' | 'fatura' | 'transferencia' | 'estorno'; decisao: 'sem_lancamento'; motivo: string; nota: string | null }
+  | { origem: 'candidato'; decisao: 'vinculo'; tipo: 'compra' | 'receita'; id: number; parcela?: number | null };
 
 const JANELA_DIAS = 3;
 const CATEGORIA_TAXAS = 'Impostos e taxas';
@@ -49,7 +52,7 @@ export function ehTarifaOuJuros(m: { acao: string | null; tipo_banco: string | n
   return (
     /(JUROS|IOF|ENCARGOS|TARIFA|IMPOSTO)/.test(semAcento(m.acao)) ||
     /IMPOSTOS E TRIBUTOS|CREDITO E FINANCIAMENTO/.test(semAcento(m.tipo_banco)) ||
-    /\b(IOF|JUROS|TARIFA|ENCARGOS?)\b/.test(semAcento(m.descricao))
+    /\b(IOF|JUROS|TARIFA|ENCARGOS?|ANUIDADE|MULTA)\b/.test(semAcento(m.descricao))
   );
 }
 
@@ -75,6 +78,7 @@ export async function lerLote(db: Consulta, pessoaId: number, importacaoId: numb
             ie.periodo_inicio::text AS periodo_inicio, ie.periodo_fim::text AS periodo_fim,
             ie.total_lidas, ie.total_novas, ie.total_ja_vistas, ie.total_ja_resolvidas,
             ie.total_saldos, ie.total_ilegiveis, ie.linhas_ilegiveis, ie.created_at,
+            ie.fatura_vencimento::text AS fatura_vencimento, ie.fatura_total, cc.tipo AS conta_tipo,
             titular.nome AS titular_nome
        FROM importacoes_extrato ie
        JOIN cartoes_contas cc ON cc.id = ie.cartao_conta_id
@@ -91,7 +95,7 @@ const COLUNAS_MOVIMENTO = `
   mb.id, mb.cartao_conta_id, mb.data_lancamento::text AS data_lancamento, mb.hora_lancamento,
   mb.data_original::text AS data_original, mb.valor, mb.descricao, mb.acao, mb.contraparte,
   mb.tipo_banco, mb.chave_memoria, mb.compra_id, mb.receita_id, mb.motivo_sem_lancamento, mb.nota,
-  mb.decidido_em,
+  mb.decidido_em, mb.parcela_numero, mb.parcela_total, mb.compra_parcela,
   CASE WHEN mb.compra_id IS NOT NULL OR mb.receita_id IS NOT NULL OR mb.motivo_sem_lancamento IS NOT NULL
        THEN 'resolvido' ELSE 'pendente' END AS status`;
 
@@ -103,7 +107,10 @@ export async function listarMovimentos(db: Consulta, pessoaId: number, importaca
   const { rows: todos } = await db.query(
     `SELECT ${COLUNAS_MOVIMENTO},
             c.descricao AS compra_descricao, c.data::text AS compra_data, cat.nome AS compra_categoria,
-            (SELECT sum(p.valor) FROM parcelas p WHERE p.compra_id = c.id) AS compra_valor,
+            c.total_parcelas AS compra_total_parcelas,
+            -- vinculada a uma parcela: o valor dela; à vista: o total da compra
+            (SELECT sum(p.valor) FROM parcelas p
+              WHERE p.compra_id = c.id AND (mb.compra_parcela IS NULL OR p.numero_parcela = mb.compra_parcela)) AS compra_valor,
             r.observacao AS receita_descricao, r.data::text AS receita_data, r.valor_liquido AS receita_valor,
             o.nome AS receita_origem
        FROM importacao_movimentos im
@@ -125,11 +132,28 @@ export async function listarMovimentos(db: Consulta, pessoaId: number, importaca
   const visiveis = filtro === 'todos' ? todos : todos.filter((m) => m.status === (filtro === 'pendentes' ? 'pendente' : 'resolvido'));
   const pendentes = visiveis.filter((m) => m.status === 'pendente');
 
+  const ehCartao = importacao.conta_tipo === 'credito';
+
   // em sequência: com um client só (transação), consultas em paralelo não valem
   const candidatos = await buscarCandidatos(db, pessoaId, importacao.cartao_conta_id, pendentes);
+  if (ehCartao) {
+    for (const [id, lista] of await buscarParcelasCandidatas(db, pessoaId, importacao.cartao_conta_id, pendentes)) {
+      candidatos.set(id, [...lista, ...(candidatos.get(id) ?? [])]);
+    }
+  }
   const memorias = await buscarMemorias(db, pessoaId, pendentes);
   const categoriaTaxas = pendentes.some(ehTarifaOuJuros)
     ? (await db.query('SELECT id FROM categorias WHERE nome = $1 AND ativo', [CATEGORIA_TAXAS])).rows[0]?.id ?? null
+    : null;
+  // Mercado Pago: compra à vista que virou parcelada volta como crédito
+  // ("Valor parcelado de compra") do mesmo valor; a despesa é a parcelada
+  const valoresParcelados = new Set(
+    todos
+      .filter((m) => Number(m.valor) > 0 && /^VALOR PARCELADO/.test(semAcento(m.descricao)))
+      .map((m) => Math.round(Number(m.valor) * 100))
+  );
+  const conferencia = importacao.fatura_vencimento
+    ? await conferirFatura(db, importacao.cartao_conta_id, importacao.fatura_vencimento, importacao.fatura_total)
     : null;
 
   const movimentos = visiveis.map((m) => {
@@ -143,6 +167,8 @@ export async function listarMovimentos(db: Consulta, pessoaId: number, importaca
       acao: m.acao,
       contraparte: m.contraparte,
       tipo_banco: m.tipo_banco,
+      parcela_numero: m.parcela_numero,
+      parcela_total: m.parcela_total,
       status: m.status,
     };
     if (m.status === 'resolvido') {
@@ -152,12 +178,104 @@ export async function listarMovimentos(db: Consulta, pessoaId: number, importaca
     return {
       ...base,
       decisao: null,
-      sugestoes: sugerir(m, meus, memorias.get(m.chave_memoria) ?? [], titular_nome, categoriaTaxas),
+      sugestoes: sugerir(m, meus, memorias.get(m.chave_memoria) ?? [], titular_nome, categoriaTaxas, ehCartao, valoresParcelados),
       candidatos: meus,
     };
   });
 
-  return { importacao, contagem, movimentos };
+  return { importacao, contagem, movimentos, conferencia };
+}
+
+/**
+ * Fatura do Tenência que vence no mesmo mês da fatura importada, e o total
+ * das parcelas dela. Só avisa: diferença pode ser compra ainda não lançada,
+ * lançada em outro cartão, ou pagamento e estorno que o banco abate.
+ */
+async function conferirFatura(db: Consulta, contaId: number, vencimento: string | null, totalBanco: unknown) {
+  if (!vencimento) return null;
+  const { rows } = await db.query(
+    `SELECT f.id, f.mes_referencia, f.data_vencimento::text AS data_vencimento,
+            COALESCE((SELECT sum(p.valor) FROM parcelas p WHERE p.fatura_id = f.id), 0) AS total
+       FROM faturas f
+      WHERE f.cartao_conta_id = $1
+        AND date_trunc('month', f.data_vencimento) = date_trunc('month', $2::date)
+      ORDER BY abs(f.data_vencimento - $2::date)
+      LIMIT 1`,
+    [contaId, vencimento]
+  );
+  const banco = totalBanco === null || totalBanco === undefined ? null : Number(totalBanco);
+  const fatura = rows[0] ?? null;
+  const tenencia = fatura ? Number(fatura.total) : 0;
+  return {
+    vencimento,
+    total_banco: banco,
+    fatura_id: fatura?.id ?? null,
+    mes_referencia: fatura?.mes_referencia ?? null,
+    total_tenencia: tenencia,
+    diferenca: banco === null ? null : Math.round((banco - tenencia) * 100) / 100,
+  };
+}
+
+/** Diferença tolerada no valor da parcela: a 1ª costuma vir com centavos a mais ou a menos. */
+const TOLERANCIA_PARCELA = 0.1;
+
+/**
+ * Linha "Parcela N de M" da fatura: parcela N de uma compra no mesmo cartão,
+ * com M parcelas, data a até 3 dias da data da linha (a da compra original) e
+ * valor da parcela parecido. Parcela já ligada a outra linha não entra.
+ */
+async function buscarParcelasCandidatas(db: Consulta, pessoaId: number, contaId: number, pendentes: any[]): Promise<Map<number, Candidato[]>> {
+  const porMovimento = new Map<number, Candidato[]>();
+  const comParcela = pendentes.filter((m) => m.parcela_numero && Number(m.valor) < 0);
+  if (comParcela.length === 0) return porMovimento;
+
+  const datas = comParcela.map((m) => m.data_lancamento).sort();
+  const de = new Date(Date.parse(`${datas[0]}T00:00:00Z`) - JANELA_DIAS * DIA_MS).toISOString().slice(0, 10);
+  const ate = new Date(Date.parse(`${datas[datas.length - 1]}T00:00:00Z`) + JANELA_DIAS * DIA_MS).toISOString().slice(0, 10);
+
+  const { rows } = await db.query(
+    `SELECT c.id, c.data::text AS data, c.descricao, c.total_parcelas, ca.nome AS casa_nome, cat.nome AS categoria_nome,
+            p.numero_parcela, p.valor
+       FROM compras c
+       JOIN parcelas p ON p.compra_id = c.id
+       JOIN casas ca ON ca.id = c.casa_id
+       LEFT JOIN categorias cat ON cat.id = c.categoria_id
+      WHERE c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1)
+        AND c.cartao_conta_id = $2
+        AND c.total_parcelas > 1
+        AND c.data BETWEEN $3 AND $4
+        AND NOT EXISTS (
+          SELECT 1 FROM movimentos_bancarios mb WHERE mb.compra_id = c.id AND mb.compra_parcela = p.numero_parcela
+        )`,
+    [pessoaId, contaId, de, ate]
+  );
+
+  for (const m of comParcela) {
+    const alvo = Math.abs(Number(m.valor));
+    const lista = rows
+      .filter(
+        (r) =>
+          Number(r.total_parcelas) === Number(m.parcela_total) &&
+          Number(r.numero_parcela) === Number(m.parcela_numero) &&
+          Math.abs(Number(r.valor) - alvo) <= TOLERANCIA_PARCELA &&
+          diasEntre(r.data, m.data_lancamento) <= JANELA_DIAS
+      )
+      .map<Candidato>((r) => ({
+        tipo: 'compra',
+        id: r.id,
+        parcela: Number(r.numero_parcela),
+        total_parcelas: Number(r.total_parcelas),
+        data: r.data,
+        valor: Number(r.valor),
+        descricao: r.descricao,
+        casa_nome: r.casa_nome,
+        categoria_nome: r.categoria_nome,
+        dias_de_diferenca: diasEntre(r.data, m.data_lancamento),
+      }))
+      .sort((a, b) => a.dias_de_diferenca - b.dias_de_diferenca || Math.abs(a.valor - alvo) - Math.abs(b.valor - alvo) || a.id - b.id);
+    if (lista.length > 0) porMovimento.set(m.id, lista);
+  }
+  return porMovimento;
 }
 
 const numeroOuNull = (v: unknown) => (v === null || v === undefined ? null : Number(v));
@@ -165,8 +283,11 @@ const numeroOuNull = (v: unknown) => (v === null || v === undefined ? null : Num
 function descreverDecisao(m: any) {
   if (m.compra_id) {
     return {
-      tipo: 'compra', compra_id: m.compra_id, decidido_em: m.decidido_em,
-      registro: { descricao: m.compra_descricao, data: m.compra_data, valor: numeroOuNull(m.compra_valor), categoria_nome: m.compra_categoria },
+      tipo: 'compra', compra_id: m.compra_id, parcela: m.compra_parcela ?? null, decidido_em: m.decidido_em,
+      registro: {
+        descricao: m.compra_descricao, data: m.compra_data, valor: numeroOuNull(m.compra_valor), categoria_nome: m.compra_categoria,
+        total_parcelas: numeroOuNull(m.compra_total_parcelas),
+      },
     };
   }
   if (m.receita_id) {
@@ -297,12 +418,49 @@ async function buscarMemorias(db: Consulta, pessoaId: number, pendentes: any[]):
   return porChave;
 }
 
-function sugerir(m: any, candidatos: Candidato[], memorias: Memoria[], nomeTitular: string | null, categoriaTaxas: number | null): Sugestao[] {
+const sugestaoDeCandidato = (c: Candidato): Sugestao => ({
+  origem: 'candidato', decisao: 'vinculo', tipo: c.tipo, id: c.id, parcela: c.parcela ?? null,
+});
+
+function sugerir(
+  m: any,
+  candidatos: Candidato[],
+  memorias: Memoria[],
+  nomeTitular: string | null,
+  categoriaTaxas: number | null,
+  ehCartao = false,
+  valoresParcelados: Set<number> = new Set()
+): Sugestao[] {
+  const saida = Number(m.valor) < 0;
+  if (ehCartao) {
+    const descricao = semAcento(m.descricao);
+    // crédito na fatura: pagamento da fatura anterior (o lado da conta já foi
+    // resolvido no extrato) ou estorno
+    if (!saida && /^PAGAMENTO/.test(descricao)) {
+      return [{ origem: 'fatura', decisao: 'sem_lancamento', motivo: 'fatura', nota: null }];
+    }
+    // compra à vista que virou parcelada: o crédito e a compra à vista se
+    // anulam; a despesa é a "Compra parcelada de ..." (Parcela 1 de N)
+    if (!saida && /^VALOR PARCELADO/.test(descricao)) {
+      return [{ origem: 'estorno', decisao: 'sem_lancamento', motivo: 'outro', nota: 'Compra que virou parcelada' }];
+    }
+    if (saida && !m.parcela_numero && valoresParcelados.has(Math.round(Math.abs(Number(m.valor)) * 100))) {
+      return [{ origem: 'estorno', decisao: 'sem_lancamento', motivo: 'outro', nota: 'Virou compra parcelada' }];
+    }
+    // crédito pelo parcelamento da fatura: a fatura anterior foi parcelada, não paga
+    if (!saida && /PARCELAMENTO/.test(descricao)) {
+      return [{ origem: 'fatura', decisao: 'sem_lancamento', motivo: 'fatura', nota: 'Parcelamento da fatura' }];
+    }
+    if (!saida && /(CANCELAMENTO|ESTORNO|DEVOLUCAO|REEMBOLSO)/.test(descricao)) {
+      return [{ origem: 'estorno', decisao: 'sem_lancamento', motivo: 'estorno', nota: null }];
+    }
+    // parcela de compra já lançada vem antes da memória, que criaria outra compra
+    if (m.parcela_numero && candidatos.length === 1) return [sugestaoDeCandidato(candidatos[0])];
+  }
   // 1. memória por descrição (pode trazer alternativas; a pessoa escolhe)
   if (memorias.length > 0) {
     return memorias.map((mem) => ({ origem: 'memoria', ...mem }) as Sugestao);
   }
-  const saida = Number(m.valor) < 0;
   // 2. pagamento de fatura: o saldo projetado já conta a fatura
   if (saida && ehPagamentoDeFatura(m)) {
     return [{ origem: 'fatura', decisao: 'sem_lancamento', motivo: 'fatura', nota: null }];
@@ -313,7 +471,7 @@ function sugerir(m: any, candidatos: Candidato[], memorias: Memoria[], nomeTitul
   }
   // 4. candidato único para "já lançado"
   if (candidatos.length === 1) {
-    return [{ origem: 'candidato', decisao: 'vinculo', tipo: candidatos[0].tipo, id: candidatos[0].id }];
+    return [sugestaoDeCandidato(candidatos[0])];
   }
   // 5. juros, IOF e encargos viram despesa em "Impostos e taxas"
   if (saida && ehTarifaOuJuros(m)) {
@@ -323,7 +481,7 @@ function sugerir(m: any, candidatos: Candidato[], memorias: Memoria[], nomeTitul
 }
 
 export type EntradaDecisao =
-  | { compra_id: number }
+  | { compra_id: number; parcela?: number | null }
   | { receita_id: number }
   | { motivo: 'fatura' | 'transferencia' | 'estorno' | 'outro'; nota?: string | null };
 
@@ -356,6 +514,7 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
   const avisos: string[] = [];
 
   let compraId: number | null = null;
+  let compraParcela: number | null = null;
   let receitaId: number | null = null;
   let motivo: string | null = null;
   let nota: string | null = null;
@@ -363,13 +522,22 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
   if ('compra_id' in entrada) {
     if (!Number.isInteger(entrada.compra_id)) throw new ErroDecisao(400, 'compra_id inválido');
     if (!saida) throw new ErroDecisao(400, 'Uma entrada de dinheiro não pode virar despesa. Use receita ou "não é gasto nem receita".');
+    const parcela = entrada.parcela ?? null;
+    if (parcela !== null && (!Number.isInteger(parcela) || parcela < 1)) throw new ErroDecisao(400, 'parcela inválida');
+    // ligada a uma parcela: compara com o valor dela; à vista: com o total
     const { rows } = await db.query(
-      `SELECT c.id, (SELECT sum(p.valor) FROM parcelas p WHERE p.compra_id = c.id) AS valor
+      `SELECT c.id, c.total_parcelas,
+              (SELECT sum(p.valor) FROM parcelas p
+                WHERE p.compra_id = c.id AND ($3::int IS NULL OR p.numero_parcela = $3)) AS valor
          FROM compras c
         WHERE c.id = $1 AND c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $2)`,
-      [entrada.compra_id, pessoaId]
+      [entrada.compra_id, pessoaId, parcela]
     );
     if (rows.length === 0) throw new ErroDecisao(404, 'Despesa não encontrada');
+    if (parcela !== null && parcela > Number(rows[0].total_parcelas)) {
+      throw new ErroDecisao(400, `A despesa tem ${rows[0].total_parcelas} parcelas; não existe a parcela ${parcela}.`);
+    }
+    compraParcela = parcela;
     if (Math.round(Number(rows[0].valor) * 100) !== Math.abs(Math.round(Number(movimento.valor) * 100))) {
       avisos.push('O valor da despesa é diferente do valor do extrato.');
     }
@@ -402,9 +570,9 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
     await db.query(
       `UPDATE movimentos_bancarios
           SET compra_id = $2, receita_id = $3, motivo_sem_lancamento = $4, nota = $5,
-              decidido_por_id = $6, decidido_em = now()
+              decidido_por_id = $6, decidido_em = now(), compra_parcela = $7
         WHERE id = $1`,
-      [movimentoId, compraId, receitaId, motivo, nota, pessoaId]
+      [movimentoId, compraId, receitaId, motivo, nota, pessoaId, compraParcela]
     );
   } catch (err) {
     if ((err as { code?: string }).code === '23505') {
@@ -422,7 +590,7 @@ export async function desfazerDecisao(db: Consulta, pessoaId: number, movimentoI
   // aparecer como candidato.
   await db.query(
     `UPDATE movimentos_bancarios
-        SET compra_id = NULL, receita_id = NULL, motivo_sem_lancamento = NULL, nota = NULL,
+        SET compra_id = NULL, compra_parcela = NULL, receita_id = NULL, motivo_sem_lancamento = NULL, nota = NULL,
             decidido_por_id = NULL, decidido_em = NULL
       WHERE id = $1`,
     [movimentoId]

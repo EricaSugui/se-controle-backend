@@ -106,13 +106,16 @@ export async function importarExtrato(
   const { rows: loteRows } = await db.query(
     `INSERT INTO importacoes_extrato
        (cartao_conta_id, importado_por_id, formato, nome_arquivo, banco, final_conta,
-        periodo_inicio, periodo_fim, total_saldos, total_ilegiveis, linhas_ilegiveis)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        periodo_inicio, periodo_fim, total_saldos, total_ilegiveis, linhas_ilegiveis,
+        fatura_vencimento, fatura_total)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
      RETURNING id`,
     [
       cartaoContaId, pessoaId, lido.formato, nomeArquivo ? limparNomeArquivo(nomeArquivo) : null,
       lido.conta.banco, lido.conta.finalConta, periodo.inicio, periodo.fim,
       lido.totalSaldos, lido.ilegiveis.length, JSON.stringify(lido.ilegiveis),
+      lido.fatura?.vencimento ?? null,
+      lido.fatura?.totalCentavos != null ? emReais(lido.fatura.totalCentavos) : null,
     ]
   );
   const importacaoId: number = loteRows[0].id;
@@ -136,22 +139,26 @@ export async function importarExtrato(
            hora_lancamento = COALESCE(hora_lancamento, $4),
            acao = COALESCE(acao, $5),
            contraparte = COALESCE(contraparte, $6),
-           tipo_banco = COALESCE(tipo_banco, $7)
+           tipo_banco = COALESCE(tipo_banco, $7),
+           parcela_numero = COALESCE(parcela_numero, $8),
+           parcela_total = COALESCE(parcela_total, $9)
          WHERE id = $1`,
-        [movimentoId, linha.fitid, linha.dataOriginal, linha.horaLancamento ?? null, linha.acao, linha.contraparte, linha.tipoBanco]
+        [movimentoId, linha.fitid, linha.dataOriginal, linha.horaLancamento ?? null, linha.acao, linha.contraparte, linha.tipoBanco, linha.parcelaNumero ?? null, linha.parcelaTotal ?? null]
       );
     } else {
       novas++;
       const { rows } = await db.query(
         `INSERT INTO movimentos_bancarios
            (cartao_conta_id, chave_natural, fitid, data_lancamento, hora_lancamento, data_original, valor,
-            descricao, acao, contraparte, tipo_banco, linha_original, primeira_importacao_id, chave_memoria)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+            descricao, acao, contraparte, tipo_banco, linha_original, primeira_importacao_id, chave_memoria,
+            parcela_numero, parcela_total)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
          RETURNING id`,
         [
           cartaoContaId, chave, linha.fitid, linha.dataLancamento, linha.horaLancamento ?? null, linha.dataOriginal,
           emReais(linha.valorCentavos), linha.descricao, linha.acao, linha.contraparte, linha.tipoBanco,
           linha.linhaOriginal, importacaoId, chaveMemoria(linha, lido.conta.banco),
+          linha.parcelaNumero ?? null, linha.parcelaTotal ?? null,
         ]
       );
       movimentoId = rows[0].id;
@@ -170,7 +177,8 @@ export async function importarExtrato(
       RETURNING id, cartao_conta_id, formato, nome_arquivo,
                 periodo_inicio::text AS periodo_inicio, periodo_fim::text AS periodo_fim,
                 total_lidas, total_novas, total_ja_vistas, total_ja_resolvidas, total_saldos,
-                total_ilegiveis, linhas_ilegiveis, created_at`,
+                total_ilegiveis, linhas_ilegiveis, created_at,
+                fatura_vencimento::text AS fatura_vencimento, fatura_total`,
     [importacaoId, lido.linhas.length, novas, jaVistas, jaResolvidas]
   );
 
