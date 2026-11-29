@@ -7,7 +7,7 @@
 import { Router } from 'express';
 import pool from '../db';
 import { autenticar } from '../middleware/auth';
-import { lerExtrato, FormatoNaoReconhecido } from '../services/extrato';
+import { lerExtrato, FormatoNaoReconhecido, FORMATOS_FATURA } from '../services/extrato';
 import { acessoConta } from '../services/extrato/acessoConta';
 import { importarExtrato } from '../services/extrato/importar';
 import { listarMovimentos, type Filtro } from '../services/extrato/revisao';
@@ -43,8 +43,8 @@ router.post('/', autenticar, async (req, res, next) => {
     const acesso = await acessoConta(pool, pessoaId, cartao_conta_id);
     // 404 também sem acesso: não revela que a conta existe
     if (!acesso) return res.status(404).json({ erro: 'Conta não encontrada' });
-    if (acesso.conta.tipo !== 'debito') {
-      return res.status(400).json({ erro: 'Por enquanto, só dá para importar extrato de conta corrente.' });
+    if (acesso.conta.tipo === 'aplicacao') {
+      return res.status(400).json({ erro: 'Por enquanto, só dá para importar extrato de conta corrente e fatura de cartão.' });
     }
     if (!acesso.conta.ativo) return res.status(400).json({ erro: 'Esta conta está desativada.' });
 
@@ -54,6 +54,15 @@ router.post('/', autenticar, async (req, res, next) => {
     } catch (err) {
       if (err instanceof FormatoNaoReconhecido) return res.status(400).json({ erro: err.message, codigo: 'formato_nao_reconhecido' });
       throw err;
+    }
+
+    // fatura vai para cartão de crédito; extrato, para conta corrente
+    const ehFatura = FORMATOS_FATURA.includes(lido.formato);
+    if (ehFatura && acesso.conta.tipo !== 'credito') {
+      return res.status(400).json({ erro: 'Este arquivo é uma fatura de cartão. Escolha o cartão de crédito correspondente.', codigo: 'conta_incompativel' });
+    }
+    if (!ehFatura && acesso.conta.tipo !== 'debito') {
+      return res.status(400).json({ erro: 'Este arquivo é um extrato de conta. Escolha a conta corrente correspondente.', codigo: 'conta_incompativel' });
     }
 
     const client = await pool.connect();
@@ -88,6 +97,7 @@ router.get('/', autenticar, async (req, res, next) => {
               ie.periodo_inicio::text AS periodo_inicio, ie.periodo_fim::text AS periodo_fim,
               ie.total_lidas, ie.total_novas, ie.total_ja_vistas, ie.total_ja_resolvidas,
               ie.total_saldos, ie.total_ilegiveis, ie.created_at,
+              ie.fatura_vencimento::text AS fatura_vencimento, ie.fatura_total, cc.tipo AS conta_tipo,
               (SELECT count(*)::int
                  FROM importacao_movimentos im
                  JOIN movimentos_bancarios mb ON mb.id = im.movimento_id

@@ -93,7 +93,7 @@ descrever('revisão do extrato (banco real)', () => {
     const padaria = await linha(lote, 'PIX QRS PADARIA SOL12/08');
     expect(padaria.candidatos.map((c) => c.id)).toEqual([certa]);
     expect(padaria.candidatos[0]).toMatchObject({ tipo: 'compra', dias_de_diferenca: 0, categoria_nome: expect.stringContaining('Alimentação') });
-    expect(padaria.sugestoes).toEqual([{ origem: 'candidato', decisao: 'vinculo', tipo: 'compra', id: certa }]);
+    expect(padaria.sugestoes).toEqual([{ origem: 'candidato', decisao: 'vinculo', tipo: 'compra', id: certa, parcela: null }]);
   });
 
   it('candidato some quando a compra já está vinculada a outra linha', async () => {

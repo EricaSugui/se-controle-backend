@@ -28,7 +28,7 @@ router.put('/:id/decisao', autenticar, async (req, res, next) => {
 
     const entrada =
       informados[0] === 'compra_id'
-        ? { compra_id: corpo.compra_id }
+        ? { compra_id: corpo.compra_id, parcela: corpo.parcela ?? null }
         : informados[0] === 'receita_id'
           ? { receita_id: corpo.receita_id }
           : { motivo: corpo.motivo, nota: corpo.nota };

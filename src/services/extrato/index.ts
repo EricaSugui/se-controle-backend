@@ -3,6 +3,7 @@
 // (CSV do Nubank, Excel do BTG), basta acrescentar um item em LEITORES.
 
 import { ehBtgXls, lerBtgXls } from './btgXls';
+import { ehItauFatura, lerItauFatura } from './itauFatura';
 import { lerItauTxt, ehItauTxt } from './itauTxt';
 import { atribuirChaves, decodificar } from './normalizar';
 import { ehNubankCsv, lerNubankCsv } from './nubank';
@@ -17,6 +18,7 @@ type Leitor = {
 const LEITORES: Leitor[] = [
   // Binários primeiro: o texto decodificado de um .xls não significa nada.
   { reconhece: ehBtgXls, ler: lerBtgXls },
+  { reconhece: ehItauFatura, ler: lerItauFatura },
   { reconhece: ehOfx, ler: lerOfx },
   { reconhece: ehItauTxt, ler: lerItauTxt },
   { reconhece: ehNubankCsv, ler: lerNubankCsv },
@@ -34,3 +36,4 @@ export function lerExtrato(bytes: Buffer): ExtratoLido {
 export { FormatoNaoReconhecido } from './tipos';
 export { limparNomeArquivo } from './normalizar';
 export type { ExtratoLido, LinhaComChave } from './tipos';
+export { FORMATOS_FATURA } from './tipos';
