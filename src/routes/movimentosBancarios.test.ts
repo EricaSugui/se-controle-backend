@@ -29,7 +29,21 @@ const usuario = { id: 7 };
 
 describe('PUT /movimentos-bancarios/:id/decisao', () => {
   const put = handler('/:id/decisao', 'put');
-  beforeEach(() => registrar.mockReset());
+  // a rota abre uma transação para o vínculo e a confirmação do valor
+  let client: { query: jest.Mock; release: jest.Mock };
+  beforeEach(() => {
+    registrar.mockReset();
+    client = { query: jest.fn().mockResolvedValue({}), release: jest.fn() };
+    (require('../db').default.connect as jest.Mock).mockResolvedValue(client);
+  });
+
+  it('grava numa transação e desfaz se der erro', async () => {
+    registrar.mockRejectedValueOnce(new ErroDecisao(409, 'já vinculado'));
+    const res = criarRes();
+    await put({ params: { id: '5' }, body: { compra_id: 3 }, usuario }, res, jest.fn());
+    expect(client.query.mock.calls.map((c) => c[0])).toEqual(['BEGIN', 'ROLLBACK']);
+    expect(client.release).toHaveBeenCalled();
+  });
 
   it.each([
     [{}],

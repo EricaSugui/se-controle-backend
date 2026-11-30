@@ -18,6 +18,10 @@ export type Candidato = {
   /** Fatura: a parcela da compra que a linha representa. */
   parcela?: number;
   total_parcelas?: number;
+  /** Compra em outra moeda (P2b): casada pela moeda e pelo valor original. */
+  moeda_original?: string;
+  valor_original?: number;
+  conversao?: 'estimada' | 'confirmada';
 };
 
 export type Sugestao =
@@ -96,6 +100,7 @@ const COLUNAS_MOVIMENTO = `
   mb.data_original::text AS data_original, mb.valor, mb.descricao, mb.acao, mb.contraparte,
   mb.tipo_banco, mb.chave_memoria, mb.compra_id, mb.receita_id, mb.motivo_sem_lancamento, mb.nota,
   mb.decidido_em, mb.parcela_numero, mb.parcela_total, mb.compra_parcela,
+  mb.moeda_original, mb.valor_original,
   CASE WHEN mb.compra_id IS NOT NULL OR mb.receita_id IS NOT NULL OR mb.motivo_sem_lancamento IS NOT NULL
        THEN 'resolvido' ELSE 'pendente' END AS status`;
 
@@ -141,6 +146,12 @@ export async function listarMovimentos(db: Consulta, pessoaId: number, importaca
       candidatos.set(id, [...lista, ...(candidatos.get(id) ?? [])]);
     }
   }
+  // em outra moeda, o valor em reais muda com o câmbio: casa pela moeda e
+  // pelo valor original (P2b, plano seção 6); esses vêm primeiro
+  for (const [id, lista] of await buscarComprasEmOutraMoeda(db, pessoaId, importacao.cartao_conta_id, pendentes)) {
+    const outros = (candidatos.get(id) ?? []).filter((c) => !lista.some((l) => l.id === c.id && l.tipo === c.tipo));
+    candidatos.set(id, [...lista, ...outros]);
+  }
   const memorias = await buscarMemorias(db, pessoaId, pendentes);
   const categoriaTaxas = pendentes.some(ehTarifaOuJuros)
     ? (await db.query('SELECT id FROM categorias WHERE nome = $1 AND ativo', [CATEGORIA_TAXAS])).rows[0]?.id ?? null
@@ -169,6 +180,8 @@ export async function listarMovimentos(db: Consulta, pessoaId: number, importaca
       tipo_banco: m.tipo_banco,
       parcela_numero: m.parcela_numero,
       parcela_total: m.parcela_total,
+      moeda_original: m.moeda_original ?? null,
+      valor_original: m.valor_original === null || m.valor_original === undefined ? null : Number(m.valor_original),
       status: m.status,
     };
     if (m.status === 'resolvido') {
@@ -214,6 +227,67 @@ async function conferirFatura(db: Consulta, contaId: number, vencimento: string 
     total_tenencia: tenencia,
     diferenca: banco === null ? null : Math.round((banco - tenencia) * 100) / 100,
   };
+}
+
+/** Janela para a compra em outra moeda: a fatura lança uns dias depois. */
+const JANELA_OUTRA_MOEDA = 5;
+
+/**
+ * Linha com valor em outra moeda (fatura do Itaú): compra à vista na mesma
+ * conta (ou sem conta), mesma moeda e mesmo valor original, até 5 dias. O
+ * valor em reais não entra: a compra estimada é justamente a que difere.
+ */
+async function buscarComprasEmOutraMoeda(db: Consulta, pessoaId: number, contaId: number, pendentes: any[]): Promise<Map<number, Candidato[]>> {
+  const porMovimento = new Map<number, Candidato[]>();
+  const comMoeda = pendentes.filter((m) => m.moeda_original && Number(m.valor_original) > 0 && Number(m.valor) < 0);
+  if (comMoeda.length === 0) return porMovimento;
+
+  const datas = comMoeda.map((m) => m.data_lancamento).sort();
+  const de = new Date(Date.parse(`${datas[0]}T00:00:00Z`) - JANELA_OUTRA_MOEDA * DIA_MS).toISOString().slice(0, 10);
+  const ate = new Date(Date.parse(`${datas[datas.length - 1]}T00:00:00Z`) + JANELA_OUTRA_MOEDA * DIA_MS).toISOString().slice(0, 10);
+
+  const { rows } = await db.query(
+    `SELECT c.id, c.data::text AS data, c.descricao, c.moeda_original, c.valor_original, c.conversao,
+            ca.nome AS casa_nome, cat.nome AS categoria_nome,
+            (SELECT sum(p.valor) FROM parcelas p WHERE p.compra_id = c.id) AS valor
+       FROM compras c
+       JOIN casas ca ON ca.id = c.casa_id
+       LEFT JOIN categorias cat ON cat.id = c.categoria_id
+      WHERE c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1)
+        AND c.moeda_original IS NOT NULL
+        AND c.total_parcelas = 1
+        AND (c.cartao_conta_id = $2 OR c.cartao_conta_id IS NULL)
+        AND c.data BETWEEN $3 AND $4
+        AND NOT EXISTS (SELECT 1 FROM movimentos_bancarios mb WHERE mb.compra_id = c.id)`,
+    [pessoaId, contaId, de, ate]
+  );
+
+  for (const m of comMoeda) {
+    const alvo = Math.round(Number(m.valor_original) * 100);
+    const lista = rows
+      .filter(
+        (r) =>
+          r.moeda_original === m.moeda_original &&
+          Math.round(Number(r.valor_original) * 100) === alvo &&
+          diasEntre(r.data, m.data_lancamento) <= JANELA_OUTRA_MOEDA
+      )
+      .map<Candidato>((r) => ({
+        tipo: 'compra',
+        id: r.id,
+        data: r.data,
+        valor: Number(r.valor),
+        descricao: r.descricao,
+        casa_nome: r.casa_nome,
+        categoria_nome: r.categoria_nome,
+        dias_de_diferenca: diasEntre(r.data, m.data_lancamento),
+        moeda_original: r.moeda_original,
+        valor_original: Number(r.valor_original),
+        conversao: r.conversao,
+      }))
+      .sort((a, b) => a.dias_de_diferenca - b.dias_de_diferenca || a.id - b.id);
+    if (lista.length > 0) porMovimento.set(m.id, lista);
+  }
+  return porMovimento;
 }
 
 /** Diferença tolerada no valor da parcela: a 1ª costuma vir com centavos a mais ou a menos. */
@@ -457,6 +531,11 @@ function sugerir(
     // parcela de compra já lançada vem antes da memória, que criaria outra compra
     if (m.parcela_numero && candidatos.length === 1) return [sugestaoDeCandidato(candidatos[0])];
   }
+  // compra em outra moeda já lançada (casada pelo valor original) também vem
+  // antes da memória: é ela que o banco confirma
+  if (saida && m.moeda_original && candidatos.length === 1 && candidatos[0].moeda_original) {
+    return [sugestaoDeCandidato(candidatos[0])];
+  }
   // 1. memória por descrição (pode trazer alternativas; a pessoa escolhe)
   if (memorias.length > 0) {
     return memorias.map((mem) => ({ origem: 'memoria', ...mem }) as Sugestao);
@@ -496,7 +575,7 @@ const MOTIVOS = ['fatura', 'transferencia', 'estorno', 'outro'];
 /** Linha que a pessoa pode decidir: da conta em que é titular ou que gerencia. */
 async function lerMovimento(db: Consulta, pessoaId: number, movimentoId: number) {
   const { rows } = await db.query(
-    `SELECT mb.id, mb.valor, mb.cartao_conta_id
+    `SELECT mb.id, mb.valor, mb.cartao_conta_id, cc.tipo AS conta_tipo
        FROM movimentos_bancarios mb
        JOIN cartoes_contas cc ON cc.id = mb.cartao_conta_id
       WHERE mb.id = $1
@@ -515,6 +594,7 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
 
   let compraId: number | null = null;
   let compraParcela: number | null = null;
+  let confirmar: { compraId: number; valorBanco: number; valorCompra: number } | null = null;
   let receitaId: number | null = null;
   let motivo: string | null = null;
   let nota: string | null = null;
@@ -526,7 +606,7 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
     if (parcela !== null && (!Number.isInteger(parcela) || parcela < 1)) throw new ErroDecisao(400, 'parcela inválida');
     // ligada a uma parcela: compara com o valor dela; à vista: com o total
     const { rows } = await db.query(
-      `SELECT c.id, c.total_parcelas,
+      `SELECT c.id, c.total_parcelas, c.moeda_original, c.valor_original, c.conversao,
               (SELECT sum(p.valor) FROM parcelas p
                 WHERE p.compra_id = c.id AND ($3::int IS NULL OR p.numero_parcela = $3)) AS valor
          FROM compras c
@@ -538,7 +618,12 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
       throw new ErroDecisao(400, `A despesa tem ${rows[0].total_parcelas} parcelas; não existe a parcela ${parcela}.`);
     }
     compraParcela = parcela;
-    if (Math.round(Number(rows[0].valor) * 100) !== Math.abs(Math.round(Number(movimento.valor) * 100))) {
+    const valorBanco = Math.abs(Math.round(Number(movimento.valor) * 100));
+    const valorCompra = Math.round(Number(rows[0].valor) * 100);
+    if (rows[0].moeda_original && rows[0].conversao === 'estimada' && parcela === null) {
+      // compra em outra moeda com valor estimado: o banco confirma (depois de gravar o vínculo)
+      confirmar = { compraId: entrada.compra_id, valorBanco, valorCompra };
+    } else if (valorCompra !== valorBanco) {
       avisos.push('O valor da despesa é diferente do valor do extrato.');
     }
     compraId = entrada.compra_id;
@@ -580,7 +665,34 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
     }
     throw err;
   }
+  if (confirmar) avisos.push(...(await confirmarConversao(db, confirmar, movimento.conta_tipo === 'credito' ? 'fatura' : 'extrato')));
   return { avisos };
+}
+
+const reais = (centavos: number) =>
+  (centavos / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+
+/**
+ * Compra em outra moeda com valor estimado: o valor do banco passa a ser o
+ * oficial (P2b, plano seção 6). Compra já num acerto confirmado não muda:
+ * o snapshot é imutável.
+ */
+async function confirmarConversao(
+  db: Consulta,
+  c: { compraId: number; valorBanco: number; valorCompra: number },
+  fonte: 'fatura' | 'extrato'
+): Promise<string[]> {
+  const { rows: acerto } = await db.query('SELECT 1 FROM acerto_despesas WHERE origem_id = $1 LIMIT 1', [c.compraId]);
+  if (acerto.length > 0) {
+    return ['A despesa já está num acerto confirmado; o valor estimado não foi alterado.'];
+  }
+  if (c.valorBanco !== c.valorCompra) {
+    await db.query('UPDATE parcelas SET valor = $2 WHERE compra_id = $1', [c.compraId, (c.valorBanco / 100).toFixed(2)]);
+  }
+  await db.query(`UPDATE compras SET conversao = 'confirmada', conversao_fonte = $2 WHERE id = $1`, [c.compraId, fonte]);
+  return c.valorBanco === c.valorCompra
+    ? [`Conversão confirmada pela ${fonte}.`]
+    : [`Valor confirmado pela ${fonte}: ${reais(c.valorBanco)} (estimado era ${reais(c.valorCompra)}).`];
 }
 
 export async function desfazerDecisao(db: Consulta, pessoaId: number, movimentoId: number): Promise<void> {

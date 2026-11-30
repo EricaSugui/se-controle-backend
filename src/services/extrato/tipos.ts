@@ -31,6 +31,9 @@ export type LinhaExtrato = {
   /** Fatura de cartão: "Parcela 5 de 12" → 5 e 12. Entra na chave. */
   parcelaNumero?: number | null;
   parcelaTotal?: number | null;
+  /** Valor em outra moeda que o banco informa (fatura: "USD 7,99 (cotação ...)"). */
+  moedaOriginal?: string | null;
+  valorOriginalCentavos?: number | null;
 };
 
 export type LinhaIlegivel = {

@@ -3,6 +3,7 @@ import pool from '../db';
 import { autenticar } from '../middleware/auth';
 import { ehCompetenciaValida } from '../utils/competencia';
 import { hojeNoFuso } from '../utils/fuso';
+import { lerMoedaOriginalContrato } from '../utils/moedaOriginal';
 import { ehNumeroValido } from '../utils/numero';
 import { calcularStatusDespesasFixas } from '../services/despesasFixasStatus';
 import createExcecoesRouter from './excecoesFixasRouter';
@@ -177,6 +178,11 @@ router.post('/', autenticar, async (req, res, next) => {
       return res.status(400).json({ erro: 'cartao_conta_padrao_id inválido' });
     }
 
+    // outra moeda (P2b): valor_referencia em reais vira estimativa
+    const moeda = lerMoedaOriginalContrato(req.body);
+    if (typeof moeda === 'object' && 'erro' in moeda) return res.status(400).json({ erro: moeda.erro });
+    const original = typeof moeda === 'object' ? moeda : null;
+
     if (!(await autorizarEscrita(pessoaId, casa_id ?? null, pessoa_id ?? null))) {
       return res.status(403).json({ erro: 'Você não tem permissão para criar despesa fixa neste escopo' });
     }
@@ -197,11 +203,13 @@ router.post('/', autenticar, async (req, res, next) => {
     const { rows } = await pool.query(
       `INSERT INTO despesas_fixas
          (casa_id, pessoa_id, categoria_id, descricao, tipo_valor, valor_referencia,
-          periodicidade, dia_esperado, vigente_desde, vigente_ate, despesa_fixa_anterior_id, lancado_por_id, cartao_conta_padrao_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING *`,
+          periodicidade, dia_esperado, vigente_desde, vigente_ate, despesa_fixa_anterior_id, lancado_por_id, cartao_conta_padrao_id,
+          moeda_original, valor_original_referencia)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING *`,
       [
         orNull(casa_id), orNull(pessoa_id), categoria_id, descricao, tipo_valor, valor_referencia,
         periodicidade, dia_esperado, vigente_desde, orNull(vigente_ate), orNull(despesa_fixa_anterior_id), pessoaId, orNull(cartao_conta_padrao_id),
+        original?.moeda_original ?? null, original?.valor_original_referencia ?? null,
       ]
     );
     res.status(201).json(rows[0]);
@@ -236,13 +244,21 @@ router.put('/:id', autenticar, async (req, res, next) => {
       return res.status(400).json({ erro: 'cartao_conta_padrao_id inválido' });
     }
 
+    // outra moeda: omitido mantém (PUT de app antigo); null limpa
+    const moeda = lerMoedaOriginalContrato(req.body);
+    if (typeof moeda === 'object' && 'erro' in moeda) return res.status(400).json({ erro: moeda.erro });
+    const original = typeof moeda === 'object' ? moeda : null;
+
     const { rows } = await pool.query(
       `UPDATE despesas_fixas
        SET categoria_id = $1, descricao = $2, tipo_valor = $3, valor_referencia = $4,
            periodicidade = $5, dia_esperado = $6, vigente_desde = $7, vigente_ate = $8,
-           cartao_conta_padrao_id = $9
+           cartao_conta_padrao_id = $9,
+           moeda_original = CASE WHEN $11 THEN moeda_original ELSE $12 END,
+           valor_original_referencia = CASE WHEN $11 THEN valor_original_referencia ELSE $13 END
        WHERE id = $10 RETURNING *`,
-      [categoria_id, descricao, tipo_valor, valor_referencia, periodicidade, dia_esperado, vigente_desde, orNull(vigente_ate), orNull(cartao_conta_padrao_id), req.params.id]
+      [categoria_id, descricao, tipo_valor, valor_referencia, periodicidade, dia_esperado, vigente_desde, orNull(vigente_ate), orNull(cartao_conta_padrao_id), req.params.id,
+       moeda === 'manter', original?.moeda_original ?? null, original?.valor_original_referencia ?? null]
     );
     res.json(rows[0]);
   } catch (err) {
@@ -279,9 +295,17 @@ router.post('/:id/reajustar', autenticar, async (req, res, next) => {
       return res.status(400).json({ erro: 'despesa fixa já encerrada — reajuste só vale para contrato vigente' });
     }
 
-    const { valor_referencia, vigente_desde, dia_esperado } = req.body;
+    const { valor_referencia, vigente_desde, dia_esperado, valor_original_referencia } = req.body;
     if (!ehNumeroValido(valor_referencia)) {
       return res.status(400).json({ erro: 'valor_referencia deve ser um número' });
+    }
+    // contrato em outra moeda: o reajuste é na moeda original (USD 20 → 25);
+    // variação de câmbio não é reajuste
+    if (valor_original_referencia !== undefined && valor_original_referencia !== null) {
+      if (!atual.moeda_original) return res.status(400).json({ erro: 'valor_original_referencia só vale para despesa fixa em outra moeda' });
+      if (!ehNumeroValido(valor_original_referencia) || valor_original_referencia <= 0) {
+        return res.status(400).json({ erro: 'valor_original_referencia deve ser um número maior que zero' });
+      }
     }
     if (!ehDataValida(vigente_desde)) {
       return res.status(400).json({ erro: 'vigente_desde é obrigatória (formato AAAA-MM-DD)' });
@@ -310,11 +334,13 @@ router.post('/:id/reajustar', autenticar, async (req, res, next) => {
       const { rows: novas } = await client.query(
         `INSERT INTO despesas_fixas
            (casa_id, pessoa_id, categoria_id, descricao, tipo_valor, valor_referencia,
-            periodicidade, dia_esperado, vigente_desde, vigente_ate, despesa_fixa_anterior_id, lancado_por_id, cartao_conta_padrao_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL, $10, $11, $12) RETURNING *`,
+            periodicidade, dia_esperado, vigente_desde, vigente_ate, despesa_fixa_anterior_id, lancado_por_id, cartao_conta_padrao_id,
+            moeda_original, valor_original_referencia)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL, $10, $11, $12, $13, $14) RETURNING *`,
         [
           atual.casa_id, atual.pessoa_id, atual.categoria_id, atual.descricao, atual.tipo_valor, valor_referencia,
           atual.periodicidade, dia_esperado ?? atual.dia_esperado, vigente_desde, atual.id, pessoaId, atual.cartao_conta_padrao_id,
+          atual.moeda_original, atual.moeda_original ? (valor_original_referencia ?? atual.valor_original_referencia) : null,
         ]
       );
       await client.query('COMMIT');

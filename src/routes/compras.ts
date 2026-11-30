@@ -7,6 +7,7 @@ import {
 } from '../utils/competencia';
 import { calcularDatasFatura, calcularMesReferenciaFatura } from '../utils/fatura';
 import { ehNumeroValido } from '../utils/numero';
+import { lerMoedaOriginal } from '../utils/moedaOriginal';
 import { cancelarCompra } from '../services/relatorioAcerto';
 
 const router = Router();
@@ -336,6 +337,11 @@ router.post('/', autenticar, async (req, res, next) => {
 
     const totalParcelas = total_parcelas || 1;
 
+    // outra moeda (P2b): o valor oficial é valor_parcela, na moeda da casa
+    const moeda = lerMoedaOriginal(req.body, totalParcelas);
+    if (typeof moeda === 'object' && 'erro' in moeda) return res.status(400).json({ erro: moeda.erro });
+    const original = typeof moeda === 'object' ? moeda : null;
+
     const { rows: membroRows } = await pool.query(
       'SELECT 1 FROM casa_pessoas WHERE casa_id = $1 AND pessoa_id = $2',
       [casa_id, pessoaId]
@@ -358,12 +364,15 @@ router.post('/', autenticar, async (req, res, next) => {
       const { rows: compraRows } = await client.query(
         `INSERT INTO compras
            (casa_id, pessoa_id, lancado_por_id, categoria_id, descricao, cartao_conta_id, forma_pagamento_id, data, competencia, total_parcelas,
-            despesa_fixa_id, competencia_referencia, acerto_eixo)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING *`,
+            despesa_fixa_id, competencia_referencia, acerto_eixo,
+            moeda_original, valor_original, conversao, conversao_fonte)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING *`,
         [
           casa_id, pessoa_id, pessoaId, categoria_id, orNull(descricao),
           cartaoContaEfetivo, orNull(forma_pagamento_id), data, competencia, totalParcelas,
           vinculo.despesaFixaId, vinculo.competenciaReferencia, orNull(acerto_eixo),
+          original?.moeda_original ?? null, original?.valor_original ?? null,
+          original?.conversao ?? null, original?.conversao_fonte ?? null,
         ]
       );
       const compra = compraRows[0];
@@ -446,6 +455,15 @@ router.put('/:id', autenticar, async (req, res, next) => {
 
     const totalParcelas = total_parcelas || 1;
 
+    // outra moeda: omitido mantém o que existe (o PUT de um app antigo não
+    // apaga o valor original); null limpa
+    const moeda = lerMoedaOriginal(req.body, totalParcelas);
+    if (typeof moeda === 'object' && 'erro' in moeda) return res.status(400).json({ erro: moeda.erro });
+    if (moeda === 'manter' && totalParcelas !== 1) {
+      const { rows: atual } = await pool.query('SELECT moeda_original FROM compras WHERE id = $1', [req.params.id]);
+      if (atual[0]?.moeda_original) return res.status(400).json({ erro: 'Compra em outra moeda é só à vista, por enquanto' });
+    }
+
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
@@ -457,6 +475,15 @@ router.put('/:id', autenticar, async (req, res, next) => {
       const cartaoContaEfetivo = cartao_conta_id === undefined ? vinculo.cartaoContaPadrao : orNull(cartao_conta_id);
 
       await validarFormaPagamento(forma_pagamento_id, cartaoContaEfetivo);
+
+      // limpa antes de mudar o número de parcelas (outra moeda só à vista) e
+      // grava a moeda nova depois da atualização principal
+      if (moeda !== 'manter') {
+        await client.query(
+          `UPDATE compras SET moeda_original = NULL, valor_original = NULL, conversao = NULL, conversao_fonte = NULL WHERE id = $1`,
+          [req.params.id]
+        );
+      }
 
       // lancado_por_id não é alterável — permanece com quem registrou originalmente
       const { rows: compraRows } = await client.query(
@@ -471,7 +498,15 @@ router.put('/:id', autenticar, async (req, res, next) => {
           vinculo.despesaFixaId, vinculo.competenciaReferencia, orNull(acerto_eixo), req.params.id,
         ]
       );
-      const compra = compraRows[0];
+      let compra = compraRows[0];
+      if (typeof moeda === 'object') {
+        const original = moeda;
+        const { rows } = await client.query(
+          `UPDATE compras SET moeda_original = $2, valor_original = $3, conversao = $4, conversao_fonte = $5 WHERE id = $1 RETURNING *`,
+          [compra.id, original.moeda_original, original.valor_original, original.conversao, original.conversao_fonte]
+        );
+        compra = rows[0];
+      }
 
       await client.query('DELETE FROM parcelas WHERE compra_id = $1', [compra.id]);
       const parcelas = await criarParcelas(client, compra.id, data, cartaoContaEfetivo, totalParcelas, valor_parcela);

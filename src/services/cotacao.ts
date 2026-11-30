@@ -1,0 +1,106 @@
+// Cotação sugerida para lançar em outra moeda (P2b). Plano:
+// se-controle-workspace, docs/planos/p2b-outra-moeda.md, seção 4.
+//
+// 1. Última confirmada: a compra mais recente da casa, na mesma moeda, com a
+//    conversão confirmada. Já traz IOF e spread do cartão.
+// 2. PTAX (reserva): último boletim de fechamento do Banco Central, venda
+//    para saída. Não inclui IOF nem spread. A chamada envia só moeda e datas.
+// 3. Nenhuma: a pessoa digita o valor convertido.
+
+type Consulta = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
+
+export type CotacaoSugerida = {
+  cotacao: number | null;
+  fonte: 'ultima_confirmada' | 'ptax' | null;
+  data_referencia: string | null;
+};
+
+export async function ultimaCotacaoConfirmada(db: Consulta, casaId: number, moeda: string): Promise<CotacaoSugerida | null> {
+  const { rows } = await db.query(
+    `SELECT c.data::text AS data, c.valor_original,
+            (SELECT sum(p.valor) FROM parcelas p WHERE p.compra_id = c.id) AS valor
+       FROM compras c
+      WHERE c.casa_id = $1 AND c.moeda_original = $2 AND c.conversao = 'confirmada'
+      ORDER BY c.data DESC, c.id DESC
+      LIMIT 1`,
+    [casaId, moeda]
+  );
+  const r = rows[0];
+  if (!r || !Number(r.valor_original) || !Number(r.valor)) return null;
+  return {
+    cotacao: Math.round((Number(r.valor) / Number(r.valor_original)) * 10000) / 10000,
+    fonte: 'ultima_confirmada',
+    data_referencia: r.data,
+  };
+}
+
+// ── PTAX ────────────────────────────────────────────────────────────────
+
+const PTAX_URL = 'https://olinda.bcb.gov.br/olinda/servico/PTAX/versao/v1/odata/CotacaoMoedaPeriodo';
+const CACHE_MS = 3 * 60 * 60 * 1000;
+const cache = new Map<string, { em: number; valor: CotacaoSugerida | null }>();
+
+/** "MM-DD-AAAA", o formato que a API do Banco Central pede. */
+function dataBcb(d: Date): string {
+  return `${String(d.getUTCMonth() + 1).padStart(2, '0')}-${String(d.getUTCDate()).padStart(2, '0')}-${d.getUTCFullYear()}`;
+}
+
+type BoletimPtax = { cotacaoCompra: number; cotacaoVenda: number; dataHoraCotacao: string; tipoBoletim: string };
+
+/** Último fechamento nos boletins (o de hoje pode ainda não ter saído). */
+export function ultimoFechamento(boletins: BoletimPtax[], sentido: 'saida' | 'entrada'): CotacaoSugerida | null {
+  const fechamentos = boletins.filter((b) => b.tipoBoletim === 'Fechamento').sort((a, b) => a.dataHoraCotacao.localeCompare(b.dataHoraCotacao));
+  const ultimo = fechamentos[fechamentos.length - 1];
+  if (!ultimo) return null;
+  return {
+    // saída: a pessoa compra a moeda (venda do BC); entrada: vende (compra do BC)
+    cotacao: sentido === 'saida' ? ultimo.cotacaoVenda : ultimo.cotacaoCompra,
+    fonte: 'ptax',
+    data_referencia: ultimo.dataHoraCotacao.slice(0, 10),
+  };
+}
+
+export async function cotacaoPtax(
+  moeda: string,
+  sentido: 'saida' | 'entrada' = 'saida',
+  hoje: Date = new Date(),
+  buscar: typeof fetch = fetch
+): Promise<CotacaoSugerida | null> {
+  const chave = `${moeda}:${sentido}:${hoje.toISOString().slice(0, 10)}`;
+  const guardado = cache.get(chave);
+  if (guardado && Date.now() - guardado.em < CACHE_MS) return guardado.valor;
+
+  const inicio = new Date(hoje.getTime() - 10 * 24 * 60 * 60 * 1000);
+  const url =
+    `${PTAX_URL}(moeda=@moeda,dataInicial=@dataInicial,dataFinalCotacao=@dataFinalCotacao)` +
+    `?@moeda='${moeda}'&@dataInicial='${dataBcb(inicio)}'&@dataFinalCotacao='${dataBcb(hoje)}'` +
+    `&$format=json&$select=cotacaoCompra,cotacaoVenda,dataHoraCotacao,tipoBoletim`;
+
+  const controle = new AbortController();
+  const limite = setTimeout(() => controle.abort(), 5000);
+  try {
+    const resposta = await buscar(url, { signal: controle.signal });
+    if (!resposta.ok) return null;
+    const corpo = (await resposta.json()) as { value?: BoletimPtax[] };
+    const valor = ultimoFechamento(corpo.value ?? [], sentido);
+    cache.set(chave, { em: Date.now(), valor });
+    return valor;
+  } catch {
+    // serviço fora do ar ou lento: sem sugestão, a pessoa digita
+    return null;
+  } finally {
+    clearTimeout(limite);
+  }
+}
+
+export async function sugerirCotacao(
+  db: Consulta,
+  casaId: number,
+  moeda: string,
+  opcoes: { buscarPtax?: typeof cotacaoPtax } = {}
+): Promise<CotacaoSugerida> {
+  const confirmada = await ultimaCotacaoConfirmada(db, casaId, moeda);
+  if (confirmada) return confirmada;
+  const ptax = await (opcoes.buscarPtax ?? cotacaoPtax)(moeda, 'saida');
+  return ptax ?? { cotacao: null, fonte: null, data_referencia: null };
+}

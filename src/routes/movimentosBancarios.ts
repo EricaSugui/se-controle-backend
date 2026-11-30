@@ -33,8 +33,20 @@ router.put('/:id/decisao', autenticar, async (req, res, next) => {
           ? { receita_id: corpo.receita_id }
           : { motivo: corpo.motivo, nota: corpo.nota };
 
-    const { avisos } = await registrarDecisao(pool, pessoaId, id, entrada);
-    res.json({ id, avisos });
+    // transação: o vínculo e a confirmação do valor (compra em outra moeda)
+    // entram juntos ou nenhum
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const { avisos } = await registrarDecisao(client, pessoaId, id, entrada);
+      await client.query('COMMIT');
+      res.json({ id, avisos });
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
   } catch (err) {
     if (err instanceof ErroDecisao) return res.status(err.status).json({ erro: err.message });
     next(err);

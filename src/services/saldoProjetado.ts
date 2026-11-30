@@ -189,6 +189,7 @@ export async function calcularSaldoProjetado(
     //   resolve para a conta: conta direta, ou cartão de crédito que desagua nela
     const { rows: despesasFixas } = await pool.query(
       `SELECT df.id, df.descricao, df.valor_referencia, df.periodicidade, df.dia_esperado,
+              df.moeda_original, df.valor_original_referencia, df.casa_id, df.pessoa_id,
               df.vigente_desde::text AS vigente_desde, df.vigente_ate::text AS vigente_ate,
               CASE WHEN meio.tipo = 'credito' THEN meio.conta_debito_id ELSE meio.id END AS conta_id
        FROM despesas_fixas df
@@ -210,13 +211,14 @@ export async function calcularSaldoProjetado(
       ]);
 
       for (const df of despesasFixas) {
+        const valorEsperado = await valorEsperadoDaDespesaFixa(df);
         for (const competencia of competenciasEsperadas(df.vigente_desde, df.vigente_ate, df.periodicidade, ate)) {
           if (resolvidas.has(`${df.id}|${competencia}`)) continue;
           adicionarEvento(df.conta_id, {
             data: dataEsperadaNaCompetencia(competencia, df.dia_esperado),
             tipo: 'despesa_esperada',
             descricao: `${df.descricao} (${competencia})`,
-            valor: -df.valor_referencia,
+            valor: -valorEsperado,
           });
         }
       }
@@ -281,4 +283,32 @@ export async function calcularSaldoProjetado(
   }
 
   return { hoje, ate, contas: contasProjetadas, avisos };
+}
+
+/**
+ * Despesa fixa em outra moeda (P2b): o valor futuro é o valor original vezes a
+ * última cotação confirmada (da casa, no contrato da casa; da pessoa, no
+ * pessoal), para não envelhecer com o câmbio. Sem histórico, o valor em reais
+ * do contrato. Não chama a PTAX: a projeção não depende de serviço externo.
+ */
+export async function valorEsperadoDaDespesaFixa(df: {
+  valor_referencia: unknown;
+  moeda_original?: string | null;
+  valor_original_referencia?: unknown;
+  casa_id?: number | null;
+  pessoa_id?: number | null;
+}, db: { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> } = pool): Promise<number> {
+  const emReais = Number(df.valor_referencia);
+  if (!df.moeda_original || !Number(df.valor_original_referencia)) return emReais;
+  const { rows } = await db.query(
+    `SELECT (SELECT sum(p.valor) FROM parcelas p WHERE p.compra_id = c.id) / c.valor_original AS cotacao
+       FROM compras c
+      WHERE c.moeda_original = $1 AND c.conversao = 'confirmada'
+        AND ($2::int IS NOT NULL AND c.casa_id = $2 OR $2::int IS NULL AND c.pessoa_id = $3)
+      ORDER BY c.data DESC, c.id DESC
+      LIMIT 1`,
+    [df.moeda_original, df.casa_id ?? null, df.pessoa_id ?? null]
+  );
+  const cotacao = Number(rows[0]?.cotacao);
+  return cotacao > 0 ? Math.round(Number(df.valor_original_referencia) * cotacao * 100) / 100 : emReais;
 }
