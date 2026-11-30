@@ -449,6 +449,25 @@ schemas:
           id:
             type: integer
             example: 1
+          fiscal_status:
+            type: string
+            nullable: true
+            readOnly: true
+            enum: [dedutivel, nao_dedutivel, null]
+            description: >
+              Decisão sobre dedutível do imposto de renda (somente leitura
+              aqui; muda por PUT /compras/{compraId}/fiscal). Nulo = sem
+              revisão.
+          natureza_fiscal_id:
+            type: integer
+            nullable: true
+            readOnly: true
+            description: Natureza fiscal (do país da casa); só em despesa dedutível.
+          beneficiario_id:
+            type: integer
+            nullable: true
+            readOnly: true
+            description: Pessoa da casa para quem foi a despesa; só em despesa dedutível.
           lancado_por_id:
             type: integer
             nullable: true

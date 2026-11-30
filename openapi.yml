@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: SeControle - Controle Financeiro Familiar API
   description: API para gerenciar transações, receitas, metas e cadastros de apoio do controle financeiro familiar.
-  version: "3.16.0"
+  version: "3.17.0"
 
 servers:
   - url: http://localhost:3000
@@ -36,6 +36,7 @@ tags:
   - name: Importação de Extrato
   - name: Cotações
   - name: Comprovantes
+  - name: Fiscal
 
 paths:
   /health:
@@ -82,6 +83,14 @@ paths:
     $ref: './openapi/resources/casas.yml#/paths/casas'
   /casas/{id}:
     $ref: './openapi/resources/casas.yml#/paths/casas-id'
+  /casas/{id}/pais:
+    $ref: './openapi/resources/fiscal.yml#/paths/casas-id-pais'
+  /compras/{compraId}/fiscal:
+    $ref: './openapi/resources/fiscal.yml#/paths/compras-compraId-fiscal'
+  /fiscal/naturezas:
+    $ref: './openapi/resources/fiscal.yml#/paths/fiscal-naturezas'
+  /fiscal/revisao:
+    $ref: './openapi/resources/fiscal.yml#/paths/fiscal-revisao'
   /casas/{id}/ativar:
     $ref: './openapi/resources/casas.yml#/paths/casas-id-ativar'
   /casas/{id}/desativar:
@@ -369,6 +378,16 @@ components:
       $ref: './openapi/resources/comprovantes.yml#/schemas/ComprovanteInput'
     Comprovante:
       $ref: './openapi/resources/comprovantes.yml#/schemas/Comprovante'
+    NaturezaFiscal:
+      $ref: './openapi/resources/fiscal.yml#/schemas/NaturezaFiscal'
+    NaturezasDaCasa:
+      $ref: './openapi/resources/fiscal.yml#/schemas/NaturezasDaCasa'
+    DecisaoFiscalInput:
+      $ref: './openapi/resources/fiscal.yml#/schemas/DecisaoFiscalInput'
+    DecisaoFiscal:
+      $ref: './openapi/resources/fiscal.yml#/schemas/DecisaoFiscal'
+    RevisaoFiscal:
+      $ref: './openapi/resources/fiscal.yml#/schemas/RevisaoFiscal'
     SugestoesDoComprovante:
       $ref: './openapi/resources/comprovantes.yml#/schemas/SugestoesDoComprovante'
     ComprovanteEnviado:

@@ -30,6 +30,7 @@ import onboardingRouter from './routes/onboarding';
 import importacoesExtratoRouter from './routes/importacoesExtrato';
 import movimentosBancariosRouter from './routes/movimentosBancarios';
 import cotacoesRouter from './routes/cotacoes';
+import fiscalRouter, { compraFiscalRouter } from './routes/fiscal';
 import comprovantesRouter, { LIMITE_CORPO as LIMITE_COMPROVANTES } from './routes/comprovantes';
 
 const app = express();
@@ -56,6 +57,7 @@ app.use('/cartoes-contas', cartoesContasRouter);
 app.use('/cartoes-contas/:cartaoId/visibilidade', cartaoCasaVisibilidadeRouter);
 app.use('/compras', comprasRouter);
 app.use('/compras/:compraId/pagadores', compraPagadoresRouter);
+app.use('/compras/:compraId/fiscal', compraFiscalRouter);
 app.use('/faturas', faturasRouter);
 app.use('/receitas', receitasRouter);
 app.use('/origens-receita', origensReceitaRouter);
@@ -71,6 +73,7 @@ app.use('/auth', authRouter);
 app.use('/onboarding', onboardingRouter);
 app.use('/importacoes-extrato', importacoesExtratoRouter);
 app.use('/comprovantes', comprovantesRouter);
+app.use('/fiscal', fiscalRouter);
 app.use('/movimentos-bancarios', movimentosBancariosRouter);
 app.use('/cotacoes', cotacoesRouter);
 

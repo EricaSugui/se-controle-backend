@@ -378,6 +378,15 @@ schemas:
         nullable: true
         description: Dona do espaço pessoal; null nas casas compartilhadas.
         example: null
+      pais:
+        type: string
+        enum: [BR, US, JP]
+        default: BR
+        description: >
+          País fiscal da casa (separado da moeda). Decide quais naturezas
+          fiscais (despesas dedutíveis) a casa oferece. Mude por PATCH
+          /casas/{id}/pais.
+        example: BR
       created_at:
         type: string
         format: date-time
