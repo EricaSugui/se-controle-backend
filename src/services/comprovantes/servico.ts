@@ -7,6 +7,9 @@
 
 import { chaveDoArquivo, nomeParaDownload, sha256, tipoPelosBytes, TAMANHO_MAXIMO_COMPROVANTE } from './arquivo';
 import type { Armazenamento } from './armazenamento';
+import archiver from 'archiver';
+import type { Writable } from 'stream';
+import { csvDoIndice, LIMITE_ARQUIVOS, LIMITE_BYTES, nomeNoZip, type Conferencia, type LinhaExportacao } from './exportacao';
 import { candidatas, DIAS_SEM_DATA, JANELA_DIAS, preenchimentoParaCriar, type DespesaParaConciliar, type NotaParaConciliar } from './conciliacao';
 
 type Consulta = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
@@ -253,4 +256,91 @@ export async function sugerirDespesas(db: Consulta, pessoaId: number, id: number
     ja_tem_comprovante: r.ja_tem_comprovante,
   }));
   return { candidatas: candidatas(nota, despesas), preenchimento, motivo_sem_sugestao: null };
+}
+
+export type FiltroExportacao = { casaId: number; de: string; ate: string; categoriaId?: number; pessoaId?: number };
+
+/**
+ * Comprovantes ativos da casa no período, com os dados da despesa ligada.
+ * O período vale pela data da despesa; sem despesa, pela data da nota; sem
+ * data, pelo dia do envio. Categoria e pessoa filtram pela despesa (a nota
+ * sem despesa fica de fora quando um deles é pedido). Qualquer membro.
+ * Lança antes de gravar qualquer byte (404 sem nada; 413 se passar do limite).
+ */
+export async function prepararExportacao(db: Consulta, pessoaId: number, f: FiltroExportacao): Promise<LinhaExportacao[]> {
+  await exigirMembro(db, pessoaId, f.casaId);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(f.de) || !/^\d{4}-\d{2}-\d{2}$/.test(f.ate)) throw new ErroComprovante(400, 'de e ate devem estar no formato AAAA-MM-DD');
+  if (f.de > f.ate) throw new ErroComprovante(400, 'de deve ser anterior ou igual a ate');
+
+  const params: unknown[] = [f.casaId, f.de, f.ate];
+  let filtros = '';
+  if (f.categoriaId !== undefined) filtros += ` AND c.categoria_id = $${params.push(f.categoriaId)}`;
+  if (f.pessoaId !== undefined) filtros += ` AND c.pessoa_id = $${params.push(f.pessoaId)}`;
+
+  const { rows } = await db.query(
+    `SELECT * FROM (
+       SELECT cm.id, cm.chave_arquivo, cm.nome_original, cm.tipo_conteudo, cm.tamanho_bytes, cm.sha256,
+              cm.valor, cm.moeda, cm.data_documento::text AS data_documento, cm.estabelecimento, cm.documento_emitente, cm.observacao,
+              (cm.created_at AT TIME ZONE 'America/Sao_Paulo')::date::text AS enviado_em, up.nome AS enviado_por,
+              c.id AS despesa_id, c.data::text AS despesa_data, c.descricao AS despesa_descricao, cat.nome AS categoria, pe.nome AS responsavel,
+              (SELECT sum(p.valor) FROM parcelas p WHERE p.compra_id = c.id) AS despesa_valor,
+              c.moeda_original, c.valor_original, c.conversao,
+              COALESCE(c.data, cm.data_documento, (cm.created_at AT TIME ZONE 'America/Sao_Paulo')::date)::text AS data_referencia
+         FROM comprovantes cm
+         LEFT JOIN compras c ON c.id = cm.compra_id
+         LEFT JOIN categorias cat ON cat.id = c.categoria_id
+         LEFT JOIN pessoas pe ON pe.id = c.pessoa_id
+         LEFT JOIN pessoas up ON up.id = cm.enviado_por_id
+        WHERE cm.casa_id = $1 AND cm.ativo${filtros}
+     ) x
+     WHERE x.data_referencia BETWEEN $2 AND $3
+     ORDER BY x.data_referencia, x.id`,
+    params
+  );
+  const linhas: LinhaExportacao[] = rows.map((r) => ({
+    ...r,
+    valor: r.valor == null ? null : Number(r.valor),
+    despesa_valor: r.despesa_valor == null ? null : Number(r.despesa_valor),
+    valor_original: r.valor_original == null ? null : Number(r.valor_original),
+  }));
+  if (linhas.length === 0) throw new ErroComprovante(404, 'Nenhum comprovante neste período.');
+  const bytes = linhas.reduce((t, l) => t + l.tamanho_bytes, 0);
+  if (linhas.length > LIMITE_ARQUIVOS || bytes > LIMITE_BYTES) {
+    throw new ErroComprovante(413, `São ${linhas.length} comprovantes (${Math.round(bytes / 1024 / 1024)} MB): o pacote aceita até ${LIMITE_ARQUIVOS} arquivos e ${LIMITE_BYTES / 1024 / 1024} MB. Escolha um período menor.`);
+  }
+  return linhas;
+}
+
+/**
+ * Escreve o ZIP em fluxo (um arquivo por vez na memória): os originais, com
+ * o SHA-256 conferido contra o guardado, e o índice.csv no fim, que diz se
+ * algum arquivo foi alterado ou sumiu do armazenamento. Devolve quando o ZIP
+ * termina de ser escrito em `destino`.
+ */
+export async function escreverPacote(linhas: LinhaExportacao[], armazenamento: Armazenamento, destino: Writable): Promise<void> {
+  const zip = archiver('zip', { zlib: { level: 1 } }); // foto e PDF já vêm comprimidos
+  const terminou = new Promise<void>((resolve, reject) => {
+    zip.on('error', reject);
+    destino.on('error', reject);
+    destino.on('close', resolve);
+    destino.on('finish', resolve);
+  });
+  zip.pipe(destino);
+
+  const indice: { linha: LinhaExportacao; arquivo: string; conferencia: Conferencia }[] = [];
+  for (const linha of linhas) {
+    const arquivo = nomeNoZip(linha);
+    let conferencia: Conferencia = 'ok';
+    try {
+      const bytes = await armazenamento.ler(linha.chave_arquivo);
+      if (sha256(bytes) !== linha.sha256) conferencia = 'ARQUIVO ALTERADO';
+      zip.append(bytes, { name: arquivo });
+    } catch {
+      conferencia = 'ARQUIVO AUSENTE';
+    }
+    indice.push({ linha, arquivo, conferencia });
+  }
+  zip.append(Buffer.from(csvDoIndice(indice), 'utf8'), { name: 'indice.csv' });
+  await zip.finalize();
+  await terminou;
 }

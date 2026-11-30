@@ -90,6 +90,83 @@ paths:
         "503":
           $ref: "#/responses/ComprovantesIndisponiveis"
 
+  comprovantes-exportacao:
+    get:
+      tags: [Comprovantes]
+      summary: Pacote para o contador (ZIP com os arquivos e um índice)
+      description: >
+        ZIP com os arquivos originais dos comprovantes ativos da casa no
+        período e um indice.csv que liga cada arquivo à despesa (data,
+        estabelecimento, CPF/CNPJ do emitente, valor da nota, despesa,
+        categoria, responsável, valor em reais, moeda e valor originais,
+        conversão estimada ou confirmada, SHA-256 e a conferência do arquivo).
+        O período vale pela data da despesa ligada; sem despesa, pela data da
+        nota; sem data, pelo dia do envio. categoria_id e pessoa_id são
+        opcionais e filtram pela despesa (nota sem despesa fica de fora).
+        Nomes no ZIP - data, estabelecimento e id, nunca o nome original
+        (pode ter CPF). O CSV usa ponto e vírgula, vírgula decimal, datas
+        dd/mm/aaaa e UTF-8 com BOM, para abrir direto no Excel em português;
+        texto que começa com = + - ou @ ganha apóstrofo. A conferência diz
+        ok, ARQUIVO ALTERADO (o SHA-256 não bate com o guardado) ou ARQUIVO
+        AUSENTE. Limite de 1000 arquivos e 500 MB (413, pede período menor).
+        Sem comprovantes no período, 404 com mensagem (não um ZIP vazio).
+        Qualquer membro da casa. Resposta com Cache-Control no-store.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: casa_id
+          in: query
+          required: true
+          schema:
+            type: integer
+        - name: de
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+        - name: ate
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+        - name: categoria_id
+          in: query
+          schema:
+            type: integer
+        - name: pessoa_id
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: O pacote
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "413":
+          description: Passa de 1000 arquivos ou 500 MB; escolha um período menor
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  erro:
+                    type: string
+        "503":
+          $ref: "#/responses/ComprovantesIndisponiveis"
+
   comprovantes-id:
     get:
       tags: [Comprovantes]

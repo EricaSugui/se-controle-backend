@@ -50,6 +50,8 @@ paths:
     $ref: './openapi/resources/cotacoes.yml#/paths/cotacoes-sugerida'
   /comprovantes:
     $ref: './openapi/resources/comprovantes.yml#/paths/comprovantes'
+  /comprovantes/exportacao:
+    $ref: './openapi/resources/comprovantes.yml#/paths/comprovantes-exportacao'
   /comprovantes/{id}:
     $ref: './openapi/resources/comprovantes.yml#/paths/comprovantes-id'
   /comprovantes/{id}/arquivo:

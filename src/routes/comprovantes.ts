@@ -10,14 +10,17 @@ import pool from '../db';
 import { autenticar } from '../middleware/auth';
 import { armazenamentoS3, configurado } from '../services/comprovantes/armazenamento';
 import { TAMANHO_MAXIMO_COMPROVANTE } from '../services/comprovantes/arquivo';
+import { nomeDoPacote } from '../services/comprovantes/exportacao';
 import {
   atualizarSugestao,
   desativar,
   enviar,
+  escreverPacote,
   ErroComprovante,
   lerSugestao,
   listar,
   obter,
+  prepararExportacao,
   sugerirDespesas,
   urlDoArquivo,
   vincular,
@@ -109,6 +112,35 @@ router.get('/', async (req, res, next) => {
       })
     );
   } catch (err) {
+    tratar(err, res, next);
+  }
+});
+
+// Pacote para o contador: ZIP com os arquivos originais e um índice.csv que
+// liga cada um à despesa. ?casa_id=1&de=2026-01-01&ate=2026-12-31[&categoria_id=][&pessoa_id=]
+// Precisa vir antes de GET /:id.
+router.get('/exportacao', async (req, res, next) => {
+  try {
+    const pessoaId = (req as any).usuario.id;
+    const casaId = lerId(req.query.casa_id);
+    if (casaId === null) return res.status(400).json({ erro: 'casa_id é obrigatório' });
+    const opcional = (v: unknown) => (v === undefined ? undefined : lerId(v));
+    const categoriaId = opcional(req.query.categoria_id);
+    const pessoaFiltro = opcional(req.query.pessoa_id);
+    if (categoriaId === null || pessoaFiltro === null) return res.status(400).json({ erro: 'categoria_id e pessoa_id devem ser números' });
+    const de = String(req.query.de ?? '');
+    const ate = String(req.query.ate ?? '');
+
+    // tudo que pode falhar (membro, datas, vazio, limite) falha antes do primeiro byte
+    const linhas = await prepararExportacao(pool, pessoaId, { casaId, de, ate, categoriaId, pessoaId: pessoaFiltro });
+
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${nomeDoPacote(casaId, de, ate)}"`);
+    res.setHeader('Cache-Control', 'no-store'); // tem CPF e dados pessoais
+    await escreverPacote(linhas, armazenamentoS3, res);
+  } catch (err) {
+    // já começou a enviar o ZIP: não dá para trocar o status, só cortar a conexão
+    if (res.headersSent) return void res.destroy(err as Error);
     tratar(err, res, next);
   }
 });

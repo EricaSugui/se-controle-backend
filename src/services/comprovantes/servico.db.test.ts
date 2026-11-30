@@ -4,8 +4,33 @@
 //   TESTE_DB_URL=<DATABASE_URL do .env.dev> npx jest comprovantes/servico.db
 
 import { Client } from 'pg';
+import { PassThrough } from 'stream';
+import { inflateRawSync } from 'zlib';
 import type { Armazenamento } from './armazenamento';
-import { atualizarSugestao, desativar, enviar, ErroComprovante, lerSugestao, listar, obter, sugerirDespesas, urlDoArquivo, vincular } from './servico';
+import { atualizarSugestao, desativar, enviar, ErroComprovante, escreverPacote, lerSugestao, listar, obter, prepararExportacao, sugerirDespesas, urlDoArquivo, vincular } from './servico';
+
+/** Leitor mínimo de ZIP (diretório central): nome → conteúdo. Só para conferir o pacote. */
+function lerZip(zip: Buffer): Record<string, Buffer> {
+  const fim = zip.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  const total = zip.readUInt16LE(fim + 10);
+  let p = zip.readUInt32LE(fim + 16);
+  const arquivos: Record<string, Buffer> = {};
+  for (let i = 0; i < total; i++) {
+    const metodo = zip.readUInt16LE(p + 10);
+    const tamanho = zip.readUInt32LE(p + 20);
+    const tamanhoNome = zip.readUInt16LE(p + 28);
+    const extra = zip.readUInt16LE(p + 30);
+    const comentario = zip.readUInt16LE(p + 32);
+    const local = zip.readUInt32LE(p + 42);
+    const nome = zip.subarray(p + 46, p + 46 + tamanhoNome).toString('utf8');
+    const inicio = local + 30 + zip.readUInt16LE(local + 26) + zip.readUInt16LE(local + 28);
+    const dados = zip.subarray(inicio, inicio + tamanho);
+    arquivos[nome] = metodo === 8 ? inflateRawSync(dados) : Buffer.from(dados);
+    p += 46 + tamanhoNome + extra + comentario;
+  }
+  return arquivos;
+}
+
 
 const URL = process.env.TESTE_DB_URL;
 const descrever = URL ? describe : describe.skip;
@@ -47,10 +72,17 @@ descrever('comprovantes (banco real)', () => {
   // o cliente cru devolve numeric como texto (na API, o módulo db converte para número)
   const numeros = <T extends { valor?: unknown }>(c: T) => ({ ...c, valor: c.valor == null ? null : Number(c.valor) });
 
+  const guardados = new Map<string, Buffer>();
   const armazenamento: Armazenamento = {
     async gravar(chave, bytes, tipo, hash) {
       if (falha) throw new Error('S3 fora do ar');
       gravados.push({ chave, tipo, hash, tamanho: bytes.length });
+      guardados.set(chave, bytes);
+    },
+    async ler(chave) {
+      const bytes = guardados.get(chave);
+      if (!bytes) throw new Error('NoSuchKey');
+      return bytes;
     },
     async urlParaVer(chave, nome) {
       return `https://s3.exemplo/${chave}?nome=${encodeURIComponent(nome)}&assinatura=x`;
@@ -63,6 +95,7 @@ descrever('comprovantes (banco real)', () => {
   beforeEach(async () => {
     await db.query('BEGIN');
     gravados = [];
+    guardados.clear();
     falha = false;
     const sufixo = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
     const pessoa = async (nome: string) => (await db.query('INSERT INTO pessoas (nome) VALUES ($1) RETURNING id', [`${nome} ${sufixo}`])).rows[0].id;
@@ -246,6 +279,102 @@ descrever('comprovantes (banco real)', () => {
     it('só membro da casa pede sugestões', async () => {
       const id = await nota({ valor: 45.9 });
       await expect(sugerirDespesas(db, fora, id)).rejects.toMatchObject({ status: 404 });
+    });
+  });
+
+  describe('exportação (C3)', () => {
+    let categoriaId: number;
+    const despesa = async (casa: number, pessoa: number, data: string, descricao: string) => {
+      const id = (
+        await db.query(
+          `INSERT INTO compras (casa_id, pessoa_id, lancado_por_id, categoria_id, data, competencia, total_parcelas, descricao)
+           VALUES ($1, $2, $2, $3, $4, 'NOV-26', 1, $5) RETURNING id`,
+          [casa, pessoa, categoriaId, data, descricao]
+        )
+      ).rows[0].id;
+      await db.query('INSERT INTO parcelas (compra_id, numero_parcela, valor, data_propria) VALUES ($1, 1, 45.9, $2)', [id, data]);
+      return id;
+    };
+    const foto = (texto: string) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from(texto)]);
+    const enviarNota = async (texto: string, extra: Partial<Parameters<typeof enviar>[3]> = {}) =>
+      (await enviar(db, armazenamento, membro, envio({ bytes: foto(texto), ...extra }))).comprovante.id;
+    const exportar = (f: Partial<Parameters<typeof prepararExportacao>[2]> = {}) =>
+      prepararExportacao(db, membro, { casaId, de: '2026-11-01', ate: '2026-11-30', ...f });
+    const gerarZip = async () => {
+      const saida = new PassThrough();
+      const pedacos: Buffer[] = [];
+      saida.on('data', (p) => pedacos.push(p));
+      await escreverPacote(await exportar(), armazenamento, saida);
+      return lerZip(Buffer.concat(pedacos));
+    };
+
+    beforeEach(async () => {
+      categoriaId = (await db.query('SELECT categoria_id FROM compras WHERE id = $1', [compraId])).rows[0].categoria_id;
+    });
+
+    it('o período vale pela data da despesa; sem despesa, pela da nota; sem data, pelo dia do envio', async () => {
+      const d = await despesa(casaId, admin, '2026-11-10', 'Padaria');
+      const ligada = await enviarNota('a', { compraId: d, sugestao: { data_documento: '2026-01-01' } }); // a despesa manda
+      const soNota = await enviarNota('b', { sugestao: { data_documento: '2026-11-20' } });
+      await enviarNota('c', { sugestao: { data_documento: '2026-10-31' } }); // fora
+      const semData = await enviarNota('d'); // sem data: vale o dia do envio (hoje)
+      const linhas = await exportar();
+      // (se hoje cair em novembro de 2026, a sem data também entra; o resto é fixo)
+      expect(linhas.map((l) => l.id).filter((id) => id !== semData)).toEqual([ligada, soNota]);
+      await expect(exportar({ de: '2000-01-01', ate: '2000-12-31' })).rejects.toMatchObject({ status: 404 });
+      expect(linhas[0]).toMatchObject({ despesa_id: d, despesa_descricao: 'Padaria', data_referencia: '2026-11-10' });
+      const hoje = new Date().toISOString().slice(0, 10);
+      expect((await exportar({ de: hoje, ate: hoje })).map((l) => l.id)).toContain(semData);
+    });
+
+    it('categoria e pessoa filtram pela despesa; a nota sem despesa fica de fora', async () => {
+      const d = await despesa(casaId, admin, '2026-11-10', 'Padaria');
+      const ligada = await enviarNota('a', { compraId: d });
+      await enviarNota('b', { sugestao: { data_documento: '2026-11-12' } }); // sem despesa
+      expect((await exportar({ categoriaId })).map((l) => l.id)).toEqual([ligada]);
+      expect((await exportar({ pessoaId: admin })).map((l) => l.id)).toEqual([ligada]);
+      await expect(exportar({ pessoaId: membro })).rejects.toMatchObject({ status: 404 });
+    });
+
+    it('só membro; datas válidas; período vazio dá 404; desativado e outra casa não entram', async () => {
+      const id = await enviarNota('a', { sugestao: { data_documento: '2026-11-12' } });
+      await expect(prepararExportacao(db, fora, { casaId, de: '2026-11-01', ate: '2026-11-30' })).rejects.toMatchObject({ status: 403 });
+      await expect(exportar({ de: '12/11/2026' })).rejects.toMatchObject({ status: 400 });
+      await expect(exportar({ de: '2026-12-01', ate: '2026-11-01' })).rejects.toMatchObject({ status: 400 });
+      await enviar(db, armazenamento, fora, envio({ casaId: outraCasaId, bytes: foto('x'), sugestao: { data_documento: '2026-11-12' } }));
+      expect((await exportar()).map((l) => l.id)).toEqual([id]);
+      await desativar(db, membro, id);
+      await expect(exportar()).rejects.toMatchObject({ status: 404, message: /Nenhum comprovante/ });
+    });
+
+    it('pacote: arquivos originais com nome limpo e o indice.csv ligando cada um à despesa', async () => {
+      const d = await despesa(casaId, admin, '2026-11-10', 'Padaria');
+      const a = await enviarNota('conteudo-a', { compraId: d, nomeArquivo: 'nota 123.456.789-00.jpg', sugestao: { estabelecimento: 'Padaria Sol', valor: 45.9, moeda: 'BRL' } });
+      const b = await enviarNota('conteudo-b', { sugestao: { data_documento: '2026-11-20' } });
+      const zip = await gerarZip();
+
+      expect(Object.keys(zip).sort()).toEqual([`2026-11-10_padaria-sol_${a}.jpg`, `2026-11-20_sem-nome_${b}.jpg`, 'indice.csv']);
+      expect(zip[`2026-11-10_padaria-sol_${a}.jpg`].equals(foto('conteudo-a'))).toBe(true);
+      expect(Object.keys(zip).join()).not.toMatch(/123/); // o CPF do nome original não vaza
+
+      const csv = zip['indice.csv'].toString('utf8');
+      expect(csv.charCodeAt(0)).toBe(0xfeff);
+      const [, primeira, segunda] = csv.split('\r\n');
+      expect(primeira.startsWith(`2026-11-10_padaria-sol_${a}.jpg;10/11/2026;Padaria Sol;;45,90;BRL;${d};10/11/2026;Padaria;`)).toBe(true);
+      expect(primeira.endsWith(';ok')).toBe(true);
+      expect(segunda).toContain(`_${b}.jpg;20/11/2026;;;;;;;;;;`); // sem despesa: colunas da despesa vazias
+    });
+
+    it('o índice acusa arquivo alterado no armazenamento e arquivo que sumiu', async () => {
+      const a = await enviarNota('original', { sugestao: { data_documento: '2026-11-12' } });
+      const b = await enviarNota('outro', { sugestao: { data_documento: '2026-11-13' } });
+      guardados.set(gravados[0].chave, foto('TROCADO'));
+      guardados.delete(gravados[1].chave);
+      const zip = await gerarZip();
+      const linhas = zip['indice.csv'].toString('utf8').split('\r\n');
+      expect(linhas.find((l) => l.includes(`_${a}.jpg;`))).toContain('ARQUIVO ALTERADO');
+      expect(linhas.find((l) => l.includes(`_${b}.jpg;`))).toContain('ARQUIVO AUSENTE');
+      expect(Object.keys(zip).some((n) => n.endsWith(`_${b}.jpg`))).toBe(false); // o ausente não entra como arquivo
     });
   });
 

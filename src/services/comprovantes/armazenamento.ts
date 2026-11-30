@@ -13,6 +13,8 @@ export const VALIDADE_URL_SEGUNDOS = 300;
 export type Armazenamento = {
   gravar(chave: string, bytes: Buffer, tipoConteudo: string, sha256Hex: string): Promise<void>;
   urlParaVer(chave: string, nomeDownload: string, tipoConteudo: string): Promise<string>;
+  /** O arquivo inteiro (até 10 MB); lança se não existir. Usado na exportação. */
+  ler(chave: string): Promise<Buffer>;
 };
 
 let cliente: S3Client | null = null;
@@ -49,6 +51,12 @@ export const armazenamentoS3: Armazenamento = {
         Metadata: { sha256: sha256Hex },
       })
     );
+  },
+
+  async ler(chave) {
+    const r = await s3().send(new GetObjectCommand({ Bucket: process.env.COMPROVANTES_S3_BUCKET, Key: chave }));
+    if (!r.Body) throw new Error('arquivo sem conteúdo');
+    return Buffer.from(await r.Body.transformToByteArray());
   },
 
   async urlParaVer(chave, nomeDownload, tipoConteudo) {
