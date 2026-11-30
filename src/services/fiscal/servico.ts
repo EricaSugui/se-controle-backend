@@ -21,7 +21,7 @@ export const ehPais = (v: unknown): v is Pais => typeof v === 'string' && (PAISE
 
 export type StatusFiscal = 'dedutivel' | 'nao_dedutivel';
 
-async function exigirMembro(db: Consulta, pessoaId: number, casaId: number) {
+export async function exigirMembro(db: Consulta, pessoaId: number, casaId: number) {
   const { rows } = await db.query(
     `SELECT c.pais FROM casas c JOIN casa_pessoas cp ON cp.casa_id = c.id AND cp.pessoa_id = $2 WHERE c.id = $1`,
     [casaId, pessoaId]

@@ -78,6 +78,76 @@ paths:
         "403":
           $ref: "../components/responses.yml#/responses/SemPermissao"
 
+  fiscal-pacote:
+    get:
+      tags: [Fiscal]
+      summary: Pacote fiscal para o contador (ZIP)
+      description: >
+        ZIP com as despesas marcadas como dedutíveis no período (pela data da
+        despesa; parcelas não são divididas entre anos): os comprovantes em
+        pastas por beneficiário e natureza, resumo.csv (total por beneficiário e
+        natureza e o que falta), prestadores.csv (CPF/CNPJ de quem recebeu),
+        indice.csv (uma linha por despesa e comprovante, com o caminho do
+        arquivo, a conferência de integridade SHA-256 e as pendências) e
+        LEIA-ME.txt. Despesa dedutível sem comprovante entra no índice com a
+        pendência, não some. O pacote não calcula limites de dedução, não
+        aplica regras fiscais e não gera o arquivo de nenhum programa da
+        Receita. Os CSVs seguem o formato do Excel em português (ponto e
+        vírgula, vírgula decimal, datas dd/mm/aaaa, UTF-8 com BOM). Limite de
+        1000 arquivos e 500 MB (413). Sem despesas dedutíveis no período, 404.
+        Qualquer membro da casa. Cache-Control no-store (tem CPF).
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: casa_id
+          in: query
+          required: true
+          schema:
+            type: integer
+        - name: de
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+        - name: ate
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+        - name: beneficiario_id
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: O pacote
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "413":
+          description: Passa de 1000 arquivos ou 500 MB; escolha um período menor ou um beneficiário
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  erro:
+                    type: string
+        "503":
+          description: Este ambiente não guarda comprovantes (sem armazenamento configurado)
+
   compras-compraId-fiscal:
     put:
       tags: [Fiscal]

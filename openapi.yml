@@ -89,6 +89,8 @@ paths:
     $ref: './openapi/resources/fiscal.yml#/paths/compras-compraId-fiscal'
   /fiscal/naturezas:
     $ref: './openapi/resources/fiscal.yml#/paths/fiscal-naturezas'
+  /fiscal/pacote:
+    $ref: './openapi/resources/fiscal.yml#/paths/fiscal-pacote'
   /fiscal/revisao:
     $ref: './openapi/resources/fiscal.yml#/paths/fiscal-revisao'
   /casas/{id}/ativar:
