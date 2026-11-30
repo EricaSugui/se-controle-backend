@@ -19,13 +19,13 @@ router.get('/sugerida', autenticar, async (req, res, next) => {
     if (!(MOEDAS_ACEITAS as readonly string[]).includes(moeda)) {
       return res.status(400).json({ erro: `moeda deve ser uma de: ${MOEDAS_ACEITAS.join(', ')}` });
     }
-    // receita em outra moeda (sentido entrada) é a etapa 2 da P2b
-    if (sentido !== 'saida') return res.status(400).json({ erro: "sentido deve ser 'saida'" });
+    // saída: compra; entrada: receita (P2b-2)
+    if (sentido !== 'saida' && sentido !== 'entrada') return res.status(400).json({ erro: "sentido deve ser 'saida' ou 'entrada'" });
 
     const { rows } = await pool.query('SELECT 1 FROM casa_pessoas WHERE casa_id = $1 AND pessoa_id = $2', [casaId, pessoaId]);
     if (rows.length === 0) return res.status(403).json({ erro: 'Você não é membro desta casa' });
 
-    res.json(await sugerirCotacao(pool, casaId, moeda));
+    res.json(await sugerirCotacao(pool, casaId, moeda, { sentido }));
   } catch (err) {
     next(err);
   }

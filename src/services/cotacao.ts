@@ -1,10 +1,12 @@
 // Cotação sugerida para lançar em outra moeda (P2b). Plano:
 // se-controle-workspace, docs/planos/p2b-outra-moeda.md, seção 4.
 //
-// 1. Última confirmada: a compra mais recente da casa, na mesma moeda, com a
-//    conversão confirmada. Já traz IOF e spread do cartão.
+// 1. Última confirmada: a compra (saída) ou a receita (entrada, P2b-2) mais
+//    recente da casa, na mesma moeda, com a conversão confirmada. Já traz
+//    IOF e spread.
 // 2. PTAX (reserva): último boletim de fechamento do Banco Central, venda
-//    para saída. Não inclui IOF nem spread. A chamada envia só moeda e datas.
+//    para saída e compra para entrada. Não inclui IOF nem spread. A chamada
+//    envia só moeda e datas.
 // 3. Nenhuma: a pessoa digita o valor convertido.
 
 type Consulta = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
@@ -15,16 +17,28 @@ export type CotacaoSugerida = {
   data_referencia: string | null;
 };
 
-export async function ultimaCotacaoConfirmada(db: Consulta, casaId: number, moeda: string): Promise<CotacaoSugerida | null> {
-  const { rows } = await db.query(
-    `SELECT c.data::text AS data, c.valor_original,
-            (SELECT sum(p.valor) FROM parcelas p WHERE p.compra_id = c.id) AS valor
-       FROM compras c
-      WHERE c.casa_id = $1 AND c.moeda_original = $2 AND c.conversao = 'confirmada'
-      ORDER BY c.data DESC, c.id DESC
-      LIMIT 1`,
-    [casaId, moeda]
-  );
+const ULTIMA_COMPRA = `
+  SELECT c.data::text AS data, c.valor_original,
+         (SELECT sum(p.valor) FROM parcelas p WHERE p.compra_id = c.id) AS valor
+    FROM compras c
+   WHERE c.casa_id = $1 AND c.moeda_original = $2 AND c.conversao = 'confirmada'
+   ORDER BY c.data DESC, c.id DESC
+   LIMIT 1`;
+
+const ULTIMA_RECEITA = `
+  SELECT r.data::text AS data, r.valor_original, r.valor_liquido AS valor
+    FROM receitas r
+   WHERE r.casa_id = $1 AND r.moeda_original = $2 AND r.conversao = 'confirmada' AND r.data IS NOT NULL
+   ORDER BY r.data DESC, r.id DESC
+   LIMIT 1`;
+
+export async function ultimaCotacaoConfirmada(
+  db: Consulta,
+  casaId: number,
+  moeda: string,
+  sentido: 'saida' | 'entrada' = 'saida'
+): Promise<CotacaoSugerida | null> {
+  const { rows } = await db.query(sentido === 'saida' ? ULTIMA_COMPRA : ULTIMA_RECEITA, [casaId, moeda]);
   const r = rows[0];
   if (!r || !Number(r.valor_original) || !Number(r.valor)) return null;
   return {
@@ -98,10 +112,11 @@ export async function sugerirCotacao(
   db: Consulta,
   casaId: number,
   moeda: string,
-  opcoes: { buscarPtax?: typeof cotacaoPtax } = {}
+  opcoes: { buscarPtax?: typeof cotacaoPtax; sentido?: 'saida' | 'entrada' } = {}
 ): Promise<CotacaoSugerida> {
-  const confirmada = await ultimaCotacaoConfirmada(db, casaId, moeda);
+  const sentido = opcoes.sentido ?? 'saida';
+  const confirmada = await ultimaCotacaoConfirmada(db, casaId, moeda, sentido);
   if (confirmada) return confirmada;
-  const ptax = await (opcoes.buscarPtax ?? cotacaoPtax)(moeda, 'saida');
+  const ptax = await (opcoes.buscarPtax ?? cotacaoPtax)(moeda, sentido);
   return ptax ?? { cotacao: null, fonte: null, data_referencia: null };
 }

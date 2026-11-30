@@ -15,6 +15,9 @@ export interface ItemStatusDespesaFixa {
   categoria_nome: string;
   tipo_valor: string;
   valor_referencia: number;
+  // P2b: contrato em outra moeda (o pagamento herda)
+  moeda_original: string | null;
+  valor_original_referencia: number | null;
   periodicidade: string;
   competencia: string;
   data_esperada: string;
@@ -69,6 +72,7 @@ export async function calcularStatusDespesasFixas(
   const { rows: despesas } = await pool.query(
     `SELECT df.id, df.casa_id, df.pessoa_id, df.categoria_id, df.descricao,
             df.tipo_valor, df.valor_referencia, df.periodicidade, df.dia_esperado,
+            df.moeda_original, df.valor_original_referencia,
             df.vigente_desde::text AS vigente_desde, df.vigente_ate::text AS vigente_ate,
             cat.nome AS categoria_nome
      FROM despesas_fixas df
@@ -134,6 +138,8 @@ export async function calcularStatusDespesasFixas(
         categoria_nome: despesa.categoria_nome,
         tipo_valor: despesa.tipo_valor,
         valor_referencia: despesa.valor_referencia,
+        moeda_original: despesa.moeda_original ?? null,
+        valor_original_referencia: despesa.valor_original_referencia != null ? Number(despesa.valor_original_referencia) : null,
         periodicidade: despesa.periodicidade,
         competencia,
         data_esperada: dataEsperada,

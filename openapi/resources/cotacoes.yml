@@ -4,12 +4,12 @@ paths:
       tags: [Cotações]
       summary: Cotação sugerida para lançar em outra moeda
       description: >
-        Ordem: a última compra da casa na mesma moeda com a conversão
-        confirmada (já traz IOF e spread do cartão); sem histórico, a PTAX de
-        venda do último fechamento do Banco Central (não inclui IOF nem
+        Ordem: o último lançamento da casa na mesma moeda com a conversão
+        confirmada (compra em `sentido=saida`, receita em `sentido=entrada`;
+        já traz IOF e spread); sem histórico, a PTAX do último fechamento do
+        Banco Central (venda na saída, compra na entrada; não inclui IOF nem
         spread; falha do serviço não bloqueia); sem nenhuma, cotação nula e a
-        pessoa digita o valor. Exige ser membro da casa. Só `sentido=saida`
-        nesta versão.
+        pessoa digita o valor. Exige ser membro da casa.
       security:
         - bearerAuth: []
       parameters:
@@ -28,7 +28,7 @@ paths:
           in: query
           schema:
             type: string
-            enum: [saida]
+            enum: [saida, entrada]
             default: saida
       responses:
         "200":

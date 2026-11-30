@@ -3,6 +3,7 @@ import pool from '../db';
 import { autenticar } from '../middleware/auth';
 import { dataParaCompetencia, ehCompetenciaValida, mesesEntre } from '../utils/competencia';
 import { ehNumeroValido } from '../utils/numero';
+import { lerMoedaOriginal } from '../utils/moedaOriginal';
 
 const router = Router();
 const orNull = (value: unknown) => (value === undefined ? null : value);
@@ -189,6 +190,11 @@ router.post('/', autenticar, async (req, res, next) => {
     const contaDestino = await resolverContaDestino(conta_destino_id, vinculo.contaDestinoPadrao);
     if (contaDestino.erro !== null) return res.status(400).json({ erro: contaDestino.erro });
 
+    // outra moeda (P2b-2): o valor original corresponde ao valor_liquido
+    const moeda = lerMoedaOriginal(req.body, 1);
+    if (typeof moeda === 'object' && 'erro' in moeda) return res.status(400).json({ erro: moeda.erro });
+    const original = typeof moeda === 'object' ? moeda : null;
+
     const { rows: membroRows } = await pool.query(
       'SELECT 1 FROM casa_pessoas WHERE casa_id = $1 AND pessoa_id = $2',
       [casa_id, pessoaId]
@@ -198,9 +204,11 @@ router.post('/', autenticar, async (req, res, next) => {
     // lancado_por_id é sempre o usuário autenticado, nunca o valor enviado pelo cliente
     const { rows } = await pool.query(
       `INSERT INTO receitas
-         (casa_id, pessoa_id, lancado_por_id, origem_id, observacao, valor_bruto, descontos, valor_liquido, data, competencia, receita_fixa_id, competencia_referencia, conta_destino_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING *`,
-      [casa_id, orNull(pessoa_id), pessoaId, orNull(origem_id), orNull(observacao), orNull(valor_bruto), orNull(descontos), valor_liquido, orNull(data), orNull(competencia), vinculo.receitaFixaId, vinculo.competenciaReferencia, contaDestino.contaDestinoId]
+         (casa_id, pessoa_id, lancado_por_id, origem_id, observacao, valor_bruto, descontos, valor_liquido, data, competencia, receita_fixa_id, competencia_referencia, conta_destino_id,
+          moeda_original, valor_original, conversao, conversao_fonte)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING *`,
+      [casa_id, orNull(pessoa_id), pessoaId, orNull(origem_id), orNull(observacao), orNull(valor_bruto), orNull(descontos), valor_liquido, orNull(data), orNull(competencia), vinculo.receitaFixaId, vinculo.competenciaReferencia, contaDestino.contaDestinoId,
+       original?.moeda_original ?? null, original?.valor_original ?? null, original?.conversao ?? null, original?.conversao_fonte ?? null]
     );
     res.status(201).json(rows[0]);
   } catch (err) {
@@ -255,14 +263,24 @@ router.put('/:id', autenticar, async (req, res, next) => {
     const contaDestino = await resolverContaDestino(conta_destino_id, vinculo.contaDestinoPadrao);
     if (contaDestino.erro !== null) return res.status(400).json({ erro: contaDestino.erro });
 
+    // outra moeda: omitido mantém (PUT de app antigo); null limpa
+    const moeda = lerMoedaOriginal(req.body, 1);
+    if (typeof moeda === 'object' && 'erro' in moeda) return res.status(400).json({ erro: moeda.erro });
+    const original = typeof moeda === 'object' ? moeda : null;
+
     // lancado_por_id não é alterável — permanece com quem registrou originalmente
     const { rows } = await pool.query(
       `UPDATE receitas
        SET casa_id = $1, pessoa_id = $2, origem_id = $3, observacao = $4,
            valor_bruto = $5, descontos = $6, valor_liquido = $7, data = $8, competencia = $9,
-           receita_fixa_id = $10, competencia_referencia = $11, conta_destino_id = $12
+           receita_fixa_id = $10, competencia_referencia = $11, conta_destino_id = $12,
+           moeda_original = CASE WHEN $14 THEN moeda_original ELSE $15 END,
+           valor_original = CASE WHEN $14 THEN valor_original ELSE $16 END,
+           conversao = CASE WHEN $14 THEN conversao ELSE $17 END,
+           conversao_fonte = CASE WHEN $14 THEN conversao_fonte ELSE $18 END
        WHERE id = $13 RETURNING *`,
-      [casa_id, orNull(pessoa_id), orNull(origem_id), orNull(observacao), orNull(valor_bruto), orNull(descontos), valor_liquido, orNull(data), orNull(competencia), vinculo.receitaFixaId, vinculo.competenciaReferencia, contaDestino.contaDestinoId, req.params.id]
+      [casa_id, orNull(pessoa_id), orNull(origem_id), orNull(observacao), orNull(valor_bruto), orNull(descontos), valor_liquido, orNull(data), orNull(competencia), vinculo.receitaFixaId, vinculo.competenciaReferencia, contaDestino.contaDestinoId, req.params.id,
+       moeda === 'manter', original?.moeda_original ?? null, original?.valor_original ?? null, original?.conversao ?? null, original?.conversao_fonte ?? null]
     );
 
     res.json(rows[0]);

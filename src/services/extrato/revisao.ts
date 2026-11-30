@@ -18,7 +18,10 @@ export type Candidato = {
   /** Fatura: a parcela da compra que a linha representa. */
   parcela?: number;
   total_parcelas?: number;
-  /** Compra em outra moeda (P2b): casada pela moeda e pelo valor original. */
+  /**
+   * Compra ou receita em outra moeda (P2b): a compra casa pela moeda e pelo
+   * valor original; a receita estimada, pelo valor em reais aproximado.
+   */
   moeda_original?: string;
   valor_original?: number;
   conversao?: 'estimada' | 'confirmada';
@@ -148,7 +151,11 @@ export async function listarMovimentos(db: Consulta, pessoaId: number, importaca
   }
   // em outra moeda, o valor em reais muda com o câmbio: casa pela moeda e
   // pelo valor original (P2b, plano seção 6); esses vêm primeiro
-  for (const [id, lista] of await buscarComprasEmOutraMoeda(db, pessoaId, importacao.cartao_conta_id, pendentes)) {
+  const emOutraMoeda = [
+    ...(await buscarComprasEmOutraMoeda(db, pessoaId, importacao.cartao_conta_id, pendentes)),
+    ...(await buscarReceitasEmOutraMoeda(db, pessoaId, importacao.cartao_conta_id, pendentes)),
+  ];
+  for (const [id, lista] of emOutraMoeda) {
     const outros = (candidatos.get(id) ?? []).filter((c) => !lista.some((l) => l.id === c.id && l.tipo === c.tipo));
     candidatos.set(id, [...lista, ...outros]);
   }
@@ -290,6 +297,70 @@ async function buscarComprasEmOutraMoeda(db: Consulta, pessoaId: number, contaId
   return porMovimento;
 }
 
+/** Diferença tolerada entre a receita estimada em outra moeda e o que caiu na conta. */
+const TOLERANCIA_RECEITA_OUTRA_MOEDA = 0.1;
+
+/**
+ * Receita em outra moeda (P2b-2) com valor estimado, sem vínculo: o dinheiro
+ * de fora costuma chegar ao extrato só em reais, com câmbio e tarifa
+ * diferentes da estimativa. Candidata se cair na mesma conta (ou sem conta),
+ * até 5 dias da data e com valor até 10% diferente. Se a linha trouxer a
+ * moeda, casa pela moeda e pelo valor original, como a compra.
+ */
+async function buscarReceitasEmOutraMoeda(db: Consulta, pessoaId: number, contaId: number, pendentes: any[]): Promise<Map<number, Candidato[]>> {
+  const porMovimento = new Map<number, Candidato[]>();
+  const entradas = pendentes.filter((m) => Number(m.valor) > 0);
+  if (entradas.length === 0) return porMovimento;
+
+  const datas = entradas.map((m) => m.data_original ?? m.data_lancamento).sort();
+  const de = new Date(Date.parse(`${datas[0]}T00:00:00Z`) - JANELA_OUTRA_MOEDA * DIA_MS).toISOString().slice(0, 10);
+  const ate = new Date(Date.parse(`${datas[datas.length - 1]}T00:00:00Z`) + JANELA_OUTRA_MOEDA * DIA_MS).toISOString().slice(0, 10);
+
+  const { rows } = await db.query(
+    `SELECT r.id, r.data::text AS data, r.observacao AS descricao, r.moeda_original, r.valor_original, r.conversao,
+            r.valor_liquido AS valor, ca.nome AS casa_nome, o.nome AS categoria_nome
+       FROM receitas r
+       JOIN casas ca ON ca.id = r.casa_id
+       LEFT JOIN origens_receita o ON o.id = r.origem_id
+      WHERE r.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1)
+        AND r.moeda_original IS NOT NULL AND r.conversao = 'estimada'
+        AND (r.conta_destino_id = $2 OR r.conta_destino_id IS NULL)
+        AND r.data BETWEEN $3 AND $4
+        AND NOT EXISTS (SELECT 1 FROM movimentos_bancarios mb WHERE mb.receita_id = r.id)`,
+    [pessoaId, contaId, de, ate]
+  );
+
+  for (const m of entradas) {
+    const dataRef = m.data_original ?? m.data_lancamento;
+    const banco = Number(m.valor);
+    const lista = rows
+      .filter((r) => {
+        if (diasEntre(r.data, dataRef) > JANELA_OUTRA_MOEDA) return false;
+        if (m.moeda_original && Number(m.valor_original) > 0) {
+          return r.moeda_original === m.moeda_original && Math.round(Number(r.valor_original) * 100) === Math.round(Number(m.valor_original) * 100);
+        }
+        return Math.abs(Number(r.valor) - banco) <= banco * TOLERANCIA_RECEITA_OUTRA_MOEDA;
+      })
+      .map<Candidato>((r) => ({
+        tipo: 'receita',
+        id: r.id,
+        data: r.data,
+        valor: Number(r.valor),
+        descricao: r.descricao,
+        casa_nome: r.casa_nome,
+        categoria_nome: r.categoria_nome,
+        dias_de_diferenca: diasEntre(r.data, dataRef),
+        moeda_original: r.moeda_original,
+        valor_original: Number(r.valor_original),
+        conversao: r.conversao,
+      }))
+      // o valor mais perto primeiro
+      .sort((a, b) => Math.abs(a.valor - banco) - Math.abs(b.valor - banco) || a.dias_de_diferenca - b.dias_de_diferenca || a.id - b.id);
+    if (lista.length > 0) porMovimento.set(m.id, lista);
+  }
+  return porMovimento;
+}
+
 /** Diferença tolerada no valor da parcela: a 1ª costuma vir com centavos a mais ou a menos. */
 const TOLERANCIA_PARCELA = 0.1;
 
@@ -400,7 +471,7 @@ async function buscarCandidatos(db: Consulta, pessoaId: number, contaId: number,
   );
   const { rows: receitas } = await db.query(
       `SELECT r.id, r.data::text AS data, r.observacao AS descricao, ca.nome AS casa_nome, o.nome AS categoria_nome,
-              r.valor_liquido AS valor
+              r.valor_liquido AS valor, r.moeda_original, r.valor_original, r.conversao
          FROM receitas r
          JOIN casas ca ON ca.id = r.casa_id
          LEFT JOIN origens_receita o ON o.id = r.origem_id
@@ -428,6 +499,9 @@ async function buscarCandidatos(db: Consulta, pessoaId: number, contaId: number,
         casa_nome: r.casa_nome,
         categoria_nome: r.categoria_nome,
         dias_de_diferenca: diasEntre(r.data, dataRef),
+        ...(r.moeda_original
+          ? { moeda_original: r.moeda_original, valor_original: Number(r.valor_original), conversao: r.conversao }
+          : {}),
       }))
       .sort((a, b) => a.dias_de_diferenca - b.dias_de_diferenca || a.id - b.id);
     if (lista.length > 0) porMovimento.set(m.id, lista);
@@ -596,6 +670,7 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
   let compraParcela: number | null = null;
   let confirmar: { compraId: number; valorBanco: number; valorCompra: number } | null = null;
   let receitaId: number | null = null;
+  let confirmarReceita: { receitaId: number; valorBanco: number; valorReceita: number } | null = null;
   let motivo: string | null = null;
   let nota: string | null = null;
 
@@ -631,12 +706,17 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
     if (!Number.isInteger(entrada.receita_id)) throw new ErroDecisao(400, 'receita_id inválido');
     if (saida) throw new ErroDecisao(400, 'Uma saída de dinheiro não pode virar receita. Use despesa ou "não é gasto nem receita".');
     const { rows } = await db.query(
-      `SELECT r.id, r.valor_liquido FROM receitas r
+      `SELECT r.id, r.valor_liquido, r.moeda_original, r.conversao FROM receitas r
         WHERE r.id = $1 AND r.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $2)`,
       [entrada.receita_id, pessoaId]
     );
     if (rows.length === 0) throw new ErroDecisao(404, 'Receita não encontrada');
-    if (Math.round(Number(rows[0].valor_liquido) * 100) !== Math.round(Number(movimento.valor) * 100)) {
+    const valorBanco = Math.round(Number(movimento.valor) * 100);
+    const valorReceita = Math.round(Number(rows[0].valor_liquido) * 100);
+    if (rows[0].moeda_original && rows[0].conversao === 'estimada') {
+      // receita em outra moeda com valor estimado: o banco confirma (P2b-2)
+      confirmarReceita = { receitaId: entrada.receita_id, valorBanco, valorReceita };
+    } else if (valorReceita !== valorBanco) {
       avisos.push('O valor da receita é diferente do valor do extrato.');
     }
     receitaId = entrada.receita_id;
@@ -665,7 +745,9 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
     }
     throw err;
   }
-  if (confirmar) avisos.push(...(await confirmarConversao(db, confirmar, movimento.conta_tipo === 'credito' ? 'fatura' : 'extrato')));
+  const fonte = movimento.conta_tipo === 'credito' ? 'fatura' : 'extrato';
+  if (confirmar) avisos.push(...(await confirmarConversao(db, confirmar, fonte)));
+  if (confirmarReceita) avisos.push(await confirmarConversaoReceita(db, confirmarReceita, fonte));
   return { avisos };
 }
 
@@ -693,6 +775,21 @@ async function confirmarConversao(
   return c.valorBanco === c.valorCompra
     ? [`Conversão confirmada pela ${fonte}.`]
     : [`Valor confirmado pela ${fonte}: ${reais(c.valorBanco)} (estimado era ${reais(c.valorCompra)}).`];
+}
+
+/** Receita em outra moeda com valor estimado: o que caiu na conta passa a ser o oficial (P2b-2). */
+async function confirmarConversaoReceita(
+  db: Consulta,
+  r: { receitaId: number; valorBanco: number; valorReceita: number },
+  fonte: 'fatura' | 'extrato'
+): Promise<string> {
+  await db.query(
+    `UPDATE receitas SET valor_liquido = $2, conversao = 'confirmada', conversao_fonte = $3 WHERE id = $1`,
+    [r.receitaId, (r.valorBanco / 100).toFixed(2), fonte]
+  );
+  return r.valorBanco === r.valorReceita
+    ? `Conversão confirmada pelo ${fonte}.`
+    : `Valor confirmado pelo ${fonte}: ${reais(r.valorBanco)} (estimado era ${reais(r.valorReceita)}).`;
 }
 
 export async function desfazerDecisao(db: Consulta, pessoaId: number, movimentoId: number): Promise<void> {

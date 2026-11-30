@@ -1,4 +1,4 @@
-import { lerMoedaOriginal, lerMoedaOriginalContrato } from './moedaOriginal';
+import { lerMoedaOriginal, lerMoedaOriginalContrato, lerMoedaOriginalReceitaFixa } from './moedaOriginal';
 
 describe('lerMoedaOriginal (compra)', () => {
   it('omitido mantém; null limpa', () => {
@@ -36,5 +36,19 @@ describe('lerMoedaOriginalContrato (despesa fixa)', () => {
   });
   it('recusa sem valor de referência', () => {
     expect((lerMoedaOriginalContrato({ moeda_original: 'USD' }) as { erro: string }).erro).toMatch(/valor_original_referencia/);
+  });
+});
+
+describe('lerMoedaOriginalReceitaFixa (P2b-2)', () => {
+  it('manter, limpar e preenchido', () => {
+    expect(lerMoedaOriginalReceitaFixa({})).toBe('manter');
+    expect(lerMoedaOriginalReceitaFixa({ moeda_original: null })).toBe('limpar');
+    expect(lerMoedaOriginalReceitaFixa({ moeda_original: 'JPY', valor_original_esperado: 300000 })).toEqual({
+      moeda_original: 'JPY',
+      valor_original_esperado: 300000,
+    });
+  });
+  it('recusa sem valor esperado na moeda, com a mensagem do campo certo', () => {
+    expect((lerMoedaOriginalReceitaFixa({ moeda_original: 'USD' }) as { erro: string }).erro).toMatch(/valor_original_esperado/);
   });
 });

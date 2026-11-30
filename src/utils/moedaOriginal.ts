@@ -41,6 +41,7 @@ export function lerMoedaOriginal(
   if (conversao_fonte !== undefined && conversao_fonte !== null && !(FONTES_CONVERSAO as readonly string[]).includes(String(conversao_fonte))) {
     return { erro: `conversao_fonte deve ser uma de: ${FONTES_CONVERSAO.join(', ')}` };
   }
+  // receita não tem parcelas: quem chama passa 1
   if (totalParcelas !== 1) {
     return { erro: 'Compra em outra moeda é só à vista, por enquanto' };
   }
@@ -66,4 +67,18 @@ export function lerMoedaOriginalContrato(
     return { erro: 'valor_original_referencia deve ser um número maior que zero' };
   }
   return { moeda_original, valor_original_referencia };
+}
+
+/**
+ * Moeda e valor esperado de uma receita fixa em outra moeda (P2b-2). O valor
+ * esperado em reais continua opcional; o original é obrigatório com a moeda.
+ */
+export function lerMoedaOriginalReceitaFixa(
+  corpo: Record<string, unknown>
+): 'manter' | 'limpar' | { moeda_original: string; valor_original_esperado: number } | { erro: string } {
+  const { moeda_original, valor_original_esperado } = corpo;
+  const lido = lerMoedaOriginalContrato({ moeda_original, valor_original_referencia: valor_original_esperado });
+  if (typeof lido === 'string') return lido;
+  if ('erro' in lido) return { erro: lido.erro.replace('valor_original_referencia', 'valor_original_esperado') };
+  return { moeda_original: lido.moeda_original, valor_original_esperado: lido.valor_original_referencia };
 }
