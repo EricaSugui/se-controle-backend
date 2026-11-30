@@ -7,6 +7,7 @@
 
 import { chaveDoArquivo, nomeParaDownload, sha256, tipoPelosBytes, TAMANHO_MAXIMO_COMPROVANTE } from './arquivo';
 import type { Armazenamento } from './armazenamento';
+import { candidatas, DIAS_SEM_DATA, JANELA_DIAS, preenchimentoParaCriar, type DespesaParaConciliar, type NotaParaConciliar } from './conciliacao';
 
 type Consulta = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
 
@@ -204,4 +205,52 @@ export async function desativar(db: Consulta, pessoaId: number, id: number) {
   if (!a.podeEditar) throw new ErroComprovante(403, 'Você não tem permissão para excluir este comprovante');
   if (!a.ativo) return;
   await db.query('UPDATE comprovantes SET ativo = false, desativado_em = now(), desativado_por_id = $2 WHERE id = $1', [id, pessoaId]);
+}
+
+/**
+ * Despesas da casa que combinam com a nota (C2) e o que a nota já diz para
+ * abrir uma despesa nova. Qualquer membro da casa. A nota precisa ter valor;
+ * sem ele, devolve vazio e o app pede para preencher os dados.
+ */
+export async function sugerirDespesas(db: Consulta, pessoaId: number, id: number) {
+  const a = await acessar(db, pessoaId, id);
+  const { rows: notas } = await db.query(
+    `SELECT valor, moeda, data_documento::text AS data_documento, estabelecimento FROM comprovantes WHERE id = $1`,
+    [id]
+  );
+  const nota: NotaParaConciliar = {
+    valor: notas[0].valor == null ? null : Number(notas[0].valor),
+    moeda: notas[0].moeda,
+    data_documento: notas[0].data_documento,
+    estabelecimento: notas[0].estabelecimento,
+  };
+  const preenchimento = preenchimentoParaCriar(nota);
+  if (nota.valor == null) return { candidatas: [], preenchimento, motivo_sem_sugestao: 'sem_valor' as const };
+
+  // janela de datas no banco; o valor e o nome são conferidos nas regras puras
+  const params: unknown[] = [a.casa_id, a.compra_id];
+  const janela = nota.data_documento
+    ? (params.push(nota.data_documento, JANELA_DIAS), 'c.data BETWEEN $3::date - $4::int AND $3::date + $4::int')
+    : (params.push(DIAS_SEM_DATA), 'c.data >= CURRENT_DATE - $3::int');
+  const { rows } = await db.query(
+    `SELECT c.id, c.data::text AS data, c.descricao, cat.nome AS categoria_nome, c.moeda_original, c.valor_original, c.total_parcelas,
+            (SELECT sum(p.valor) FROM parcelas p WHERE p.compra_id = c.id) AS valor,
+            EXISTS (SELECT 1 FROM comprovantes x WHERE x.compra_id = c.id AND x.ativo) AS ja_tem_comprovante
+       FROM compras c
+       LEFT JOIN categorias cat ON cat.id = c.categoria_id
+      WHERE c.casa_id = $1 AND c.id IS DISTINCT FROM $2 AND ${janela}`,
+    params
+  );
+  const despesas: DespesaParaConciliar[] = rows.map((r) => ({
+    id: r.id,
+    data: r.data,
+    descricao: r.descricao,
+    categoria_nome: r.categoria_nome,
+    valor: Number(r.valor),
+    moeda_original: r.moeda_original,
+    valor_original: r.valor_original == null ? null : Number(r.valor_original),
+    total_parcelas: r.total_parcelas,
+    ja_tem_comprovante: r.ja_tem_comprovante,
+  }));
+  return { candidatas: candidatas(nota, despesas), preenchimento, motivo_sem_sugestao: null };
 }

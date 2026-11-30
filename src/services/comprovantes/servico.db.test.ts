@@ -5,7 +5,7 @@
 
 import { Client } from 'pg';
 import type { Armazenamento } from './armazenamento';
-import { atualizarSugestao, desativar, enviar, ErroComprovante, lerSugestao, listar, obter, urlDoArquivo, vincular } from './servico';
+import { atualizarSugestao, desativar, enviar, ErroComprovante, lerSugestao, listar, obter, sugerirDespesas, urlDoArquivo, vincular } from './servico';
 
 const URL = process.env.TESTE_DB_URL;
 const descrever = URL ? describe : describe.skip;
@@ -179,6 +179,74 @@ descrever('comprovantes (banco real)', () => {
     await expect(vincular(db, membro, id, compraId)).rejects.toMatchObject({ status: 400 });
     // o hash repetido não acusa mais um arquivo desativado
     expect((await enviar(db, armazenamento, admin, envio())).avisos).toEqual([]);
+  });
+
+  describe('sugerir despesas (C2)', () => {
+    let categoriaId: number;
+    // despesa à vista (como o POST /compras grava); em outra moeda, com os campos de moeda
+    const despesa = async (casa: number, pessoa: number, o: { data: string; reais: number; descricao: string; usd?: number }) => {
+      const id = (
+        await db.query(
+          `INSERT INTO compras (casa_id, pessoa_id, lancado_por_id, categoria_id, data, competencia, total_parcelas, descricao,
+                                moeda_original, valor_original, conversao)
+           VALUES ($1, $2, $2, $3, $4, 'NOV-26', 1, $5, $6, $7, $8) RETURNING id`,
+          [casa, pessoa, categoriaId, o.data, o.descricao, o.usd ? 'USD' : null, o.usd ?? null, o.usd ? 'estimada' : null]
+        )
+      ).rows[0].id;
+      await db.query('INSERT INTO parcelas (compra_id, numero_parcela, valor, data_propria) VALUES ($1, 1, $2, $3)', [id, o.reais, o.data]);
+      return id;
+    };
+    const nota = async (sugestao: Parameters<typeof enviar>[3]['sugestao'], bytes = JPEG) =>
+      (await enviar(db, armazenamento, membro, envio({ bytes, sugestao }))).comprovante.id;
+
+    beforeEach(async () => {
+      categoriaId = (await db.query('SELECT categoria_id FROM compras WHERE id = $1', [compraId])).rows[0].categoria_id;
+    });
+
+    it('acha a despesa do mesmo valor perto da data, com nome parecido primeiro', async () => {
+      const certa = await despesa(casaId, admin, { data: '2026-11-24', reais: 45.9, descricao: 'Padaria Sol' });
+      const outra = await despesa(casaId, admin, { data: '2026-11-25', reais: 45.9, descricao: 'Mercado' });
+      await despesa(casaId, admin, { data: '2026-11-25', reais: 46, descricao: 'Padaria Sol' }); // valor diferente
+      await despesa(casaId, admin, { data: '2026-12-10', reais: 45.9, descricao: 'Padaria Sol' }); // longe
+      await despesa(outraCasaId, fora, { data: '2026-11-25', reais: 45.9, descricao: 'Padaria Sol' }); // outra casa
+      const id = await nota({ valor: 45.9, moeda: 'BRL', data_documento: '2026-11-25', estabelecimento: 'Padaria Sol' });
+      const r = await sugerirDespesas(db, admin, id);
+      expect(r.candidatas.map((c) => c.id)).toEqual([certa, outra]);
+      expect(r.candidatas[0]).toMatchObject({ mesmo_estabelecimento: true, dias_de_diferenca: 1, valor: 45.9, ja_tem_comprovante: false });
+      expect(r.preenchimento).toEqual({ data: '2026-11-25', descricao: 'Padaria Sol', valor_parcela: 45.9 });
+      expect(r.motivo_sem_sugestao).toBeNull();
+    });
+
+    it('nota em dólar casa pela moeda e pelo valor original, não pelos reais', async () => {
+      const usd = await despesa(casaId, admin, { data: '2026-11-25', reais: 112.4, descricao: 'Claude', usd: 20 });
+      await despesa(casaId, admin, { data: '2026-11-25', reais: 20, descricao: 'Em reais' }); // mesmo número, em reais
+      const id = await nota({ valor: 20, moeda: 'USD', data_documento: '2026-11-25', estabelecimento: 'Anthropic' });
+      const r = await sugerirDespesas(db, admin, id);
+      expect(r.candidatas.map((c) => c.id)).toEqual([usd]);
+      expect(r.preenchimento).toEqual({ data: '2026-11-25', descricao: 'Anthropic', moeda_original: 'USD', valor_original: 20 });
+    });
+
+    it('despesa que já tem comprovante continua sugerida, com aviso; a própria despesa do comprovante não aparece', async () => {
+      const d = await despesa(casaId, admin, { data: '2026-11-25', reais: 45.9, descricao: 'Padaria Sol' });
+      await enviar(db, armazenamento, admin, envio({ bytes: PDF, compraId: d }));
+      const id = await nota({ valor: 45.9, data_documento: '2026-11-25' });
+      expect((await sugerirDespesas(db, membro, id)).candidatas[0]).toMatchObject({ id: d, ja_tem_comprovante: true });
+      await vincular(db, membro, id, d);
+      expect((await sugerirDespesas(db, membro, id)).candidatas).toEqual([]); // ela já está ligada à única que combina
+    });
+
+    it('sem valor na nota não sugere nada e diz o motivo; sem data, olha só as recentes', async () => {
+      const semValor = await nota({ estabelecimento: 'Padaria' });
+      expect(await sugerirDespesas(db, membro, semValor)).toEqual({ candidatas: [], preenchimento: null, motivo_sem_sugestao: 'sem_valor' });
+      await despesa(casaId, admin, { data: '2020-01-10', reais: 45.9, descricao: 'Antiga' });
+      const semData = await nota({ valor: 45.9 }, PDF);
+      expect((await sugerirDespesas(db, membro, semData)).candidatas).toEqual([]);
+    });
+
+    it('só membro da casa pede sugestões', async () => {
+      const id = await nota({ valor: 45.9 });
+      await expect(sugerirDespesas(db, fora, id)).rejects.toMatchObject({ status: 404 });
+    });
   });
 
   it('outro membro não desativa o que não é dele; admin sim', async () => {

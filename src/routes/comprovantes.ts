@@ -18,6 +18,7 @@ import {
   lerSugestao,
   listar,
   obter,
+  sugerirDespesas,
   urlDoArquivo,
   vincular,
 } from '../services/comprovantes/servico';
@@ -128,6 +129,18 @@ router.get('/:id/arquivo', async (req, res, next) => {
     const id = lerId(req.params.id);
     if (id === null) return res.status(400).json({ erro: 'id inválido' });
     res.json(await urlDoArquivo(pool, armazenamentoS3, (req as any).usuario.id, id));
+  } catch (err) {
+    tratar(err, res, next);
+  }
+});
+
+// Despesas da casa que combinam com a nota (valor, data, moeda) e o que a
+// nota já diz para abrir uma despesa nova. Nada é ligado aqui: a pessoa decide.
+router.get('/:id/sugestoes', async (req, res, next) => {
+  try {
+    const id = lerId(req.params.id);
+    if (id === null) return res.status(400).json({ erro: 'id inválido' });
+    res.json(await sugerirDespesas(pool, (req as any).usuario.id, id));
   } catch (err) {
     tratar(err, res, next);
   }

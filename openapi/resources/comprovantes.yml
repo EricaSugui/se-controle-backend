@@ -197,6 +197,40 @@ paths:
         "503":
           $ref: "#/responses/ComprovantesIndisponiveis"
 
+  comprovantes-sugestoes:
+    get:
+      tags: [Comprovantes]
+      summary: Despesas que combinam com a nota
+      description: >
+        Conciliação (C2), para não lançar o mesmo gasto duas vezes. Usa os
+        dados da nota (valor, moeda, data, estabelecimento). Valor - nota em
+        reais bate com o total da despesa, ao centavo; nota em outra moeda
+        exige a despesa na mesma moeda e o mesmo valor original (o valor em
+        reais muda com o câmbio e não conta). Data - até 5 dias da data da
+        nota; sem data, só as dos últimos 120 dias. Ordem - nome do
+        estabelecimento parecido com a descrição primeiro, depois a data mais
+        próxima; no máximo 5. Despesa que já tem comprovante continua
+        sugerida (0..n por despesa), com ja_tem_comprovante. Nada é ligado:
+        quem decide é a pessoa. Sem valor na nota, devolve vazio com
+        motivo_sem_sugestao sem_valor. Qualquer membro da casa.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/parameters/ComprovanteId"
+      responses:
+        "200":
+          description: Candidatas e o que a nota diz para abrir uma despesa nova
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/SugestoesDoComprovante"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "503":
+          $ref: "#/responses/ComprovantesIndisponiveis"
+
   comprovantes-compra:
     put:
       tags: [Comprovantes]
@@ -368,3 +402,69 @@ schemas:
         items:
           type: integer
         description: Ids dos comprovantes ativos da casa com o mesmo arquivo.
+
+  SugestoesDoComprovante:
+    type: object
+    properties:
+      candidatas:
+        type: array
+        items:
+          type: object
+          properties:
+            id:
+              type: integer
+              description: Id da despesa.
+            data:
+              type: string
+              format: date
+            descricao:
+              type: string
+              nullable: true
+            categoria_nome:
+              type: string
+              nullable: true
+            valor:
+              type: number
+              description: Total da despesa em reais.
+            moeda_original:
+              type: string
+              nullable: true
+            valor_original:
+              type: number
+              nullable: true
+            total_parcelas:
+              type: integer
+            ja_tem_comprovante:
+              type: boolean
+            dias_de_diferenca:
+              type: integer
+              nullable: true
+              description: Dias entre a data da despesa e a da nota; nulo se a nota não tem data.
+            mesmo_estabelecimento:
+              type: boolean
+              description: Alguma palavra do estabelecimento da nota aparece na descrição da despesa.
+      preenchimento:
+        type: object
+        nullable: true
+        description: >
+          O que a nota já diz para abrir uma despesa nova (nulo se a nota não
+          tem valor). Em reais vem valor_parcela; em outra moeda, moeda_original
+          e valor_original (o valor em reais fica para a cotação sugerida).
+        properties:
+          data:
+            type: string
+            format: date
+            nullable: true
+          descricao:
+            type: string
+            nullable: true
+          valor_parcela:
+            type: number
+          moeda_original:
+            type: string
+          valor_original:
+            type: number
+      motivo_sem_sugestao:
+        type: string
+        nullable: true
+        enum: [sem_valor, null]

@@ -54,6 +54,8 @@ paths:
     $ref: './openapi/resources/comprovantes.yml#/paths/comprovantes-id'
   /comprovantes/{id}/arquivo:
     $ref: './openapi/resources/comprovantes.yml#/paths/comprovantes-arquivo'
+  /comprovantes/{id}/sugestoes:
+    $ref: './openapi/resources/comprovantes.yml#/paths/comprovantes-sugestoes'
   /comprovantes/{id}/compra:
     $ref: './openapi/resources/comprovantes.yml#/paths/comprovantes-compra'
   /importacoes-extrato:
@@ -365,6 +367,8 @@ components:
       $ref: './openapi/resources/comprovantes.yml#/schemas/ComprovanteInput'
     Comprovante:
       $ref: './openapi/resources/comprovantes.yml#/schemas/Comprovante'
+    SugestoesDoComprovante:
+      $ref: './openapi/resources/comprovantes.yml#/schemas/SugestoesDoComprovante'
     ComprovanteEnviado:
       $ref: './openapi/resources/comprovantes.yml#/schemas/ComprovanteEnviado'
     DecisaoMovimentoInput:
