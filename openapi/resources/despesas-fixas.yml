@@ -516,6 +516,22 @@ schemas:
           do cartão) — contrato sem meio padrão fica fora da projeção (aparece
           nos avisos).
         example: 2
+      moeda_original:
+        type: string
+        nullable: true
+        enum: [USD, EUR, GBP, null]
+        description: >
+          Contrato em outra moeda (P2b): `valor_referencia` (moeda da casa)
+          vira estimativa; a projeção usa `valor_original_referencia` × a
+          última cotação confirmada. No PUT, omitido mantém; `null` limpa. O
+          reajuste aceita `valor_original_referencia` (variação de câmbio não
+          é reajuste).
+        example: USD
+      valor_original_referencia:
+        type: number
+        nullable: true
+        description: Valor esperado na moeda original (> 0); anda junto com `moeda_original`.
+        example: 20
 
   DespesaFixa:
     allOf:

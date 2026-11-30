@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: SeControle - Controle Financeiro Familiar API
   description: API para gerenciar transações, receitas, metas e cadastros de apoio do controle financeiro familiar.
-  version: "3.14.0"
+  version: "3.15.0"
 
 servers:
   - url: http://localhost:3000
@@ -34,6 +34,7 @@ tags:
   - name: Fechamento Mensal
   - name: Onboarding
   - name: Importação de Extrato
+  - name: Cotações
 
 paths:
   /health:
@@ -44,6 +45,8 @@ paths:
     $ref: './openapi/resources/auth.yml#/paths/auth-me'
   /auth/vincular:
     $ref: './openapi/resources/auth.yml#/paths/auth-vincular'
+  /cotacoes/sugerida:
+    $ref: './openapi/resources/cotacoes.yml#/paths/cotacoes-sugerida'
   /importacoes-extrato:
     $ref: './openapi/resources/importacoes-extrato.yml#/paths/importacoes-extrato'
   /importacoes-extrato/{id}/movimentos:
@@ -345,6 +348,8 @@ components:
       $ref: './openapi/resources/importacoes-extrato.yml#/schemas/ImportacaoExtrato'
     ResumoImportacaoExtrato:
       $ref: './openapi/resources/importacoes-extrato.yml#/schemas/ResumoImportacaoExtrato'
+    CotacaoSugerida:
+      $ref: './openapi/resources/cotacoes.yml#/schemas/CotacaoSugerida'
     DecisaoMovimentoInput:
       $ref: './openapi/resources/importacoes-extrato.yml#/schemas/DecisaoMovimentoInput'
     MovimentoRevisao:
