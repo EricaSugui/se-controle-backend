@@ -1,0 +1,172 @@
+// Comprovantes (P3, C1). Plano: se-controle-workspace,
+// docs/planos/comprovantes.md.
+//
+// O arquivo chega em base64 (como a importação de extrato) e vai para o S3
+// pelo back; para ver, o back devolve uma URL pré-assinada de poucos minutos.
+// Sem bucket configurado (TCC), responde 503.
+
+import { Router, type Request, type Response, type NextFunction } from 'express';
+import pool from '../db';
+import { autenticar } from '../middleware/auth';
+import { armazenamentoS3, configurado } from '../services/comprovantes/armazenamento';
+import { TAMANHO_MAXIMO_COMPROVANTE } from '../services/comprovantes/arquivo';
+import {
+  atualizarSugestao,
+  desativar,
+  enviar,
+  ErroComprovante,
+  lerSugestao,
+  listar,
+  obter,
+  urlDoArquivo,
+  vincular,
+} from '../services/comprovantes/servico';
+
+const router = Router();
+
+// corpo em base64 passa de 13 MB para 10 MB de arquivo; o parser global aceita 100 KB
+export const LIMITE_CORPO = '15mb';
+
+function decodificarBase64(valor: string): Buffer | null {
+  const limpo = valor.replace(/^data:[^;]*;base64,/, '').replace(/\s/g, '');
+  if (limpo === '' || !/^[A-Za-z0-9+/]*={0,2}$/.test(limpo)) return null;
+  return Buffer.from(limpo, 'base64');
+}
+
+const lerId = (v: unknown) => (/^\d+$/.test(String(v)) ? Number(v) : null);
+
+function exigirArmazenamento(_req: Request, res: Response, next: NextFunction) {
+  if (!configurado()) return res.status(503).json({ erro: 'Comprovantes não estão disponíveis neste ambiente', codigo: 'comprovantes_indisponivel' });
+  next();
+}
+
+function tratar(err: unknown, res: Response, next: NextFunction) {
+  if (err instanceof ErroComprovante) return res.status(err.status).json({ erro: err.message });
+  next(err);
+}
+
+router.use(autenticar, exigirArmazenamento);
+
+router.post('/', async (req, res, next) => {
+  try {
+    const pessoaId = (req as any).usuario.id;
+    const corpo = req.body ?? {};
+    if (!Number.isInteger(corpo.casa_id) || typeof corpo.conteudo_base64 !== 'string') {
+      return res.status(400).json({ erro: 'casa_id e conteudo_base64 são obrigatórios' });
+    }
+    if (corpo.compra_id !== undefined && corpo.compra_id !== null && !Number.isInteger(corpo.compra_id)) {
+      return res.status(400).json({ erro: 'compra_id inválido' });
+    }
+    if (corpo.nome_arquivo !== undefined && corpo.nome_arquivo !== null && typeof corpo.nome_arquivo !== 'string') {
+      return res.status(400).json({ erro: 'nome_arquivo deve ser texto' });
+    }
+    const bytes = decodificarBase64(corpo.conteudo_base64);
+    if (!bytes) return res.status(400).json({ erro: 'conteudo_base64 inválido' });
+    if (bytes.length > TAMANHO_MAXIMO_COMPROVANTE) {
+      return res.status(413).json({ erro: 'O arquivo passa de 10 MB. Envie uma foto menor ou um PDF mais leve.' });
+    }
+    const sugestao = lerSugestao(corpo);
+
+    // transação: se o envio ao S3 falhar, a linha não fica no banco
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const resultado = await enviar(client, armazenamentoS3, pessoaId, {
+        casaId: corpo.casa_id,
+        compraId: corpo.compra_id ?? null,
+        nomeArquivo: corpo.nome_arquivo ?? null,
+        bytes,
+        sugestao,
+      });
+      await client.query('COMMIT');
+      res.status(201).json(resultado);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    tratar(err, res, next);
+  }
+});
+
+// ?casa_id=1[&compra_id=9][&caixa=true][&inativos=true]
+router.get('/', async (req, res, next) => {
+  try {
+    const pessoaId = (req as any).usuario.id;
+    const casaId = lerId(req.query.casa_id);
+    if (casaId === null) return res.status(400).json({ erro: 'casa_id é obrigatório' });
+    const compraId = req.query.compra_id === undefined ? undefined : lerId(req.query.compra_id);
+    if (compraId === null) return res.status(400).json({ erro: 'compra_id inválido' });
+    res.json(
+      await listar(pool, pessoaId, {
+        casaId,
+        compraId,
+        caixa: req.query.caixa === 'true',
+        incluirInativos: req.query.inativos === 'true',
+      })
+    );
+  } catch (err) {
+    tratar(err, res, next);
+  }
+});
+
+router.get('/:id', async (req, res, next) => {
+  try {
+    const id = lerId(req.params.id);
+    if (id === null) return res.status(400).json({ erro: 'id inválido' });
+    res.json(await obter(pool, (req as any).usuario.id, id));
+  } catch (err) {
+    tratar(err, res, next);
+  }
+});
+
+// URL pré-assinada do arquivo original (poucos minutos)
+router.get('/:id/arquivo', async (req, res, next) => {
+  try {
+    const id = lerId(req.params.id);
+    if (id === null) return res.status(400).json({ erro: 'id inválido' });
+    res.json(await urlDoArquivo(pool, armazenamentoS3, (req as any).usuario.id, id));
+  } catch (err) {
+    tratar(err, res, next);
+  }
+});
+
+// Edita a sugestão (o que a nota diz). O arquivo nunca muda.
+router.put('/:id', async (req, res, next) => {
+  try {
+    const id = lerId(req.params.id);
+    if (id === null) return res.status(400).json({ erro: 'id inválido' });
+    res.json(await atualizarSugestao(pool, (req as any).usuario.id, id, lerSugestao(req.body ?? {})));
+  } catch (err) {
+    tratar(err, res, next);
+  }
+});
+
+// Liga a uma despesa da mesma casa; compra_id null volta para a caixa de entrada
+router.put('/:id/compra', async (req, res, next) => {
+  try {
+    const id = lerId(req.params.id);
+    if (id === null) return res.status(400).json({ erro: 'id inválido' });
+    const compraId = req.body?.compra_id;
+    if (compraId !== null && !Number.isInteger(compraId)) return res.status(400).json({ erro: 'compra_id deve ser um número ou null' });
+    res.json(await vincular(pool, (req as any).usuario.id, id, compraId));
+  } catch (err) {
+    tratar(err, res, next);
+  }
+});
+
+// "Excluir" é desativar: o arquivo original fica guardado
+router.delete('/:id', async (req, res, next) => {
+  try {
+    const id = lerId(req.params.id);
+    if (id === null) return res.status(400).json({ erro: 'id inválido' });
+    await desativar(pool, (req as any).usuario.id, id);
+    res.status(204).send();
+  } catch (err) {
+    tratar(err, res, next);
+  }
+});
+
+export default router;

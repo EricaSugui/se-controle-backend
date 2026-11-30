@@ -27,6 +27,9 @@
     "supabase:stop": "bash scripts/dev-supabase.sh stop",
     "supabase:reset": "bash scripts/dev-supabase.sh reset",
     "supabase:status": "bash scripts/dev-supabase.sh status",
+    "comprovantes:start": "bash scripts/dev-comprovantes.sh start",
+    "comprovantes:stop": "bash scripts/dev-comprovantes.sh stop",
+    "comprovantes:status": "bash scripts/dev-comprovantes.sh status",
     "db:backup:prod": "bash scripts/backup-db.sh prod",
     "db:backup:tcc": "bash scripts/backup-db.sh tcc",
     "db:restore-test": "bash scripts/restore-test-db.sh",
@@ -35,6 +38,8 @@
     "openapi:bundle": "redocly bundle openapi.yml -o openapi.bundled.yml"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1181.0",
+    "@aws-sdk/s3-request-presigner": "^3.1181.0",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
