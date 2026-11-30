@@ -17,6 +17,9 @@ export interface ItemStatusReceitaFixa {
   origem_nome: string;
   tipo_confiabilidade: string;
   valor_esperado: number | null;
+  // P2b-2: contrato em outra moeda (o recebimento herda)
+  moeda_original: string | null;
+  valor_original_esperado: number | null;
   periodicidade: string;
   competencia: string;
   data_esperada: string;
@@ -70,6 +73,7 @@ export async function calcularStatusReceitasFixas(
   const { rows: receitasFixas } = await pool.query(
     `SELECT rf.id, rf.casa_id, rf.pessoa_id, rf.origem_id, rf.descricao,
             rf.tipo_confiabilidade, rf.valor_esperado, rf.periodicidade, rf.dia_esperado_recebimento,
+            rf.moeda_original, rf.valor_original_esperado,
             rf.vigente_desde::text AS vigente_desde, rf.vigente_ate::text AS vigente_ate,
             o.nome AS origem_nome
      FROM receitas_fixas rf
@@ -132,6 +136,8 @@ export async function calcularStatusReceitasFixas(
         origem_nome: receitaFixa.origem_nome,
         tipo_confiabilidade: receitaFixa.tipo_confiabilidade,
         valor_esperado: receitaFixa.valor_esperado,
+        moeda_original: receitaFixa.moeda_original ?? null,
+        valor_original_esperado: receitaFixa.valor_original_esperado != null ? Number(receitaFixa.valor_original_esperado) : null,
         periodicidade: receitaFixa.periodicidade,
         competencia,
         data_esperada: dataEsperada,

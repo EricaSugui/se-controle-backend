@@ -1,3 +1,4 @@
+import { valorEstrangeiro } from './itauFatura';
 import { lerExtrato } from './index';
 import { faturaItauSintetica } from './faturaSintetica';
 
@@ -58,5 +59,17 @@ describe('lerExtrato: fatura do cartão Itaú (.xlsx)', () => {
 
   it('período: da compra mais antiga à mais recente listada', () => {
     expect(lido.periodo).toEqual({ inicio: '2026-03-26', fim: '2026-09-12' });
+  });
+});
+
+describe('valorEstrangeiro', () => {
+  it('lê dólar com centavos e iene sem centavos', () => {
+    expect(valorEstrangeiro('USD 7,99 (cotação R$ 4,99)')).toEqual({ moedaOriginal: 'USD', valorOriginalCentavos: 799 });
+    expect(valorEstrangeiro('JPY 1.500 (cotação R$ 0,04)')).toEqual({ moedaOriginal: 'JPY', valorOriginalCentavos: 150000 });
+    expect(valorEstrangeiro('EUR 1234,56')).toEqual({ moedaOriginal: 'EUR', valorOriginalCentavos: 123456 });
+  });
+  it('ignora reais e texto sem valor', () => {
+    expect(valorEstrangeiro('BRL 10,00').moedaOriginal).toBeNull();
+    expect(valorEstrangeiro('Virtual recorrente').moedaOriginal).toBeNull();
   });
 });

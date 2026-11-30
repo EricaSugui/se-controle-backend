@@ -12,6 +12,16 @@ import type { LeituraExtrato, LinhaExtrato, LinhaIlegivel } from './tipos';
 
 const ROTULOS = ['DATA', 'LANCAMENTO', 'PARCELAMENTO', 'VALOR'];
 
+/**
+ * "USD 7,99 (cotação R$ 4,99)" → moeda e valor original em centavos. O iene
+ * não tem centavos: "JPY 1.500" também vale.
+ */
+export function valorEstrangeiro(texto: string | null): { moedaOriginal: string | null; valorOriginalCentavos: number | null } {
+  const m = (texto ?? '').replace(/\s+/g, ' ').trim().match(/^([A-Z]{3}) (\d[\d.]*(?:,\d{2})?)(?![\d,])/);
+  if (!m || m[1] === 'BRL') return { moedaOriginal: null, valorOriginalCentavos: null };
+  return { moedaOriginal: m[1], valorOriginalCentavos: valorEmCentavos(m[2]) };
+}
+
 export function ehItauFatura(_texto: string, bytes: Buffer): boolean {
   return lerAba(bytes, ROTULOS) !== null;
 }
@@ -90,6 +100,7 @@ export function lerItauFatura(_texto: string, bytes: Buffer): LeituraExtrato {
       valorCentavos: -valor,
       descricao,
       acao: typeof moeda === 'string' ? moeda.replace(/\s+/g, ' ').trim() : null,
+      ...valorEstrangeiro(typeof moeda === 'string' ? moeda : null),
       contraparte: null,
       tipoBanco: String(campo('TIPO DO CARTAO') ?? '').trim() || null,
       fitid: null,

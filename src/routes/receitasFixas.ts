@@ -4,6 +4,7 @@ import { autenticar } from '../middleware/auth';
 import { ehCompetenciaValida } from '../utils/competencia';
 import { hojeNoFuso } from '../utils/fuso';
 import { ehNumeroValido } from '../utils/numero';
+import { lerMoedaOriginalReceitaFixa } from '../utils/moedaOriginal';
 import { calcularStatusReceitasFixas } from '../services/receitasFixasStatus';
 import createExcecoesRouter from './excecoesFixasRouter';
 
@@ -195,15 +196,22 @@ router.post('/', autenticar, async (req, res, next) => {
       if (anterior.vigente_ate === null) return res.status(400).json({ erro: 'encerre a receita fixa anterior antes de criar a nova versão' });
     }
 
+    // outra moeda (P2b-2): valor_esperado em reais segue opcional
+    const moeda = lerMoedaOriginalReceitaFixa(req.body);
+    if (typeof moeda === 'object' && 'erro' in moeda) return res.status(400).json({ erro: moeda.erro });
+    const original = typeof moeda === 'object' ? moeda : null;
+
     // lancado_por_id é sempre o usuário autenticado — nunca vem do body
     const { rows } = await pool.query(
       `INSERT INTO receitas_fixas
          (casa_id, pessoa_id, origem_id, descricao, tipo_confiabilidade, valor_esperado,
-          periodicidade, dia_esperado_recebimento, vigente_desde, vigente_ate, receita_fixa_anterior_id, lancado_por_id, conta_destino_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13) RETURNING *`,
+          periodicidade, dia_esperado_recebimento, vigente_desde, vigente_ate, receita_fixa_anterior_id, lancado_por_id, conta_destino_id,
+          moeda_original, valor_original_esperado)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING *`,
       [
         orNull(casa_id), orNull(pessoa_id), origem_id, descricao, tipo_confiabilidade, orNull(valor_esperado),
         periodicidade, dia_esperado_recebimento, vigente_desde, orNull(vigente_ate), orNull(receita_fixa_anterior_id), pessoaId, orNull(conta_destino_id),
+        original?.moeda_original ?? null, original?.valor_original_esperado ?? null,
       ]
     );
     res.status(201).json(rows[0]);
@@ -237,13 +245,21 @@ router.put('/:id', autenticar, async (req, res, next) => {
     const erroConta = await validarContaDestino(conta_destino_id);
     if (erroConta) return res.status(400).json({ erro: erroConta });
 
+    // outra moeda: omitido mantém (PUT de app antigo); null limpa
+    const moeda = lerMoedaOriginalReceitaFixa(req.body);
+    if (typeof moeda === 'object' && 'erro' in moeda) return res.status(400).json({ erro: moeda.erro });
+    const original = typeof moeda === 'object' ? moeda : null;
+
     const { rows } = await pool.query(
       `UPDATE receitas_fixas
        SET origem_id = $1, descricao = $2, tipo_confiabilidade = $3, valor_esperado = $4,
            periodicidade = $5, dia_esperado_recebimento = $6, vigente_desde = $7, vigente_ate = $8,
-           conta_destino_id = $9
+           conta_destino_id = $9,
+           moeda_original = CASE WHEN $11 THEN moeda_original ELSE $12 END,
+           valor_original_esperado = CASE WHEN $11 THEN valor_original_esperado ELSE $13 END
        WHERE id = $10 RETURNING *`,
-      [origem_id, descricao, tipo_confiabilidade, orNull(valor_esperado), periodicidade, dia_esperado_recebimento, vigente_desde, orNull(vigente_ate), orNull(conta_destino_id), req.params.id]
+      [origem_id, descricao, tipo_confiabilidade, orNull(valor_esperado), periodicidade, dia_esperado_recebimento, vigente_desde, orNull(vigente_ate), orNull(conta_destino_id), req.params.id,
+       moeda === 'manter', original?.moeda_original ?? null, original?.valor_original_esperado ?? null]
     );
     res.json(rows[0]);
   } catch (err) {
@@ -279,9 +295,16 @@ router.post('/:id/reajustar', autenticar, async (req, res, next) => {
       return res.status(400).json({ erro: 'receita fixa já encerrada — reajuste só vale para contrato vigente' });
     }
 
-    const { valor_esperado, vigente_desde, dia_esperado_recebimento } = req.body;
+    const { valor_esperado, vigente_desde, dia_esperado_recebimento, valor_original_esperado } = req.body;
     if (!ehNumeroValido(valor_esperado)) {
       return res.status(400).json({ erro: 'valor_esperado deve ser um número' });
+    }
+    // contrato em outra moeda: o reajuste é na moeda original; omitido copia o atual
+    if (valor_original_esperado !== undefined && valor_original_esperado !== null) {
+      if (!atual.moeda_original) return res.status(400).json({ erro: 'valor_original_esperado só vale para receita fixa em outra moeda' });
+      if (!ehNumeroValido(valor_original_esperado) || valor_original_esperado <= 0) {
+        return res.status(400).json({ erro: 'valor_original_esperado deve ser um número maior que zero' });
+      }
     }
     if (!ehDataValida(vigente_desde)) {
       return res.status(400).json({ erro: 'vigente_desde é obrigatória (formato AAAA-MM-DD)' });
@@ -310,11 +333,13 @@ router.post('/:id/reajustar', autenticar, async (req, res, next) => {
       const { rows: novas } = await client.query(
         `INSERT INTO receitas_fixas
            (casa_id, pessoa_id, origem_id, descricao, tipo_confiabilidade, valor_esperado,
-            periodicidade, dia_esperado_recebimento, vigente_desde, vigente_ate, receita_fixa_anterior_id, lancado_por_id, conta_destino_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL, $10, $11, $12) RETURNING *`,
+            periodicidade, dia_esperado_recebimento, vigente_desde, vigente_ate, receita_fixa_anterior_id, lancado_por_id, conta_destino_id,
+            moeda_original, valor_original_esperado)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, NULL, $10, $11, $12, $13, $14) RETURNING *`,
         [
           atual.casa_id, atual.pessoa_id, atual.origem_id, atual.descricao, atual.tipo_confiabilidade, valor_esperado,
           atual.periodicidade, dia_esperado_recebimento ?? atual.dia_esperado_recebimento, vigente_desde, atual.id, pessoaId, atual.conta_destino_id,
+          atual.moeda_original, atual.moeda_original ? (valor_original_esperado ?? atual.valor_original_esperado) : null,
         ]
       );
       await client.query('COMMIT');

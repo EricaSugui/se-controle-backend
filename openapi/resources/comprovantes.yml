@@ -1,0 +1,547 @@
+paths:
+  comprovantes:
+    get:
+      tags: [Comprovantes]
+      summary: Comprovantes de uma casa
+      description: >
+        Os de uma despesa (`compra_id`), a caixa de entrada (`caixa=true`:
+        ativos sem despesa) ou todos da casa. Desativados só com
+        `inativos=true`. Exige ser membro da casa. Responde 503 em ambiente
+        sem armazenamento (TCC).
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: casa_id
+          in: query
+          required: true
+          schema:
+            type: integer
+        - name: compra_id
+          in: query
+          schema:
+            type: integer
+        - name: caixa
+          in: query
+          schema:
+            type: boolean
+        - name: inativos
+          in: query
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Comprovantes, do mais recente ao mais antigo
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/schemas/Comprovante"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "503":
+          $ref: "#/responses/ComprovantesIndisponiveis"
+    post:
+      tags: [Comprovantes]
+      summary: Enviar um comprovante (foto ou PDF)
+      description: >
+        O arquivo vai em base64 e é guardado no S3 pelo back; o tipo é
+        conferido pelos bytes (JPEG, PNG, WebP, HEIC ou PDF; o nome e o tipo
+        informados não valem), com no máximo 10 MB. O SHA-256 é guardado e,
+        se a casa já tiver o mesmo arquivo ativo, a resposta traz um aviso
+        (não bloqueia). Com `compra_id`, a despesa precisa ser da mesma casa;
+        sem, o comprovante vai para a caixa de entrada. Os campos de sugestão
+        (valor, moeda, data, estabelecimento, CPF/CNPJ, observação) são
+        opcionais e separados da despesa.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/schemas/ComprovanteInput"
+      responses:
+        "201":
+          description: Comprovante guardado
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/ComprovanteEnviado"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "413":
+          description: O arquivo passa de 10 MB
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  erro:
+                    type: string
+        "503":
+          $ref: "#/responses/ComprovantesIndisponiveis"
+
+  comprovantes-exportacao:
+    get:
+      tags: [Comprovantes]
+      summary: Pacote para o contador (ZIP com os arquivos e um índice)
+      description: >
+        ZIP com os arquivos originais dos comprovantes ativos da casa no
+        período e um indice.csv que liga cada arquivo à despesa (data,
+        estabelecimento, CPF/CNPJ do emitente, valor da nota, despesa,
+        categoria, responsável, valor em reais, moeda e valor originais,
+        conversão estimada ou confirmada, SHA-256 e a conferência do arquivo).
+        O período vale pela data da despesa ligada; sem despesa, pela data da
+        nota; sem data, pelo dia do envio. categoria_id e pessoa_id são
+        opcionais e filtram pela despesa (nota sem despesa fica de fora).
+        Nomes no ZIP - data, estabelecimento e id, nunca o nome original
+        (pode ter CPF). O CSV usa ponto e vírgula, vírgula decimal, datas
+        dd/mm/aaaa e UTF-8 com BOM, para abrir direto no Excel em português;
+        texto que começa com = + - ou @ ganha apóstrofo. A conferência diz
+        ok, ARQUIVO ALTERADO (o SHA-256 não bate com o guardado) ou ARQUIVO
+        AUSENTE. Limite de 1000 arquivos e 500 MB (413, pede período menor).
+        Sem comprovantes no período, 404 com mensagem (não um ZIP vazio).
+        Qualquer membro da casa. Resposta com Cache-Control no-store.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: casa_id
+          in: query
+          required: true
+          schema:
+            type: integer
+        - name: de
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+        - name: ate
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+        - name: categoria_id
+          in: query
+          schema:
+            type: integer
+        - name: pessoa_id
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: O pacote
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "413":
+          description: Passa de 1000 arquivos ou 500 MB; escolha um período menor
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  erro:
+                    type: string
+        "503":
+          $ref: "#/responses/ComprovantesIndisponiveis"
+
+  comprovantes-id:
+    get:
+      tags: [Comprovantes]
+      summary: Um comprovante
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/parameters/ComprovanteId"
+      responses:
+        "200":
+          description: O comprovante
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/Comprovante"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "503":
+          $ref: "#/responses/ComprovantesIndisponiveis"
+    put:
+      tags: [Comprovantes]
+      summary: Editar a sugestão do comprovante
+      description: >
+        Só os campos de sugestão; o arquivo nunca muda. Campo omitido mantém;
+        `null` limpa. Quem enviou ou admin da casa. Comprovante desativado
+        não edita.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/parameters/ComprovanteId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/schemas/ComprovanteSugestao"
+      responses:
+        "200":
+          description: Comprovante atualizado
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/Comprovante"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "503":
+          $ref: "#/responses/ComprovantesIndisponiveis"
+    delete:
+      tags: [Comprovantes]
+      summary: Excluir (desativar) o comprovante
+      description: >
+        Desativa: some das listas, mas o arquivo original continua guardado.
+        Quem enviou ou admin da casa. Repetir não dá erro.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/parameters/ComprovanteId"
+      responses:
+        "204":
+          description: Desativado
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "503":
+          $ref: "#/responses/ComprovantesIndisponiveis"
+
+  comprovantes-arquivo:
+    get:
+      tags: [Comprovantes]
+      summary: Link para ver o arquivo original
+      description: >
+        URL pré-assinada, válida por 5 minutos, emitida depois de checar a
+        casa. Abre no navegador (imagem e PDF). O app não guarda nem
+        compartilha esse link.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/parameters/ComprovanteId"
+      responses:
+        "200":
+          description: Link temporário
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  url:
+                    type: string
+                    format: uri
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "503":
+          $ref: "#/responses/ComprovantesIndisponiveis"
+
+  comprovantes-sugestoes:
+    get:
+      tags: [Comprovantes]
+      summary: Despesas que combinam com a nota
+      description: >
+        Conciliação (C2), para não lançar o mesmo gasto duas vezes. Usa os
+        dados da nota (valor, moeda, data, estabelecimento). Valor - nota em
+        reais bate com o total da despesa, ao centavo; nota em outra moeda
+        exige a despesa na mesma moeda e o mesmo valor original (o valor em
+        reais muda com o câmbio e não conta). Data - até 5 dias da data da
+        nota; sem data, só as dos últimos 120 dias. Ordem - nome do
+        estabelecimento parecido com a descrição primeiro, depois a data mais
+        próxima; no máximo 5. Despesa que já tem comprovante continua
+        sugerida (0..n por despesa), com ja_tem_comprovante. Nada é ligado:
+        quem decide é a pessoa. Sem valor na nota, devolve vazio com
+        motivo_sem_sugestao sem_valor. Qualquer membro da casa.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/parameters/ComprovanteId"
+      responses:
+        "200":
+          description: Candidatas e o que a nota diz para abrir uma despesa nova
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/SugestoesDoComprovante"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "503":
+          $ref: "#/responses/ComprovantesIndisponiveis"
+
+  comprovantes-compra:
+    put:
+      tags: [Comprovantes]
+      summary: Ligar a uma despesa, ou voltar para a caixa de entrada
+      description: >
+        `compra_id` com uma despesa da mesma casa liga; `null` desliga e o
+        comprovante volta para a caixa de entrada. Qualquer membro da casa.
+        Excluir a despesa também devolve o comprovante à caixa de entrada.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/parameters/ComprovanteId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [compra_id]
+              properties:
+                compra_id:
+                  type: integer
+                  nullable: true
+                  example: 9
+      responses:
+        "200":
+          description: Comprovante atualizado
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/Comprovante"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "503":
+          $ref: "#/responses/ComprovantesIndisponiveis"
+
+parameters:
+  ComprovanteId:
+    name: id
+    in: path
+    required: true
+    schema:
+      type: integer
+
+responses:
+  ComprovantesIndisponiveis:
+    description: Este ambiente não guarda comprovantes (sem armazenamento configurado)
+    content:
+      application/json:
+        schema:
+          type: object
+          properties:
+            erro:
+              type: string
+            codigo:
+              type: string
+              example: comprovantes_indisponivel
+
+schemas:
+  ComprovanteSugestao:
+    type: object
+    description: >
+      O que a nota diz. É sugestão, separada da despesa: fica guardada junto
+      do arquivo e serve para conferir, conciliar e exportar.
+    properties:
+      valor:
+        type: number
+        nullable: true
+        description: Total da nota (> 0).
+        example: 45.9
+      moeda:
+        type: string
+        nullable: true
+        enum: [BRL, USD, EUR, GBP, JPY, null]
+      data_documento:
+        type: string
+        format: date
+        nullable: true
+        example: "2026-11-25"
+      estabelecimento:
+        type: string
+        nullable: true
+        maxLength: 255
+      documento_emitente:
+        type: string
+        nullable: true
+        description: CPF (11 dígitos) ou CNPJ (14) do emitente; pontuação é aceita e removida.
+        example: "12345678000190"
+      observacao:
+        type: string
+        nullable: true
+        maxLength: 500
+
+  ComprovanteInput:
+    allOf:
+      - $ref: "#/schemas/ComprovanteSugestao"
+      - type: object
+        required: [casa_id, conteudo_base64]
+        properties:
+          casa_id:
+            type: integer
+            example: 1
+          compra_id:
+            type: integer
+            nullable: true
+            description: Despesa da mesma casa; omitido ou null = caixa de entrada.
+          nome_arquivo:
+            type: string
+            nullable: true
+            description: Só para mostrar; não vai para o nome no bucket (pode trazer CPF).
+            example: nota-padaria.jpg
+          conteudo_base64:
+            type: string
+            description: Foto ou PDF em base64 (até 10 MB já decodificado); aceita o prefixo `data:...;base64,`.
+
+  Comprovante:
+    allOf:
+      - $ref: "#/schemas/ComprovanteSugestao"
+      - type: object
+        properties:
+          id:
+            type: integer
+          casa_id:
+            type: integer
+          enviado_por_id:
+            type: integer
+            nullable: true
+          compra_id:
+            type: integer
+            nullable: true
+            description: Nulo = caixa de entrada.
+          nome_original:
+            type: string
+            nullable: true
+          tipo_conteudo:
+            type: string
+            example: image/jpeg
+          tamanho_bytes:
+            type: integer
+          sha256:
+            type: string
+            description: Prova de que o original não foi trocado.
+          ativo:
+            type: boolean
+          created_at:
+            type: string
+            format: date-time
+          pode_editar:
+            type: boolean
+            description: Verdadeiro se quem pediu enviou o comprovante ou é admin da casa.
+
+  ComprovanteEnviado:
+    type: object
+    properties:
+      comprovante:
+        $ref: "#/schemas/Comprovante"
+      avisos:
+        type: array
+        items:
+          type: string
+        description: >
+          Por exemplo, que este arquivo já foi enviado antes para a casa.
+      repetido_de:
+        type: array
+        items:
+          type: integer
+        description: Ids dos comprovantes ativos da casa com o mesmo arquivo.
+
+  SugestoesDoComprovante:
+    type: object
+    properties:
+      candidatas:
+        type: array
+        items:
+          type: object
+          properties:
+            id:
+              type: integer
+              description: Id da despesa.
+            data:
+              type: string
+              format: date
+            descricao:
+              type: string
+              nullable: true
+            categoria_nome:
+              type: string
+              nullable: true
+            valor:
+              type: number
+              description: Total da despesa em reais.
+            moeda_original:
+              type: string
+              nullable: true
+            valor_original:
+              type: number
+              nullable: true
+            total_parcelas:
+              type: integer
+            ja_tem_comprovante:
+              type: boolean
+            dias_de_diferenca:
+              type: integer
+              nullable: true
+              description: Dias entre a data da despesa e a da nota; nulo se a nota não tem data.
+            mesmo_estabelecimento:
+              type: boolean
+              description: Alguma palavra do estabelecimento da nota aparece na descrição da despesa.
+      preenchimento:
+        type: object
+        nullable: true
+        description: >
+          O que a nota já diz para abrir uma despesa nova (nulo se a nota não
+          tem valor). Em reais vem valor_parcela; em outra moeda, moeda_original
+          e valor_original (o valor em reais fica para a cotação sugerida).
+        properties:
+          data:
+            type: string
+            format: date
+            nullable: true
+          descricao:
+            type: string
+            nullable: true
+          valor_parcela:
+            type: number
+          moeda_original:
+            type: string
+          valor_original:
+            type: number
+      motivo_sem_sugestao:
+        type: string
+        nullable: true
+        enum: [sem_valor, null]

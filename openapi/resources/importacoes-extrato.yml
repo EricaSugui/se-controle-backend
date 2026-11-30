@@ -265,6 +265,13 @@ schemas:
       parcela_total:
         type: integer
         nullable: true
+      moeda_original:
+        type: string
+        nullable: true
+        description: Valor em outra moeda que o banco informa (fatura do Itaú, "USD 7,99 (cotação ...)").
+      valor_original:
+        type: number
+        nullable: true
       status:
         type: string
         enum: [pendente, resolvido]
@@ -319,6 +326,14 @@ schemas:
                 tolerância de 10 centavos).
             total_parcelas:
               type: integer
+            moeda_original:
+              type: string
+              description: Compra em outra moeda, casada pela moeda e pelo valor original (não pelo valor em reais), até 5 dias.
+            valor_original:
+              type: number
+            conversao:
+              type: string
+              enum: [estimada, confirmada]
 
   RevisaoImportacao:
     type: object

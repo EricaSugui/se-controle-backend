@@ -154,6 +154,7 @@ export async function calcularSaldoProjetado(
     // + receitas fixas esperadas (não recebidas, não justificadas) com conta destino
     const { rows: receitasFixas } = await pool.query(
       `SELECT id, conta_destino_id, descricao, valor_esperado, periodicidade, dia_esperado_recebimento,
+              moeda_original, valor_original_esperado, casa_id, pessoa_id,
               vigente_desde::text AS vigente_desde, vigente_ate::text AS vigente_ate
        FROM receitas_fixas WHERE conta_destino_id = ANY($1)`,
       [contaIds]
@@ -172,14 +173,15 @@ export async function calcularSaldoProjetado(
       ]);
 
       for (const rf of receitasFixas) {
+        const valorEsperado = await valorEsperadoDaReceitaFixa(rf);
         for (const competencia of competenciasEsperadas(rf.vigente_desde, rf.vigente_ate, rf.periodicidade, ate)) {
           if (resolvidas.has(`${rf.id}|${competencia}`)) continue;
           adicionarEvento(rf.conta_destino_id, {
             data: dataEsperadaNaCompetencia(competencia, rf.dia_esperado_recebimento),
             tipo: 'receita_esperada',
             descricao: `${rf.descricao} (${competencia})`,
-            valor: rf.valor_esperado ?? 0,
-            ...(rf.valor_esperado === null ? { valor_indefinido: true } : {}),
+            valor: valorEsperado ?? 0,
+            ...(valorEsperado === null ? { valor_indefinido: true } : {}),
           });
         }
       }
@@ -189,6 +191,7 @@ export async function calcularSaldoProjetado(
     //   resolve para a conta: conta direta, ou cartão de crédito que desagua nela
     const { rows: despesasFixas } = await pool.query(
       `SELECT df.id, df.descricao, df.valor_referencia, df.periodicidade, df.dia_esperado,
+              df.moeda_original, df.valor_original_referencia, df.casa_id, df.pessoa_id,
               df.vigente_desde::text AS vigente_desde, df.vigente_ate::text AS vigente_ate,
               CASE WHEN meio.tipo = 'credito' THEN meio.conta_debito_id ELSE meio.id END AS conta_id
        FROM despesas_fixas df
@@ -210,13 +213,14 @@ export async function calcularSaldoProjetado(
       ]);
 
       for (const df of despesasFixas) {
+        const valorEsperado = await valorEsperadoDaDespesaFixa(df);
         for (const competencia of competenciasEsperadas(df.vigente_desde, df.vigente_ate, df.periodicidade, ate)) {
           if (resolvidas.has(`${df.id}|${competencia}`)) continue;
           adicionarEvento(df.conta_id, {
             data: dataEsperadaNaCompetencia(competencia, df.dia_esperado),
             tipo: 'despesa_esperada',
             descricao: `${df.descricao} (${competencia})`,
-            valor: -df.valor_referencia,
+            valor: -valorEsperado,
           });
         }
       }
@@ -281,4 +285,60 @@ export async function calcularSaldoProjetado(
   }
 
   return { hoje, ate, contas: contasProjetadas, avisos };
+}
+
+/**
+ * Despesa fixa em outra moeda (P2b): o valor futuro é o valor original vezes a
+ * última cotação confirmada (da casa, no contrato da casa; da pessoa, no
+ * pessoal), para não envelhecer com o câmbio. Sem histórico, o valor em reais
+ * do contrato. Não chama a PTAX: a projeção não depende de serviço externo.
+ */
+export async function valorEsperadoDaDespesaFixa(df: {
+  valor_referencia: unknown;
+  moeda_original?: string | null;
+  valor_original_referencia?: unknown;
+  casa_id?: number | null;
+  pessoa_id?: number | null;
+}, db: { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> } = pool): Promise<number> {
+  const emReais = Number(df.valor_referencia);
+  if (!df.moeda_original || !Number(df.valor_original_referencia)) return emReais;
+  const { rows } = await db.query(
+    `SELECT (SELECT sum(p.valor) FROM parcelas p WHERE p.compra_id = c.id) / c.valor_original AS cotacao
+       FROM compras c
+      WHERE c.moeda_original = $1 AND c.conversao = 'confirmada'
+        AND ($2::int IS NOT NULL AND c.casa_id = $2 OR $2::int IS NULL AND c.pessoa_id = $3)
+      ORDER BY c.data DESC, c.id DESC
+      LIMIT 1`,
+    [df.moeda_original, df.casa_id ?? null, df.pessoa_id ?? null]
+  );
+  const cotacao = Number(rows[0]?.cotacao);
+  return cotacao > 0 ? Math.round(Number(df.valor_original_referencia) * cotacao * 100) / 100 : emReais;
+}
+
+/**
+ * Receita fixa em outra moeda (P2b-2): o valor futuro é o valor original
+ * vezes a última cotação confirmada de receita (da casa, no contrato da casa;
+ * da pessoa, no pessoal). Sem histórico, o valor em reais do contrato, que
+ * pode faltar (null = valor indefinido, como hoje).
+ */
+export async function valorEsperadoDaReceitaFixa(rf: {
+  valor_esperado: unknown;
+  moeda_original?: string | null;
+  valor_original_esperado?: unknown;
+  casa_id?: number | null;
+  pessoa_id?: number | null;
+}, db: { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> } = pool): Promise<number | null> {
+  const emReais = rf.valor_esperado === null || rf.valor_esperado === undefined ? null : Number(rf.valor_esperado);
+  if (!rf.moeda_original || !Number(rf.valor_original_esperado)) return emReais;
+  const { rows } = await db.query(
+    `SELECT r.valor_liquido / r.valor_original AS cotacao
+       FROM receitas r
+      WHERE r.moeda_original = $1 AND r.conversao = 'confirmada' AND r.data IS NOT NULL
+        AND ($2::int IS NOT NULL AND r.casa_id = $2 OR $2::int IS NULL AND r.pessoa_id = $3)
+      ORDER BY r.data DESC, r.id DESC
+      LIMIT 1`,
+    [rf.moeda_original, rf.casa_id ?? null, rf.pessoa_id ?? null]
+  );
+  const cotacao = Number(rows[0]?.cotacao);
+  return cotacao > 0 ? Math.round(Number(rf.valor_original_esperado) * cotacao * 100) / 100 : emReais;
 }

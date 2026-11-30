@@ -1,0 +1,368 @@
+paths:
+  fiscal-naturezas:
+    get:
+      tags: [Fiscal]
+      summary: Naturezas fiscais do país da casa
+      description: >
+        O catálogo de naturezas (hoje só o Brasil, com saúde e educação) do
+        país da casa, cada uma com as categorias que a sugerem. Lista vazia
+        significa país sem catálogo: o app esconde a marcação de dedutível.
+        Exige ser membro da casa.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: casa_id
+          in: query
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: País da casa e as naturezas dele
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/NaturezasDaCasa"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+
+  fiscal-revisao:
+    get:
+      tags: [Fiscal]
+      summary: Revisar dedutíveis do ano
+      description: >
+        As despesas do ano que a categoria sugere como possivelmente
+        dedutíveis (pelas naturezas do país da casa) ou que já foram
+        decididas. Por padrão, as pendentes (sem decisão). O resumo conta o
+        ano todo, independente do filtro de situação. Com beneficiario_id,
+        só as desse beneficiário. Exige ser membro da casa.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: casa_id
+          in: query
+          required: true
+          schema:
+            type: integer
+        - name: ano
+          in: query
+          required: true
+          schema:
+            type: integer
+            example: 2026
+        - name: situacao
+          in: query
+          schema:
+            type: string
+            enum: [pendentes, dedutiveis, nao_dedutiveis, todas]
+            default: pendentes
+        - name: beneficiario_id
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Despesas para revisar
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/RevisaoFiscal"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+
+  fiscal-pacote:
+    get:
+      tags: [Fiscal]
+      summary: Pacote fiscal para o contador (ZIP)
+      description: >
+        ZIP com as despesas marcadas como dedutíveis no período (pela data da
+        despesa; parcelas não são divididas entre anos): os comprovantes em
+        pastas por beneficiário e natureza, resumo.csv (total por beneficiário e
+        natureza e o que falta), prestadores.csv (CPF/CNPJ de quem recebeu),
+        indice.csv (uma linha por despesa e comprovante, com o caminho do
+        arquivo, a conferência de integridade SHA-256 e as pendências) e
+        LEIA-ME.txt. Despesa dedutível sem comprovante entra no índice com a
+        pendência, não some. O pacote não calcula limites de dedução, não
+        aplica regras fiscais e não gera o arquivo de nenhum programa da
+        Receita. Os CSVs seguem o formato do Excel em português (ponto e
+        vírgula, vírgula decimal, datas dd/mm/aaaa, UTF-8 com BOM). Limite de
+        1000 arquivos e 500 MB (413). Sem despesas dedutíveis no período, 404.
+        Qualquer membro da casa. Cache-Control no-store (tem CPF).
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: casa_id
+          in: query
+          required: true
+          schema:
+            type: integer
+        - name: de
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+        - name: ate
+          in: query
+          required: true
+          schema:
+            type: string
+            format: date
+        - name: beneficiario_id
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: O pacote
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "413":
+          description: Passa de 1000 arquivos ou 500 MB; escolha um período menor ou um beneficiário
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  erro:
+                    type: string
+        "503":
+          description: Este ambiente não guarda comprovantes (sem armazenamento configurado)
+
+  compras-compraId-fiscal:
+    put:
+      tags: [Fiscal]
+      summary: Decidir se a despesa é dedutível
+      description: >
+        A decisão final da despesa (a categoria só sugere). Rota própria
+        porque o PUT da despesa recria as parcelas, e aqui nenhum valor muda.
+        fiscal_status é obrigatório; null volta a "sem revisão" e limpa
+        natureza e beneficiário. Em dedutivel, natureza_fiscal_id omitida
+        vale a que a categoria sugere, se for uma só (senão 400); precisa ser
+        do país da casa. beneficiario_id é uma pessoa da casa, com ou sem
+        login. Qualquer membro da casa decide.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: compraId
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/schemas/DecisaoFiscalInput"
+      responses:
+        "200":
+          description: A decisão gravada
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/DecisaoFiscal"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+
+  casas-id-pais:
+    patch:
+      tags: [Fiscal]
+      summary: Definir o país fiscal da casa
+      description: >
+        País da casa (BR, US ou JP), separado da moeda. Só admin da casa; vale
+        também para o espaço pessoal. Trocar de país desfaz as marcações de
+        dedutível feitas com as naturezas do país antigo.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pais]
+              properties:
+                pais:
+                  type: string
+                  enum: [BR, US, JP]
+      responses:
+        "200":
+          description: País atualizado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: integer
+                  pais:
+                    type: string
+                    enum: [BR, US, JP]
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+
+schemas:
+  NaturezaFiscal:
+    type: object
+    properties:
+      id:
+        type: integer
+      codigo:
+        type: string
+        example: saude
+      nome:
+        type: string
+        example: Saúde
+      categoria_ids:
+        type: array
+        items:
+          type: integer
+        description: Categorias que sugerem esta natureza.
+
+  NaturezasDaCasa:
+    type: object
+    properties:
+      pais:
+        type: string
+        enum: [BR, US, JP]
+      naturezas:
+        type: array
+        items:
+          $ref: "#/schemas/NaturezaFiscal"
+
+  DecisaoFiscalInput:
+    type: object
+    required: [fiscal_status]
+    properties:
+      fiscal_status:
+        type: string
+        nullable: true
+        enum: [dedutivel, nao_dedutivel, null]
+      natureza_fiscal_id:
+        type: integer
+        nullable: true
+      beneficiario_id:
+        type: integer
+        nullable: true
+        description: Pessoa da casa para quem foi a despesa (a filha, por exemplo); diferente de quem pagou.
+
+  DecisaoFiscal:
+    type: object
+    properties:
+      id:
+        type: integer
+      fiscal_status:
+        type: string
+        nullable: true
+        enum: [dedutivel, nao_dedutivel, null]
+      natureza_fiscal_id:
+        type: integer
+        nullable: true
+      beneficiario_id:
+        type: integer
+        nullable: true
+
+  RevisaoFiscal:
+    type: object
+    properties:
+      pais:
+        type: string
+      ano:
+        type: integer
+      resumo:
+        type: object
+        properties:
+          pendentes:
+            type: integer
+          dedutiveis:
+            type: integer
+          nao_dedutiveis:
+            type: integer
+      itens:
+        type: array
+        items:
+          type: object
+          properties:
+            id:
+              type: integer
+            data:
+              type: string
+              format: date
+            descricao:
+              type: string
+              nullable: true
+            categoria_nome:
+              type: string
+              nullable: true
+            pessoa_id:
+              type: integer
+              description: Quem gastou (pagou).
+            pessoa_nome:
+              type: string
+            valor:
+              type: number
+              description: Total em reais.
+            moeda_original:
+              type: string
+              nullable: true
+            valor_original:
+              type: number
+              nullable: true
+            conversao:
+              type: string
+              nullable: true
+            fiscal_status:
+              type: string
+              nullable: true
+              enum: [dedutivel, nao_dedutivel, null]
+            natureza_fiscal_id:
+              type: integer
+              nullable: true
+            natureza_sugerida_id:
+              type: integer
+              nullable: true
+              description: A que a categoria sugere para o país da casa.
+            beneficiario_id:
+              type: integer
+              nullable: true
+            beneficiario_nome:
+              type: string
+              nullable: true
+            comprovantes:
+              type: integer
+              description: Comprovantes ativos ligados à despesa.
+            comprovantes_com_emitente:
+              type: integer
+              description: Dos comprovantes, quantos trazem o CPF/CNPJ do emitente.

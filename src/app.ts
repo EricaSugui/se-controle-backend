@@ -29,6 +29,9 @@ import authRouter from './routes/auth';
 import onboardingRouter from './routes/onboarding';
 import importacoesExtratoRouter from './routes/importacoesExtrato';
 import movimentosBancariosRouter from './routes/movimentosBancarios';
+import cotacoesRouter from './routes/cotacoes';
+import fiscalRouter, { compraFiscalRouter } from './routes/fiscal';
+import comprovantesRouter, { LIMITE_CORPO as LIMITE_COMPROVANTES } from './routes/comprovantes';
 
 const app = express();
 
@@ -36,6 +39,8 @@ app.use(cors());
 // Extrato vem em base64 (até 1 MB de arquivo); o parser global aceita 100 KB.
 // Registrado antes do global, que pula o corpo já lido.
 app.use('/importacoes-extrato', express.json({ limit: '2mb' }));
+// Comprovante: foto ou PDF de até 10 MB em base64.
+app.use('/comprovantes', express.json({ limit: LIMITE_COMPROVANTES }));
 app.use(express.json());
 
 app.use('/health', healthRouter);
@@ -52,6 +57,7 @@ app.use('/cartoes-contas', cartoesContasRouter);
 app.use('/cartoes-contas/:cartaoId/visibilidade', cartaoCasaVisibilidadeRouter);
 app.use('/compras', comprasRouter);
 app.use('/compras/:compraId/pagadores', compraPagadoresRouter);
+app.use('/compras/:compraId/fiscal', compraFiscalRouter);
 app.use('/faturas', faturasRouter);
 app.use('/receitas', receitasRouter);
 app.use('/origens-receita', origensReceitaRouter);
@@ -66,7 +72,10 @@ app.use('/convites', convitesRouter);
 app.use('/auth', authRouter);
 app.use('/onboarding', onboardingRouter);
 app.use('/importacoes-extrato', importacoesExtratoRouter);
+app.use('/comprovantes', comprovantesRouter);
+app.use('/fiscal', fiscalRouter);
 app.use('/movimentos-bancarios', movimentosBancariosRouter);
+app.use('/cotacoes', cotacoesRouter);
 
 app.use((err: Error & { status?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   console.error(err);
