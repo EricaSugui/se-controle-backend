@@ -28,7 +28,8 @@ export async function ultimaCotacaoConfirmada(db: Consulta, casaId: number, moed
   const r = rows[0];
   if (!r || !Number(r.valor_original) || !Number(r.valor)) return null;
   return {
-    cotacao: Math.round((Number(r.valor) / Number(r.valor_original)) * 10000) / 10000,
+    // 6 casas: o iene vale uns R$ 0,035, e 4 casas já erravam ~0,1%
+    cotacao: Math.round((Number(r.valor) / Number(r.valor_original)) * 1e6) / 1e6,
     fonte: 'ultima_confirmada',
     data_referencia: r.data,
   };

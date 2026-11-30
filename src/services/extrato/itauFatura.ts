@@ -12,9 +12,12 @@ import type { LeituraExtrato, LinhaExtrato, LinhaIlegivel } from './tipos';
 
 const ROTULOS = ['DATA', 'LANCAMENTO', 'PARCELAMENTO', 'VALOR'];
 
-/** "USD 7,99 (cotação R$ 4,99)" → moeda e valor original em centavos. */
+/**
+ * "USD 7,99 (cotação R$ 4,99)" → moeda e valor original em centavos. O iene
+ * não tem centavos: "JPY 1.500" também vale.
+ */
 export function valorEstrangeiro(texto: string | null): { moedaOriginal: string | null; valorOriginalCentavos: number | null } {
-  const m = (texto ?? '').replace(/\s+/g, ' ').trim().match(/^([A-Z]{3}) ([\d.]+,\d{2})\b/);
+  const m = (texto ?? '').replace(/\s+/g, ' ').trim().match(/^([A-Z]{3}) (\d[\d.]*(?:,\d{2})?)(?![\d,])/);
   if (!m || m[1] === 'BRL') return { moedaOriginal: null, valorOriginalCentavos: null };
   return { moedaOriginal: m[1], valorOriginalCentavos: valorEmCentavos(m[2]) };
 }

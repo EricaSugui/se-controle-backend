@@ -8,7 +8,7 @@
 //
 // Aditiva: colunas novas aceitam nulo; versões antigas do app não as usam.
 
-const MOEDAS = "'USD', 'EUR', 'GBP'";
+const MOEDAS = "'USD', 'EUR', 'GBP', 'JPY'";
 
 exports.up = (pgm) => {
   pgm.sql(`

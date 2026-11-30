@@ -415,7 +415,7 @@ schemas:
       moeda_original:
         type: string
         nullable: true
-        enum: [USD, EUR, GBP, null]
+        enum: [USD, EUR, GBP, JPY, null]
         description: >
           Compra em outra moeda (P2b). O valor oficial continua sendo
           `valor_parcela`, na moeda da casa; o original fica ao lado. Só à
@@ -621,7 +621,7 @@ schemas:
       moeda_original:
         type: string
         nullable: true
-        enum: [USD, EUR, GBP, null]
+        enum: [USD, EUR, GBP, JPY, null]
         description: Moeda original da compra (P2b, só à vista); null em compra na moeda da casa.
       valor_original:
         type: number

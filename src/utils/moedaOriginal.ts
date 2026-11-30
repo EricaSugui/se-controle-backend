@@ -4,7 +4,7 @@
 
 import { ehNumeroValido } from './numero';
 
-export const MOEDAS_ACEITAS = ['USD', 'EUR', 'GBP'] as const;
+export const MOEDAS_ACEITAS = ['USD', 'EUR', 'GBP', 'JPY'] as const;
 export const FONTES_CONVERSAO = ['ultima_confirmada', 'ptax', 'fatura', 'extrato', 'manual'] as const;
 
 export type MoedaOriginal = {

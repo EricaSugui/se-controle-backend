@@ -23,7 +23,7 @@ paths:
           required: true
           schema:
             type: string
-            enum: [USD, EUR, GBP]
+            enum: [USD, EUR, GBP, JPY]
         - name: sentido
           in: query
           schema:
