@@ -247,6 +247,7 @@ router.get('/caixa', autenticar, async (req, res, next) => {
               pc.valor, pc.data_caixa, pc.fatura_id,
               c.casa_id, c.pessoa_id, c.categoria_id, c.descricao, c.cartao_conta_id,
               c.data, c.competencia, c.despesa_fixa_id, c.competencia_referencia,
+              c.moeda_original, c.valor_original, c.conversao,
               p.nome AS pessoa_nome, cat.nome AS categoria_nome, cc.nome AS cartao_conta_nome,
               ${podeEditarExpr(1)}
        FROM parcelas_com_caixa pc

@@ -618,6 +618,19 @@ schemas:
       pode_editar:
         type: boolean
         description: Verdadeiro se o usuário registrou a compra ou é admin na casa dela.
+      moeda_original:
+        type: string
+        nullable: true
+        enum: [USD, EUR, GBP, null]
+        description: Moeda original da compra (P2b, só à vista); null em compra na moeda da casa.
+      valor_original:
+        type: number
+        nullable: true
+        example: 20
+      conversao:
+        type: string
+        nullable: true
+        enum: [estimada, confirmada, null]
 
   CompraPagadorInput:
     type: object
