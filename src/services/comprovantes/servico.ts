@@ -1,0 +1,346 @@
+// Regras dos comprovantes (P3, C1). Plano: se-controle-workspace,
+// docs/planos/comprovantes.md, seções 3, 4 e 6.
+//
+// Recebe o banco (um client dentro de transação, nas rotas) e o
+// armazenamento (S3; falso nos testes). Erros de regra viram ErroComprovante
+// com o status HTTP.
+
+import { chaveDoArquivo, nomeParaDownload, sha256, tipoPelosBytes, TAMANHO_MAXIMO_COMPROVANTE } from './arquivo';
+import type { Armazenamento } from './armazenamento';
+import archiver from 'archiver';
+import type { Writable } from 'stream';
+import { csvDoIndice, LIMITE_ARQUIVOS, LIMITE_BYTES, nomeNoZip, type Conferencia, type LinhaExportacao } from './exportacao';
+import { candidatas, DIAS_SEM_DATA, JANELA_DIAS, preenchimentoParaCriar, type DespesaParaConciliar, type NotaParaConciliar } from './conciliacao';
+
+type Consulta = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
+
+export class ErroComprovante extends Error {
+  constructor(public status: number, mensagem: string) {
+    super(mensagem);
+  }
+}
+
+export const MOEDAS_DO_COMPROVANTE = ['BRL', 'USD', 'EUR', 'GBP', 'JPY'];
+
+// Nunca expõe chave_arquivo: o arquivo só sai por URL pré-assinada
+const COLUNAS = `c.id, c.casa_id, c.enviado_por_id, c.compra_id, c.nome_original, c.tipo_conteudo, c.tamanho_bytes, c.sha256,
+  c.valor, c.moeda, c.data_documento::text AS data_documento, c.estabelecimento, c.documento_emitente, c.observacao,
+  c.ativo, c.created_at`;
+
+/** Sugestão do que a nota diz (tudo opcional). Omitido = não mexe; null = limpa. */
+export type Sugestao = {
+  valor?: number | null;
+  moeda?: string | null;
+  data_documento?: string | null;
+  estabelecimento?: string | null;
+  documento_emitente?: string | null;
+  observacao?: string | null;
+};
+
+const CAMPOS_SUGESTAO = ['valor', 'moeda', 'data_documento', 'estabelecimento', 'documento_emitente', 'observacao'] as const;
+
+/** Valida a sugestão; devolve só os campos informados, já normalizados. */
+export function lerSugestao(corpo: Record<string, unknown>): Sugestao {
+  const saida: Record<string, unknown> = {};
+  for (const campo of CAMPOS_SUGESTAO) {
+    const v = corpo[campo];
+    if (v === undefined) continue;
+    if (v === null || v === '') {
+      saida[campo] = null;
+      continue;
+    }
+    switch (campo) {
+      case 'valor':
+        if (typeof v !== 'number' || !Number.isFinite(v) || v <= 0 || v >= 1e10) throw new ErroComprovante(400, 'valor deve ser um número maior que zero');
+        saida[campo] = Math.round(v * 100) / 100;
+        break;
+      case 'moeda':
+        if (typeof v !== 'string' || !MOEDAS_DO_COMPROVANTE.includes(v)) throw new ErroComprovante(400, `moeda deve ser uma de: ${MOEDAS_DO_COMPROVANTE.join(', ')}`);
+        saida[campo] = v;
+        break;
+      case 'data_documento':
+        if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(Date.parse(v))) throw new ErroComprovante(400, 'data_documento deve estar no formato AAAA-MM-DD');
+        saida[campo] = v;
+        break;
+      case 'documento_emitente': {
+        const digitos = typeof v === 'string' ? v.replace(/\D/g, '') : '';
+        if (digitos.length !== 11 && digitos.length !== 14) throw new ErroComprovante(400, 'documento_emitente deve ser um CPF (11 dígitos) ou CNPJ (14 dígitos)');
+        saida[campo] = digitos;
+        break;
+      }
+      default: {
+        const limite = campo === 'observacao' ? 500 : 255;
+        if (typeof v !== 'string' || v.trim().length > limite) throw new ErroComprovante(400, `${campo} deve ser um texto de até ${limite} caracteres`);
+        saida[campo] = v.trim();
+      }
+    }
+  }
+  return saida as Sugestao;
+}
+
+type Acesso = { casa_id: number; enviado_por_id: number | null; papel: string; ativo: boolean; compra_id: number | null; chave_arquivo: string; tipo_conteudo: string; nome_original: string | null };
+
+/** Comprovante que a pessoa pode ver (membro da casa). 404 também sem acesso: não revela que existe. */
+async function acessar(db: Consulta, pessoaId: number, id: number): Promise<Acesso & { podeEditar: boolean }> {
+  const { rows } = await db.query(
+    `SELECT c.casa_id, c.enviado_por_id, c.ativo, c.compra_id, c.chave_arquivo, c.tipo_conteudo, c.nome_original, cp.papel
+       FROM comprovantes c
+       JOIN casa_pessoas cp ON cp.casa_id = c.casa_id AND cp.pessoa_id = $2
+      WHERE c.id = $1`,
+    [id, pessoaId]
+  );
+  if (rows.length === 0) throw new ErroComprovante(404, 'Comprovante não encontrado');
+  const r = rows[0] as Acesso;
+  return { ...r, podeEditar: r.enviado_por_id === pessoaId || r.papel === 'admin' };
+}
+
+async function exigirMembro(db: Consulta, pessoaId: number, casaId: number) {
+  const { rows } = await db.query('SELECT papel FROM casa_pessoas WHERE casa_id = $1 AND pessoa_id = $2', [casaId, pessoaId]);
+  if (rows.length === 0) throw new ErroComprovante(403, 'Você não é membro desta casa');
+  return rows[0].papel as string;
+}
+
+/** A compra precisa existir e ser da mesma casa do comprovante. */
+async function exigirCompraDaCasa(db: Consulta, compraId: unknown, casaId: number) {
+  if (!Number.isInteger(compraId)) throw new ErroComprovante(400, 'compra_id inválido');
+  const { rows } = await db.query('SELECT casa_id FROM compras WHERE id = $1', [compraId]);
+  if (rows.length === 0 || rows[0].casa_id !== casaId) throw new ErroComprovante(400, 'A despesa precisa existir e ser da mesma casa do comprovante');
+}
+
+export type EntradaEnvio = {
+  casaId: number;
+  compraId?: number | null;
+  nomeArquivo?: string | null;
+  bytes: Buffer;
+  sugestao: Sugestao;
+};
+
+/**
+ * Grava o arquivo e a linha. Chamar dentro de uma transação: se o envio ao
+ * S3 falhar, o chamador desfaz e nada fica no banco.
+ */
+export async function enviar(db: Consulta, armazenamento: Armazenamento, pessoaId: number, e: EntradaEnvio) {
+  await exigirMembro(db, pessoaId, e.casaId);
+  if (e.compraId != null) await exigirCompraDaCasa(db, e.compraId, e.casaId);
+
+  if (e.bytes.length === 0) throw new ErroComprovante(400, 'Arquivo vazio');
+  if (e.bytes.length > TAMANHO_MAXIMO_COMPROVANTE) throw new ErroComprovante(413, 'O arquivo passa de 10 MB. Envie uma foto menor ou um PDF mais leve.');
+  const tipo = tipoPelosBytes(e.bytes);
+  if (!tipo) throw new ErroComprovante(400, 'Formato não aceito. Envie uma foto (JPEG, PNG, WebP ou HEIC) ou um PDF.');
+
+  const hash = sha256(e.bytes);
+  const { rows: repetidos } = await db.query('SELECT id FROM comprovantes WHERE casa_id = $1 AND sha256 = $2 AND ativo ORDER BY id', [e.casaId, hash]);
+
+  const chave = chaveDoArquivo(e.casaId, tipo.extensao);
+  const s = e.sugestao;
+  const { rows } = await db.query(
+    `INSERT INTO comprovantes
+       (casa_id, enviado_por_id, compra_id, chave_arquivo, nome_original, tipo_conteudo, tamanho_bytes, sha256,
+        valor, moeda, data_documento, estabelecimento, documento_emitente, observacao)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+     RETURNING id`,
+    [e.casaId, pessoaId, e.compraId ?? null, chave, e.nomeArquivo?.slice(0, 255) ?? null, tipo.tipo_conteudo, e.bytes.length, hash,
+     s.valor ?? null, s.moeda ?? null, s.data_documento ?? null, s.estabelecimento ?? null, s.documento_emitente ?? null, s.observacao ?? null]
+  );
+  await armazenamento.gravar(chave, e.bytes, tipo.tipo_conteudo, hash);
+
+  const avisos: string[] = [];
+  if (repetidos.length > 0) avisos.push('Este arquivo já foi enviado antes para esta casa.');
+  return { comprovante: await obter(db, pessoaId, rows[0].id), avisos, repetido_de: repetidos.map((r) => r.id as number) };
+}
+
+export async function obter(db: Consulta, pessoaId: number, id: number) {
+  const acesso = await acessar(db, pessoaId, id);
+  const { rows } = await db.query(`SELECT ${COLUNAS} FROM comprovantes c WHERE c.id = $1`, [id]);
+  return { ...rows[0], pode_editar: acesso.podeEditar };
+}
+
+export type FiltroLista = { casaId: number; compraId?: number; caixa?: boolean; incluirInativos?: boolean };
+
+/** Comprovantes de uma casa: os de uma compra, a caixa de entrada (sem compra) ou todos. */
+export async function listar(db: Consulta, pessoaId: number, f: FiltroLista) {
+  const papel = await exigirMembro(db, pessoaId, f.casaId);
+  const params: unknown[] = [f.casaId];
+  let onde = 'c.casa_id = $1';
+  if (!f.incluirInativos) onde += ' AND c.ativo';
+  if (f.compraId !== undefined) {
+    params.push(f.compraId);
+    onde += ` AND c.compra_id = $${params.length}`;
+  }
+  if (f.caixa) onde += ' AND c.compra_id IS NULL';
+  const { rows } = await db.query(`SELECT ${COLUNAS} FROM comprovantes c WHERE ${onde} ORDER BY c.created_at DESC, c.id DESC`, params);
+  return rows.map((r) => ({ ...r, pode_editar: r.enviado_por_id === pessoaId || papel === 'admin' }));
+}
+
+/** URL pré-assinada de poucos minutos, depois de checar a casa. */
+export async function urlDoArquivo(db: Consulta, armazenamento: Armazenamento, pessoaId: number, id: number) {
+  const a = await acessar(db, pessoaId, id);
+  const extensao = a.chave_arquivo.split('.').pop() ?? 'bin';
+  const url = await armazenamento.urlParaVer(a.chave_arquivo, nomeParaDownload(a.nome_original, extensao), a.tipo_conteudo);
+  return { url };
+}
+
+/** Edita a sugestão (o que a nota diz). Quem enviou ou admin da casa. */
+export async function atualizarSugestao(db: Consulta, pessoaId: number, id: number, sugestao: Sugestao) {
+  const a = await acessar(db, pessoaId, id);
+  if (!a.podeEditar) throw new ErroComprovante(403, 'Você não tem permissão para editar este comprovante');
+  if (!a.ativo) throw new ErroComprovante(400, 'Este comprovante está desativado');
+  const campos = Object.keys(sugestao) as (keyof Sugestao)[];
+  if (campos.length > 0) {
+    const sets = campos.map((c, i) => `${c} = $${i + 2}`).join(', ');
+    await db.query(`UPDATE comprovantes SET ${sets} WHERE id = $1`, [id, ...campos.map((c) => sugestao[c])]);
+  }
+  return obter(db, pessoaId, id);
+}
+
+/** Liga a uma compra da mesma casa, ou desliga (null: volta para a caixa de entrada). Qualquer membro. */
+export async function vincular(db: Consulta, pessoaId: number, id: number, compraId: number | null) {
+  const a = await acessar(db, pessoaId, id);
+  if (!a.ativo) throw new ErroComprovante(400, 'Este comprovante está desativado');
+  if (compraId !== null) await exigirCompraDaCasa(db, compraId, a.casa_id);
+  await db.query('UPDATE comprovantes SET compra_id = $2 WHERE id = $1', [id, compraId]);
+  return obter(db, pessoaId, id);
+}
+
+/** "Excluir" é desativar: o arquivo original fica guardado. Quem enviou ou admin da casa. */
+export async function desativar(db: Consulta, pessoaId: number, id: number) {
+  const a = await acessar(db, pessoaId, id);
+  if (!a.podeEditar) throw new ErroComprovante(403, 'Você não tem permissão para excluir este comprovante');
+  if (!a.ativo) return;
+  await db.query('UPDATE comprovantes SET ativo = false, desativado_em = now(), desativado_por_id = $2 WHERE id = $1', [id, pessoaId]);
+}
+
+/**
+ * Despesas da casa que combinam com a nota (C2) e o que a nota já diz para
+ * abrir uma despesa nova. Qualquer membro da casa. A nota precisa ter valor;
+ * sem ele, devolve vazio e o app pede para preencher os dados.
+ */
+export async function sugerirDespesas(db: Consulta, pessoaId: number, id: number) {
+  const a = await acessar(db, pessoaId, id);
+  const { rows: notas } = await db.query(
+    `SELECT valor, moeda, data_documento::text AS data_documento, estabelecimento FROM comprovantes WHERE id = $1`,
+    [id]
+  );
+  const nota: NotaParaConciliar = {
+    valor: notas[0].valor == null ? null : Number(notas[0].valor),
+    moeda: notas[0].moeda,
+    data_documento: notas[0].data_documento,
+    estabelecimento: notas[0].estabelecimento,
+  };
+  const preenchimento = preenchimentoParaCriar(nota);
+  if (nota.valor == null) return { candidatas: [], preenchimento, motivo_sem_sugestao: 'sem_valor' as const };
+
+  // janela de datas no banco; o valor e o nome são conferidos nas regras puras
+  const params: unknown[] = [a.casa_id, a.compra_id];
+  const janela = nota.data_documento
+    ? (params.push(nota.data_documento, JANELA_DIAS), 'c.data BETWEEN $3::date - $4::int AND $3::date + $4::int')
+    : (params.push(DIAS_SEM_DATA), 'c.data >= CURRENT_DATE - $3::int');
+  const { rows } = await db.query(
+    `SELECT c.id, c.data::text AS data, c.descricao, cat.nome AS categoria_nome, c.moeda_original, c.valor_original, c.total_parcelas,
+            (SELECT sum(p.valor) FROM parcelas p WHERE p.compra_id = c.id) AS valor,
+            EXISTS (SELECT 1 FROM comprovantes x WHERE x.compra_id = c.id AND x.ativo) AS ja_tem_comprovante
+       FROM compras c
+       LEFT JOIN categorias cat ON cat.id = c.categoria_id
+      WHERE c.casa_id = $1 AND c.id IS DISTINCT FROM $2 AND ${janela}`,
+    params
+  );
+  const despesas: DespesaParaConciliar[] = rows.map((r) => ({
+    id: r.id,
+    data: r.data,
+    descricao: r.descricao,
+    categoria_nome: r.categoria_nome,
+    valor: Number(r.valor),
+    moeda_original: r.moeda_original,
+    valor_original: r.valor_original == null ? null : Number(r.valor_original),
+    total_parcelas: r.total_parcelas,
+    ja_tem_comprovante: r.ja_tem_comprovante,
+  }));
+  return { candidatas: candidatas(nota, despesas), preenchimento, motivo_sem_sugestao: null };
+}
+
+export type FiltroExportacao = { casaId: number; de: string; ate: string; categoriaId?: number; pessoaId?: number };
+
+/**
+ * Comprovantes ativos da casa no período, com os dados da despesa ligada.
+ * O período vale pela data da despesa; sem despesa, pela data da nota; sem
+ * data, pelo dia do envio. Categoria e pessoa filtram pela despesa (a nota
+ * sem despesa fica de fora quando um deles é pedido). Qualquer membro.
+ * Lança antes de gravar qualquer byte (404 sem nada; 413 se passar do limite).
+ */
+export async function prepararExportacao(db: Consulta, pessoaId: number, f: FiltroExportacao): Promise<LinhaExportacao[]> {
+  await exigirMembro(db, pessoaId, f.casaId);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(f.de) || !/^\d{4}-\d{2}-\d{2}$/.test(f.ate)) throw new ErroComprovante(400, 'de e ate devem estar no formato AAAA-MM-DD');
+  if (f.de > f.ate) throw new ErroComprovante(400, 'de deve ser anterior ou igual a ate');
+
+  const params: unknown[] = [f.casaId, f.de, f.ate];
+  let filtros = '';
+  if (f.categoriaId !== undefined) filtros += ` AND c.categoria_id = $${params.push(f.categoriaId)}`;
+  if (f.pessoaId !== undefined) filtros += ` AND c.pessoa_id = $${params.push(f.pessoaId)}`;
+
+  const { rows } = await db.query(
+    `SELECT * FROM (
+       SELECT cm.id, cm.chave_arquivo, cm.nome_original, cm.tipo_conteudo, cm.tamanho_bytes, cm.sha256,
+              cm.valor, cm.moeda, cm.data_documento::text AS data_documento, cm.estabelecimento, cm.documento_emitente, cm.observacao,
+              (cm.created_at AT TIME ZONE 'America/Sao_Paulo')::date::text AS enviado_em, up.nome AS enviado_por,
+              c.id AS despesa_id, c.data::text AS despesa_data, c.descricao AS despesa_descricao, cat.nome AS categoria, pe.nome AS responsavel,
+              (SELECT sum(p.valor) FROM parcelas p WHERE p.compra_id = c.id) AS despesa_valor,
+              c.moeda_original, c.valor_original, c.conversao,
+              COALESCE(c.data, cm.data_documento, (cm.created_at AT TIME ZONE 'America/Sao_Paulo')::date)::text AS data_referencia
+         FROM comprovantes cm
+         LEFT JOIN compras c ON c.id = cm.compra_id
+         LEFT JOIN categorias cat ON cat.id = c.categoria_id
+         LEFT JOIN pessoas pe ON pe.id = c.pessoa_id
+         LEFT JOIN pessoas up ON up.id = cm.enviado_por_id
+        WHERE cm.casa_id = $1 AND cm.ativo${filtros}
+     ) x
+     WHERE x.data_referencia BETWEEN $2 AND $3
+     ORDER BY x.data_referencia, x.id`,
+    params
+  );
+  const linhas: LinhaExportacao[] = rows.map((r) => ({
+    ...r,
+    valor: r.valor == null ? null : Number(r.valor),
+    despesa_valor: r.despesa_valor == null ? null : Number(r.despesa_valor),
+    valor_original: r.valor_original == null ? null : Number(r.valor_original),
+  }));
+  if (linhas.length === 0) throw new ErroComprovante(404, 'Nenhum comprovante neste período.');
+  const bytes = linhas.reduce((t, l) => t + l.tamanho_bytes, 0);
+  if (linhas.length > LIMITE_ARQUIVOS || bytes > LIMITE_BYTES) {
+    throw new ErroComprovante(413, `São ${linhas.length} comprovantes (${Math.round(bytes / 1024 / 1024)} MB): o pacote aceita até ${LIMITE_ARQUIVOS} arquivos e ${LIMITE_BYTES / 1024 / 1024} MB. Escolha um período menor.`);
+  }
+  return linhas;
+}
+
+/**
+ * Escreve o ZIP em fluxo (um arquivo por vez na memória): os originais, com
+ * o SHA-256 conferido contra o guardado, e o índice.csv no fim, que diz se
+ * algum arquivo foi alterado ou sumiu do armazenamento. Devolve quando o ZIP
+ * termina de ser escrito em `destino`.
+ */
+export async function escreverPacote(linhas: LinhaExportacao[], armazenamento: Armazenamento, destino: Writable): Promise<void> {
+  const zip = archiver('zip', { zlib: { level: 1 } }); // foto e PDF já vêm comprimidos
+  const terminou = new Promise<void>((resolve, reject) => {
+    zip.on('error', reject);
+    destino.on('error', reject);
+    destino.on('close', resolve);
+    destino.on('finish', resolve);
+  });
+  zip.pipe(destino);
+
+  const indice: { linha: LinhaExportacao; arquivo: string; conferencia: Conferencia }[] = [];
+  for (const linha of linhas) {
+    const arquivo = nomeNoZip(linha);
+    let conferencia: Conferencia = 'ok';
+    try {
+      const bytes = await armazenamento.ler(linha.chave_arquivo);
+      if (sha256(bytes) !== linha.sha256) conferencia = 'ARQUIVO ALTERADO';
+      zip.append(bytes, { name: arquivo });
+    } catch {
+      conferencia = 'ARQUIVO AUSENTE';
+    }
+    indice.push({ linha, arquivo, conferencia });
+  }
+  zip.append(Buffer.from(csvDoIndice(indice), 'utf8'), { name: 'indice.csv' });
+  await zip.finalize();
+  await terminou;
+}

@@ -210,6 +210,13 @@ paths:
                   format: float
                   description: Valor reajustado da nova versão.
                   example: 5500
+                valor_original_esperado:
+                  type: number
+                  description: >
+                    Só para contrato em outra moeda: o novo valor na moeda
+                    original (> 0). Omitido copia o do contrato atual; a
+                    moeda é sempre copiada.
+                  example: 1200
                 vigente_desde:
                   type: string
                   format: date
@@ -521,6 +528,21 @@ schemas:
           contrato sem conta destino fica fora da projeção (aparece nos
           avisos).
         example: 3
+      moeda_original:
+        type: string
+        nullable: true
+        enum: [USD, EUR, GBP, JPY, null]
+        description: >
+          Contrato em outra moeda (P2b-2). Exige `valor_original_esperado`;
+          `valor_esperado` (em reais) continua opcional. Na projeção, vale o
+          valor original × a última cotação confirmada de receita; sem ela,
+          `valor_esperado`. No PUT, omitido mantém; `null` limpa.
+        example: null
+      valor_original_esperado:
+        type: number
+        nullable: true
+        description: Valor esperado na moeda original (> 0).
+        example: null
 
   ReceitaFixa:
     allOf:
@@ -580,6 +602,15 @@ schemas:
         format: float
         nullable: true
         example: 5000
+      moeda_original:
+        type: string
+        nullable: true
+        description: Contrato em outra moeda (P2b-2); o recebimento herda.
+        example: null
+      valor_original_esperado:
+        type: number
+        nullable: true
+        example: null
       periodicidade:
         type: string
         enum: [mensal, anual]

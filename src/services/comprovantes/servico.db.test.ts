@@ -1,0 +1,366 @@
+// Comprovantes (P3, C1) contra um Postgres de verdade (o DEV local), com um
+// armazenamento falso. Roda só com TESTE_DB_URL, sempre em ROLLBACK:
+//
+//   TESTE_DB_URL=<DATABASE_URL do .env.dev> npx jest comprovantes/servico.db
+
+import { Client } from 'pg';
+import { PassThrough } from 'stream';
+import { lerZip } from '../../testes/lerZip';
+import type { Armazenamento } from './armazenamento';
+import { atualizarSugestao, desativar, enviar, ErroComprovante, escreverPacote, lerSugestao, listar, obter, prepararExportacao, sugerirDespesas, urlDoArquivo, vincular } from './servico';
+
+
+const URL = process.env.TESTE_DB_URL;
+const descrever = URL ? describe : describe.skip;
+
+const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from('foto da nota')]);
+const PDF = Buffer.from('%PDF-1.7 nota de teste');
+
+describe('lerSugestao', () => {
+  it('normaliza o que veio e deixa de fora o que não veio', () => {
+    expect(lerSugestao({ valor: 12.345, moeda: 'USD', documento_emitente: '12.345.678/0001-90', estabelecimento: '  Loja  ' })).toEqual({
+      valor: 12.35,
+      moeda: 'USD',
+      documento_emitente: '12345678000190',
+      estabelecimento: 'Loja',
+    });
+    expect(lerSugestao({})).toEqual({});
+    expect(lerSugestao({ observacao: null, valor: '' })).toEqual({ observacao: null, valor: null });
+  });
+
+  it('recusa valor, moeda, data e documento inválidos', () => {
+    expect(() => lerSugestao({ valor: 0 })).toThrow(/maior que zero/);
+    expect(() => lerSugestao({ moeda: 'CAD' })).toThrow(/moeda deve ser/);
+    expect(() => lerSugestao({ data_documento: '30/11/2026' })).toThrow(/AAAA-MM-DD/);
+    expect(() => lerSugestao({ documento_emitente: '123' })).toThrow(/CPF/);
+  });
+});
+
+descrever('comprovantes (banco real)', () => {
+  const db = new Client({ connectionString: URL });
+  let admin: number;
+  let membro: number;
+  let fora: number;
+  let casaId: number;
+  let outraCasaId: number;
+  let compraId: number;
+  let compraOutraCasaId: number;
+  let gravados: { chave: string; tipo: string; hash: string; tamanho: number }[];
+  let falha = false;
+  // o cliente cru devolve numeric como texto (na API, o módulo db converte para número)
+  const numeros = <T extends { valor?: unknown }>(c: T) => ({ ...c, valor: c.valor == null ? null : Number(c.valor) });
+
+  const guardados = new Map<string, Buffer>();
+  const armazenamento: Armazenamento = {
+    async gravar(chave, bytes, tipo, hash) {
+      if (falha) throw new Error('S3 fora do ar');
+      gravados.push({ chave, tipo, hash, tamanho: bytes.length });
+      guardados.set(chave, bytes);
+    },
+    async ler(chave) {
+      const bytes = guardados.get(chave);
+      if (!bytes) throw new Error('NoSuchKey');
+      return bytes;
+    },
+    async urlParaVer(chave, nome) {
+      return `https://s3.exemplo/${chave}?nome=${encodeURIComponent(nome)}&assinatura=x`;
+    },
+  };
+
+  beforeAll(() => db.connect());
+  afterAll(() => db.end());
+
+  beforeEach(async () => {
+    await db.query('BEGIN');
+    gravados = [];
+    guardados.clear();
+    falha = false;
+    const sufixo = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
+    const pessoa = async (nome: string) => (await db.query('INSERT INTO pessoas (nome) VALUES ($1) RETURNING id', [`${nome} ${sufixo}`])).rows[0].id;
+    admin = await pessoa('Admin');
+    membro = await pessoa('Membro');
+    fora = await pessoa('Fora');
+    casaId = (await db.query('INSERT INTO casas (nome) VALUES ($1) RETURNING id', [`Casa ${sufixo}`])).rows[0].id;
+    outraCasaId = (await db.query('INSERT INTO casas (nome) VALUES ($1) RETURNING id', [`Outra ${sufixo}`])).rows[0].id;
+    await db.query(`INSERT INTO casa_pessoas (casa_id, pessoa_id, papel) VALUES ($1, $2, 'admin'), ($1, $3, 'membro'), ($4, $5, 'admin')`, [casaId, admin, membro, outraCasaId, fora]);
+    const categoriaId = (await db.query('INSERT INTO categorias (nome) VALUES ($1) RETURNING id', [`Cat ${sufixo}`])).rows[0].id;
+    const compra = async (casa: number, pessoa: number) =>
+      (
+        await db.query(
+          `INSERT INTO compras (casa_id, pessoa_id, lancado_por_id, categoria_id, data, competencia, total_parcelas) VALUES ($1, $2, $2, $3, '2026-11-10', 'NOV-26', 1) RETURNING id`,
+          [casa, pessoa, categoriaId]
+        )
+      ).rows[0].id;
+    compraId = await compra(casaId, admin);
+    compraOutraCasaId = await compra(outraCasaId, fora);
+  });
+
+  afterEach(() => db.query('ROLLBACK'));
+
+  const envio = (extra: Partial<Parameters<typeof enviar>[3]> = {}) => ({ casaId, bytes: JPEG, nomeArquivo: 'nota 123.456.789-00.jpg', sugestao: {}, ...extra });
+
+  it('envia: confere o tipo pelos bytes, grava o hash e a chave sem o nome original', async () => {
+    const r = await enviar(db, armazenamento, membro, envio({ sugestao: { valor: 45.9, moeda: 'BRL', estabelecimento: 'Padaria' } }));
+    expect(numeros(r.comprovante)).toMatchObject({ casa_id: casaId, enviado_por_id: membro, compra_id: null, tipo_conteudo: 'image/jpeg', tamanho_bytes: JPEG.length, valor: 45.9, ativo: true, pode_editar: true });
+    expect(r.comprovante.sha256).toMatch(/^[0-9a-f]{64}$/);
+    expect(r.comprovante).not.toHaveProperty('chave_arquivo');
+    expect(gravados).toHaveLength(1);
+    expect(gravados[0].chave).toMatch(new RegExp(`^casas/${casaId}/[0-9a-f-]{36}\\.jpg$`));
+    expect(gravados[0].chave).not.toMatch(/123|nota/); // o nome tinha um CPF
+    expect(gravados[0].hash).toBe(r.comprovante.sha256);
+    expect(r.avisos).toEqual([]);
+  });
+
+  it('recusa arquivo que não é foto nem PDF, vazio e grande demais', async () => {
+    await expect(enviar(db, armazenamento, membro, envio({ bytes: Buffer.from('<html>oi</html>') }))).rejects.toMatchObject({ status: 400, message: /Formato não aceito/ });
+    await expect(enviar(db, armazenamento, membro, envio({ bytes: Buffer.alloc(0) }))).rejects.toMatchObject({ status: 400 });
+    await expect(enviar(db, armazenamento, membro, envio({ bytes: Buffer.alloc(10 * 1024 * 1024 + 1, 0xff) }))).rejects.toMatchObject({ status: 413 });
+    expect(gravados).toHaveLength(0);
+  });
+
+  it('só membro da casa envia; a despesa precisa ser da mesma casa', async () => {
+    await expect(enviar(db, armazenamento, fora, envio())).rejects.toMatchObject({ status: 403 });
+    await expect(enviar(db, armazenamento, membro, envio({ compraId: compraOutraCasaId }))).rejects.toMatchObject({ status: 400 });
+    const r = await enviar(db, armazenamento, membro, envio({ compraId }));
+    expect(r.comprovante.compra_id).toBe(compraId);
+  });
+
+  it('o mesmo arquivo na mesma casa vira aviso, não bloqueio; em outra casa, não', async () => {
+    const primeiro = await enviar(db, armazenamento, membro, envio());
+    const segundo = await enviar(db, armazenamento, admin, envio());
+    expect(segundo.avisos).toEqual(['Este arquivo já foi enviado antes para esta casa.']);
+    expect(segundo.repetido_de).toEqual([primeiro.comprovante.id]);
+    const emOutraCasa = await enviar(db, armazenamento, fora, envio({ casaId: outraCasaId }));
+    expect(emOutraCasa.avisos).toEqual([]);
+  });
+
+  it('se o S3 falha o erro sobe (a rota desfaz a transação)', async () => {
+    falha = true;
+    await expect(enviar(db, armazenamento, membro, envio())).rejects.toThrow('S3 fora do ar');
+  });
+
+  it('lista por compra e a caixa de entrada; só quem é da casa vê', async () => {
+    const solto = (await enviar(db, armazenamento, membro, envio())).comprovante.id;
+    const ligado = (await enviar(db, armazenamento, membro, envio({ bytes: PDF, compraId }))).comprovante.id;
+    expect((await listar(db, membro, { casaId, caixa: true })).map((c) => c.id)).toEqual([solto]);
+    expect((await listar(db, membro, { casaId, compraId })).map((c) => c.id)).toEqual([ligado]);
+    expect((await listar(db, admin, { casaId })).map((c) => c.id).sort()).toEqual([solto, ligado].sort());
+    await expect(listar(db, fora, { casaId })).rejects.toMatchObject({ status: 403 });
+    await expect(obter(db, fora, solto)).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('URL do arquivo: só para membro, com nome limpo para download', async () => {
+    const id = (await enviar(db, armazenamento, membro, envio())).comprovante.id;
+    const { url } = await urlDoArquivo(db, armazenamento, admin, id);
+    expect(url).toMatch(/^https:\/\/s3\.exemplo\/casas\/\d+\/[0-9a-f-]{36}\.jpg\?nome=/);
+    await expect(urlDoArquivo(db, armazenamento, fora, id)).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('vincular e desvincular: qualquer membro, mesma casa; desvincular volta para a caixa', async () => {
+    const id = (await enviar(db, armazenamento, admin, envio())).comprovante.id;
+    expect((await vincular(db, membro, id, compraId)).compra_id).toBe(compraId);
+    await expect(vincular(db, membro, id, compraOutraCasaId)).rejects.toMatchObject({ status: 400 });
+    expect((await vincular(db, membro, id, null)).compra_id).toBeNull();
+    await expect(vincular(db, fora, id, null)).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('excluir a despesa devolve o comprovante para a caixa de entrada', async () => {
+    const id = (await enviar(db, armazenamento, admin, envio({ compraId }))).comprovante.id;
+    await db.query('DELETE FROM compras WHERE id = $1', [compraId]);
+    expect((await obter(db, admin, id)).compra_id).toBeNull();
+  });
+
+  it('editar a sugestão: quem enviou ou admin; outro membro não', async () => {
+    const id = (await enviar(db, armazenamento, membro, envio())).comprovante.id;
+    expect(numeros(await atualizarSugestao(db, membro, id, { valor: 10, estabelecimento: 'Mercado' }))).toMatchObject({ valor: 10, estabelecimento: 'Mercado' });
+    expect((await atualizarSugestao(db, admin, id, { valor: null })).valor).toBeNull();
+    const doAdmin = (await enviar(db, armazenamento, admin, envio({ bytes: PDF }))).comprovante.id;
+    await expect(atualizarSugestao(db, membro, doAdmin, { valor: 1 })).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('desativar não apaga: some das listas, o arquivo e a linha ficam; não edita nem liga depois', async () => {
+    const id = (await enviar(db, armazenamento, membro, envio())).comprovante.id;
+    await desativar(db, membro, id);
+    expect(await listar(db, membro, { casaId, caixa: true })).toEqual([]);
+    expect((await listar(db, membro, { casaId, caixa: true, incluirInativos: true })).map((c) => c.id)).toEqual([id]);
+    const linha = (await db.query('SELECT ativo, desativado_em, desativado_por_id FROM comprovantes WHERE id = $1', [id])).rows[0];
+    expect(linha).toMatchObject({ ativo: false, desativado_por_id: membro });
+    expect(linha.desativado_em).not.toBeNull();
+    await expect(atualizarSugestao(db, membro, id, { valor: 1 })).rejects.toMatchObject({ status: 400 });
+    await expect(vincular(db, membro, id, compraId)).rejects.toMatchObject({ status: 400 });
+    // o hash repetido não acusa mais um arquivo desativado
+    expect((await enviar(db, armazenamento, admin, envio())).avisos).toEqual([]);
+  });
+
+  describe('sugerir despesas (C2)', () => {
+    let categoriaId: number;
+    // despesa à vista (como o POST /compras grava); em outra moeda, com os campos de moeda
+    const despesa = async (casa: number, pessoa: number, o: { data: string; reais: number; descricao: string; usd?: number }) => {
+      const id = (
+        await db.query(
+          `INSERT INTO compras (casa_id, pessoa_id, lancado_por_id, categoria_id, data, competencia, total_parcelas, descricao,
+                                moeda_original, valor_original, conversao)
+           VALUES ($1, $2, $2, $3, $4, 'NOV-26', 1, $5, $6, $7, $8) RETURNING id`,
+          [casa, pessoa, categoriaId, o.data, o.descricao, o.usd ? 'USD' : null, o.usd ?? null, o.usd ? 'estimada' : null]
+        )
+      ).rows[0].id;
+      await db.query('INSERT INTO parcelas (compra_id, numero_parcela, valor, data_propria) VALUES ($1, 1, $2, $3)', [id, o.reais, o.data]);
+      return id;
+    };
+    const nota = async (sugestao: Parameters<typeof enviar>[3]['sugestao'], bytes = JPEG) =>
+      (await enviar(db, armazenamento, membro, envio({ bytes, sugestao }))).comprovante.id;
+
+    beforeEach(async () => {
+      categoriaId = (await db.query('SELECT categoria_id FROM compras WHERE id = $1', [compraId])).rows[0].categoria_id;
+    });
+
+    it('acha a despesa do mesmo valor perto da data, com nome parecido primeiro', async () => {
+      const certa = await despesa(casaId, admin, { data: '2026-11-24', reais: 45.9, descricao: 'Padaria Sol' });
+      const outra = await despesa(casaId, admin, { data: '2026-11-25', reais: 45.9, descricao: 'Mercado' });
+      await despesa(casaId, admin, { data: '2026-11-25', reais: 46, descricao: 'Padaria Sol' }); // valor diferente
+      await despesa(casaId, admin, { data: '2026-12-10', reais: 45.9, descricao: 'Padaria Sol' }); // longe
+      await despesa(outraCasaId, fora, { data: '2026-11-25', reais: 45.9, descricao: 'Padaria Sol' }); // outra casa
+      const id = await nota({ valor: 45.9, moeda: 'BRL', data_documento: '2026-11-25', estabelecimento: 'Padaria Sol' });
+      const r = await sugerirDespesas(db, admin, id);
+      expect(r.candidatas.map((c) => c.id)).toEqual([certa, outra]);
+      expect(r.candidatas[0]).toMatchObject({ mesmo_estabelecimento: true, dias_de_diferenca: 1, valor: 45.9, ja_tem_comprovante: false });
+      expect(r.preenchimento).toEqual({ data: '2026-11-25', descricao: 'Padaria Sol', valor_parcela: 45.9 });
+      expect(r.motivo_sem_sugestao).toBeNull();
+    });
+
+    it('nota em dólar casa pela moeda e pelo valor original, não pelos reais', async () => {
+      const usd = await despesa(casaId, admin, { data: '2026-11-25', reais: 112.4, descricao: 'Claude', usd: 20 });
+      await despesa(casaId, admin, { data: '2026-11-25', reais: 20, descricao: 'Em reais' }); // mesmo número, em reais
+      const id = await nota({ valor: 20, moeda: 'USD', data_documento: '2026-11-25', estabelecimento: 'Anthropic' });
+      const r = await sugerirDespesas(db, admin, id);
+      expect(r.candidatas.map((c) => c.id)).toEqual([usd]);
+      expect(r.preenchimento).toEqual({ data: '2026-11-25', descricao: 'Anthropic', moeda_original: 'USD', valor_original: 20 });
+    });
+
+    it('despesa que já tem comprovante continua sugerida, com aviso; a própria despesa do comprovante não aparece', async () => {
+      const d = await despesa(casaId, admin, { data: '2026-11-25', reais: 45.9, descricao: 'Padaria Sol' });
+      await enviar(db, armazenamento, admin, envio({ bytes: PDF, compraId: d }));
+      const id = await nota({ valor: 45.9, data_documento: '2026-11-25' });
+      expect((await sugerirDespesas(db, membro, id)).candidatas[0]).toMatchObject({ id: d, ja_tem_comprovante: true });
+      await vincular(db, membro, id, d);
+      expect((await sugerirDespesas(db, membro, id)).candidatas).toEqual([]); // ela já está ligada à única que combina
+    });
+
+    it('sem valor na nota não sugere nada e diz o motivo; sem data, olha só as recentes', async () => {
+      const semValor = await nota({ estabelecimento: 'Padaria' });
+      expect(await sugerirDespesas(db, membro, semValor)).toEqual({ candidatas: [], preenchimento: null, motivo_sem_sugestao: 'sem_valor' });
+      await despesa(casaId, admin, { data: '2020-01-10', reais: 45.9, descricao: 'Antiga' });
+      const semData = await nota({ valor: 45.9 }, PDF);
+      expect((await sugerirDespesas(db, membro, semData)).candidatas).toEqual([]);
+    });
+
+    it('só membro da casa pede sugestões', async () => {
+      const id = await nota({ valor: 45.9 });
+      await expect(sugerirDespesas(db, fora, id)).rejects.toMatchObject({ status: 404 });
+    });
+  });
+
+  describe('exportação (C3)', () => {
+    let categoriaId: number;
+    const despesa = async (casa: number, pessoa: number, data: string, descricao: string) => {
+      const id = (
+        await db.query(
+          `INSERT INTO compras (casa_id, pessoa_id, lancado_por_id, categoria_id, data, competencia, total_parcelas, descricao)
+           VALUES ($1, $2, $2, $3, $4, 'NOV-26', 1, $5) RETURNING id`,
+          [casa, pessoa, categoriaId, data, descricao]
+        )
+      ).rows[0].id;
+      await db.query('INSERT INTO parcelas (compra_id, numero_parcela, valor, data_propria) VALUES ($1, 1, 45.9, $2)', [id, data]);
+      return id;
+    };
+    const foto = (texto: string) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from(texto)]);
+    const enviarNota = async (texto: string, extra: Partial<Parameters<typeof enviar>[3]> = {}) =>
+      (await enviar(db, armazenamento, membro, envio({ bytes: foto(texto), ...extra }))).comprovante.id;
+    const exportar = (f: Partial<Parameters<typeof prepararExportacao>[2]> = {}) =>
+      prepararExportacao(db, membro, { casaId, de: '2026-11-01', ate: '2026-11-30', ...f });
+    const gerarZip = async () => {
+      const saida = new PassThrough();
+      const pedacos: Buffer[] = [];
+      saida.on('data', (p) => pedacos.push(p));
+      await escreverPacote(await exportar(), armazenamento, saida);
+      return lerZip(Buffer.concat(pedacos));
+    };
+
+    beforeEach(async () => {
+      categoriaId = (await db.query('SELECT categoria_id FROM compras WHERE id = $1', [compraId])).rows[0].categoria_id;
+    });
+
+    it('o período vale pela data da despesa; sem despesa, pela da nota; sem data, pelo dia do envio', async () => {
+      const d = await despesa(casaId, admin, '2026-11-10', 'Padaria');
+      const ligada = await enviarNota('a', { compraId: d, sugestao: { data_documento: '2026-01-01' } }); // a despesa manda
+      const soNota = await enviarNota('b', { sugestao: { data_documento: '2026-11-20' } });
+      await enviarNota('c', { sugestao: { data_documento: '2026-10-31' } }); // fora
+      const semData = await enviarNota('d'); // sem data: vale o dia do envio (hoje)
+      const linhas = await exportar();
+      // (se hoje cair em novembro de 2026, a sem data também entra; o resto é fixo)
+      expect(linhas.map((l) => l.id).filter((id) => id !== semData)).toEqual([ligada, soNota]);
+      await expect(exportar({ de: '2000-01-01', ate: '2000-12-31' })).rejects.toMatchObject({ status: 404 });
+      expect(linhas[0]).toMatchObject({ despesa_id: d, despesa_descricao: 'Padaria', data_referencia: '2026-11-10' });
+      const hoje = new Date().toISOString().slice(0, 10);
+      expect((await exportar({ de: hoje, ate: hoje })).map((l) => l.id)).toContain(semData);
+    });
+
+    it('categoria e pessoa filtram pela despesa; a nota sem despesa fica de fora', async () => {
+      const d = await despesa(casaId, admin, '2026-11-10', 'Padaria');
+      const ligada = await enviarNota('a', { compraId: d });
+      await enviarNota('b', { sugestao: { data_documento: '2026-11-12' } }); // sem despesa
+      expect((await exportar({ categoriaId })).map((l) => l.id)).toEqual([ligada]);
+      expect((await exportar({ pessoaId: admin })).map((l) => l.id)).toEqual([ligada]);
+      await expect(exportar({ pessoaId: membro })).rejects.toMatchObject({ status: 404 });
+    });
+
+    it('só membro; datas válidas; período vazio dá 404; desativado e outra casa não entram', async () => {
+      const id = await enviarNota('a', { sugestao: { data_documento: '2026-11-12' } });
+      await expect(prepararExportacao(db, fora, { casaId, de: '2026-11-01', ate: '2026-11-30' })).rejects.toMatchObject({ status: 403 });
+      await expect(exportar({ de: '12/11/2026' })).rejects.toMatchObject({ status: 400 });
+      await expect(exportar({ de: '2026-12-01', ate: '2026-11-01' })).rejects.toMatchObject({ status: 400 });
+      await enviar(db, armazenamento, fora, envio({ casaId: outraCasaId, bytes: foto('x'), sugestao: { data_documento: '2026-11-12' } }));
+      expect((await exportar()).map((l) => l.id)).toEqual([id]);
+      await desativar(db, membro, id);
+      await expect(exportar()).rejects.toMatchObject({ status: 404, message: /Nenhum comprovante/ });
+    });
+
+    it('pacote: arquivos originais com nome limpo e o indice.csv ligando cada um à despesa', async () => {
+      const d = await despesa(casaId, admin, '2026-11-10', 'Padaria');
+      const a = await enviarNota('conteudo-a', { compraId: d, nomeArquivo: 'nota 123.456.789-00.jpg', sugestao: { estabelecimento: 'Padaria Sol', valor: 45.9, moeda: 'BRL' } });
+      const b = await enviarNota('conteudo-b', { sugestao: { data_documento: '2026-11-20' } });
+      const zip = await gerarZip();
+
+      expect(Object.keys(zip).sort()).toEqual([`2026-11-10_padaria-sol_${a}.jpg`, `2026-11-20_sem-nome_${b}.jpg`, 'indice.csv']);
+      expect(zip[`2026-11-10_padaria-sol_${a}.jpg`].equals(foto('conteudo-a'))).toBe(true);
+      expect(Object.keys(zip).join()).not.toMatch(/123/); // o CPF do nome original não vaza
+
+      const csv = zip['indice.csv'].toString('utf8');
+      expect(csv.charCodeAt(0)).toBe(0xfeff);
+      const [, primeira, segunda] = csv.split('\r\n');
+      expect(primeira.startsWith(`2026-11-10_padaria-sol_${a}.jpg;10/11/2026;Padaria Sol;;45,90;BRL;${d};10/11/2026;Padaria;`)).toBe(true);
+      expect(primeira.endsWith(';ok')).toBe(true);
+      expect(segunda).toContain(`_${b}.jpg;20/11/2026;;;;;;;;;;`); // sem despesa: colunas da despesa vazias
+    });
+
+    it('o índice acusa arquivo alterado no armazenamento e arquivo que sumiu', async () => {
+      const a = await enviarNota('original', { sugestao: { data_documento: '2026-11-12' } });
+      const b = await enviarNota('outro', { sugestao: { data_documento: '2026-11-13' } });
+      guardados.set(gravados[0].chave, foto('TROCADO'));
+      guardados.delete(gravados[1].chave);
+      const zip = await gerarZip();
+      const linhas = zip['indice.csv'].toString('utf8').split('\r\n');
+      expect(linhas.find((l) => l.includes(`_${a}.jpg;`))).toContain('ARQUIVO ALTERADO');
+      expect(linhas.find((l) => l.includes(`_${b}.jpg;`))).toContain('ARQUIVO AUSENTE');
+      expect(Object.keys(zip).some((n) => n.endsWith(`_${b}.jpg`))).toBe(false); // o ausente não entra como arquivo
+    });
+  });
+
+  it('outro membro não desativa o que não é dele; admin sim', async () => {
+    const doAdmin = (await enviar(db, armazenamento, admin, envio())).comprovante.id;
+    await expect(desativar(db, membro, doAdmin)).rejects.toBeInstanceOf(ErroComprovante);
+    const doMembro = (await enviar(db, armazenamento, membro, envio({ bytes: PDF }))).comprovante.id;
+    await desativar(db, admin, doMembro);
+    expect((await obter(db, admin, doMembro)).ativo).toBe(false);
+  });
+});

@@ -1,0 +1,64 @@
+paths:
+  cotacoes-sugerida:
+    get:
+      tags: [Cotações]
+      summary: Cotação sugerida para lançar em outra moeda
+      description: >
+        Ordem: o último lançamento da casa na mesma moeda com a conversão
+        confirmada (compra em `sentido=saida`, receita em `sentido=entrada`;
+        já traz IOF e spread); sem histórico, a PTAX do último fechamento do
+        Banco Central (venda na saída, compra na entrada; não inclui IOF nem
+        spread; falha do serviço não bloqueia); sem nenhuma, cotação nula e a
+        pessoa digita o valor. Exige ser membro da casa.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: casa_id
+          in: query
+          required: true
+          schema:
+            type: integer
+        - name: moeda
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [USD, EUR, GBP, JPY]
+        - name: sentido
+          in: query
+          schema:
+            type: string
+            enum: [saida, entrada]
+            default: saida
+      responses:
+        "200":
+          description: Cotação sugerida (pode vir nula)
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/CotacaoSugerida"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+
+schemas:
+  CotacaoSugerida:
+    type: object
+    properties:
+      cotacao:
+        type: number
+        nullable: true
+        description: Quanto vale 1 unidade da moeda na moeda da casa.
+        example: 5.62
+      fonte:
+        type: string
+        nullable: true
+        enum: [ultima_confirmada, ptax, null]
+      data_referencia:
+        type: string
+        format: date
+        nullable: true
+        example: "2026-11-27"

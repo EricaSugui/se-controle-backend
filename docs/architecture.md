@@ -73,6 +73,30 @@ convite `email`: o Supabase envia o e-mail e o aceite usa
 existente (sem login) em vez de duplicá-la, e conflitos de cadastro
 retornam 409. Detalhes em `docs/convites.md`.
 
+## Importação de extrato e de fatura
+
+Rotas: `POST`/`GET /importacoes-extrato`, `GET
+/importacoes-extrato/:id/movimentos` (revisão com sugestões, candidatos e,
+na fatura, a conferência do total) e `PUT`/`DELETE
+/movimentos-bancarios/:id/decisao`. O código fica em `src/services/extrato/`:
+
+- **leitores**, um por formato, com a mesma saída (`LeituraExtrato`):
+  `ofx.ts`, `itauTxt.ts`, `btgXls.ts`, `nubank.ts`, `itauFatura.ts`,
+  `btgFatura.ts` e `mercadoPagoPdf.ts`; `index.ts` escolhe o leitor pelo
+  conteúdo (`lerExtrato`, e `lerExtratoArquivo` para PDF, assíncrono);
+- `planilha.ts` (SheetJS 0.20.3, vendorizado em `vendor/`) e `pdf.ts`
+  (`pdfjs-dist`, sem eval nem fontes do sistema);
+- `normalizar.ts` (decodificação, valores, datas e a chave natural),
+  `importar.ts` (grava o lote e as linhas sem duplicar), `revisao.ts`
+  (listagem, sugestões, candidatos, decisão) e `acessoConta.ts` (titular ou
+  quem gerencia).
+
+As decisões e o porquê estão em `decisoes-superficie-api.md`. Testes que
+dependem de SQL (`*.db.test.ts`) rodam contra o DEV local só com
+`TESTE_DB_URL`, sempre dentro de `BEGIN … ROLLBACK`; sem a variável, são
+pulados. Extratos reais nunca entram no repositório: as fixtures são
+sintéticas.
+
 ## Testes e desenvolvimento
 
 - **TDD é a prática preferencial para código novo e mudanças relevantes**:

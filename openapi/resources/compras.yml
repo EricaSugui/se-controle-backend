@@ -412,6 +412,34 @@ schemas:
           despesa; para despesas anuais, deve usar o mês de início da
           vigência (mês-âncora).
         example: null
+      moeda_original:
+        type: string
+        nullable: true
+        enum: [USD, EUR, GBP, JPY, null]
+        description: >
+          Compra em outra moeda (P2b). O valor oficial continua sendo
+          `valor_parcela`, na moeda da casa; o original fica ao lado. Só à
+          vista (`total_parcelas` 1, senão 400). Exige `valor_original` e
+          `conversao`. No PUT, omitido mantém o que existe; `null` limpa.
+        example: USD
+      valor_original:
+        type: number
+        nullable: true
+        description: Valor na moeda original (> 0).
+        example: 20
+      conversao:
+        type: string
+        nullable: true
+        enum: [estimada, confirmada, null]
+        description: >
+          `estimada` (veio da sugestão) ou `confirmada` (valor da fatura,
+          do extrato ou digitado). Vincular a compra estimada a uma linha da
+          fatura importada confirma o valor.
+      conversao_fonte:
+        type: string
+        nullable: true
+        enum: [ultima_confirmada, ptax, fatura, extrato, manual, null]
+        description: De onde veio o valor em reais. Confirmada sem fonte vira `manual`.
 
   Compra:
     allOf:
@@ -421,6 +449,25 @@ schemas:
           id:
             type: integer
             example: 1
+          fiscal_status:
+            type: string
+            nullable: true
+            readOnly: true
+            enum: [dedutivel, nao_dedutivel, null]
+            description: >
+              Decisão sobre dedutível do imposto de renda (somente leitura
+              aqui; muda por PUT /compras/{compraId}/fiscal). Nulo = sem
+              revisão.
+          natureza_fiscal_id:
+            type: integer
+            nullable: true
+            readOnly: true
+            description: Natureza fiscal (do país da casa); só em despesa dedutível.
+          beneficiario_id:
+            type: integer
+            nullable: true
+            readOnly: true
+            description: Pessoa da casa para quem foi a despesa; só em despesa dedutível.
           lancado_por_id:
             type: integer
             nullable: true
@@ -590,6 +637,19 @@ schemas:
       pode_editar:
         type: boolean
         description: Verdadeiro se o usuário registrou a compra ou é admin na casa dela.
+      moeda_original:
+        type: string
+        nullable: true
+        enum: [USD, EUR, GBP, JPY, null]
+        description: Moeda original da compra (P2b, só à vista); null em compra na moeda da casa.
+      valor_original:
+        type: number
+        nullable: true
+        example: 20
+      conversao:
+        type: string
+        nullable: true
+        enum: [estimada, confirmada, null]
 
   CompraPagadorInput:
     type: object

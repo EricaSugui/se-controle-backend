@@ -141,9 +141,12 @@ export async function importarExtrato(
            contraparte = COALESCE(contraparte, $6),
            tipo_banco = COALESCE(tipo_banco, $7),
            parcela_numero = COALESCE(parcela_numero, $8),
-           parcela_total = COALESCE(parcela_total, $9)
+           parcela_total = COALESCE(parcela_total, $9),
+           moeda_original = COALESCE(moeda_original, $10),
+           valor_original = COALESCE(valor_original, $11)
          WHERE id = $1`,
-        [movimentoId, linha.fitid, linha.dataOriginal, linha.horaLancamento ?? null, linha.acao, linha.contraparte, linha.tipoBanco, linha.parcelaNumero ?? null, linha.parcelaTotal ?? null]
+        [movimentoId, linha.fitid, linha.dataOriginal, linha.horaLancamento ?? null, linha.acao, linha.contraparte, linha.tipoBanco, linha.parcelaNumero ?? null, linha.parcelaTotal ?? null,
+         linha.moedaOriginal ?? null, linha.valorOriginalCentavos != null ? emReais(linha.valorOriginalCentavos) : null]
       );
     } else {
       novas++;
@@ -151,14 +154,15 @@ export async function importarExtrato(
         `INSERT INTO movimentos_bancarios
            (cartao_conta_id, chave_natural, fitid, data_lancamento, hora_lancamento, data_original, valor,
             descricao, acao, contraparte, tipo_banco, linha_original, primeira_importacao_id, chave_memoria,
-            parcela_numero, parcela_total)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+            parcela_numero, parcela_total, moeda_original, valor_original)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
          RETURNING id`,
         [
           cartaoContaId, chave, linha.fitid, linha.dataLancamento, linha.horaLancamento ?? null, linha.dataOriginal,
           emReais(linha.valorCentavos), linha.descricao, linha.acao, linha.contraparte, linha.tipoBanco,
           linha.linhaOriginal, importacaoId, chaveMemoria(linha, lido.conta.banco),
           linha.parcelaNumero ?? null, linha.parcelaTotal ?? null,
+          linha.moedaOriginal ?? null, linha.valorOriginalCentavos != null ? emReais(linha.valorOriginalCentavos) : null,
         ]
       );
       movimentoId = rows[0].id;

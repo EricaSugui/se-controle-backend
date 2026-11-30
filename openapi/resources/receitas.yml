@@ -227,6 +227,34 @@ schemas:
           receita vinculada a receita fixa, campo OMITIDO herda o
           conta_destino_id do contrato; null explícito = sem conta.
         example: null
+      moeda_original:
+        type: string
+        nullable: true
+        enum: [USD, EUR, GBP, JPY, null]
+        description: >
+          Receita em outra moeda (P2b-2). O valor oficial continua sendo
+          `valor_liquido`, na moeda da casa; `valor_original` é o líquido na
+          moeda de origem. Exige `valor_original` e `conversao`. No PUT,
+          omitido mantém o que existe; `null` limpa.
+        example: USD
+      valor_original:
+        type: number
+        nullable: true
+        description: Valor na moeda original (> 0).
+        example: 1000
+      conversao:
+        type: string
+        nullable: true
+        enum: [estimada, confirmada, null]
+        description: >
+          `estimada` (veio da sugestão) ou `confirmada` (valor do extrato ou
+          digitado). Vincular a receita estimada a uma linha do extrato
+          importado confirma o valor (o líquido passa ao do extrato).
+      conversao_fonte:
+        type: string
+        nullable: true
+        enum: [ultima_confirmada, ptax, fatura, extrato, manual, null]
+        description: De onde veio o valor em reais. Confirmada sem fonte vira `manual`.
 
   Receita:
     allOf:

@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import pool from '../db';
 import { autenticar } from '../middleware/auth';
+import { definirPais, ErroFiscal } from '../services/fiscal/servico';
 import { ERRO_CASA_PESSOAL, NOME_CASA_PESSOAL, ehCasaPessoal } from '../services/casaPessoal';
 
 const router = Router();
@@ -132,6 +133,20 @@ async function setAtivo(req: any, res: any, next: any, ativo: boolean) {
     next(err);
   }
 }
+
+// País fiscal da casa (separado da moeda). Só admin; vale também para o
+// espaço pessoal, que não passa pelo PUT. Trocar de país desfaz as marcações
+// de dedutível feitas com as naturezas do país antigo.
+router.patch('/:id/pais', autenticar, async (req, res, next) => {
+  try {
+    const casaId = Number(req.params.id);
+    if (!Number.isInteger(casaId)) return res.status(400).json({ erro: 'id inválido' });
+    res.json(await definirPais(pool, (req as any).usuario.id, casaId, req.body?.pais));
+  } catch (err) {
+    if (err instanceof ErroFiscal) return res.status(err.status).json({ erro: err.message });
+    next(err);
+  }
+});
 
 router.patch('/:id/ativar', autenticar, (req, res, next) => setAtivo(req, res, next, true));
 router.patch('/:id/desativar', autenticar, (req, res, next) => setAtivo(req, res, next, false));
