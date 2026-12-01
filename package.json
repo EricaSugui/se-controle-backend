@@ -30,6 +30,7 @@
     "comprovantes:start": "bash scripts/dev-comprovantes.sh start",
     "comprovantes:stop": "bash scripts/dev-comprovantes.sh stop",
     "comprovantes:status": "bash scripts/dev-comprovantes.sh status",
+    "comprovantes:compat": "dotenv -e .env.dev -- ts-node --transpile-only src/scripts/compatibilidadeS3.ts",
     "comprovantes:retencao": "dotenv -e .env.dev -- ts-node --transpile-only src/scripts/comprovantesRetencao.ts",
     "db:backup:prod": "bash scripts/backup-db.sh prod",
     "db:backup:tcc": "bash scripts/backup-db.sh tcc",

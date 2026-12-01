@@ -138,6 +138,15 @@ ponta no TCC. Procedimento: `se-controle-workspace/docs/ambiente/backup-restaura
 
 ## Backlog de features (sem urgência, já com contexto)
 
+- **Moeda por casa: projeção de saldo, faturas e cartões (01/12/2026)** — a moeda por
+  casa (P2) cobre painel, lançamentos, relatórios, fixas, acertos e metas, mas a
+  **projeção de saldo**, as **faturas** e os **cartões e contas** continuam só em
+  reais. Motivo: cartão e conta pertencem à pessoa, não a uma casa, então a
+  projeção não separa por moeda. Quando um cartão ou conta em dólar entrar (a casa
+  da irmã), decidir se a conta ganha moeda própria e se a projeção sai por moeda.
+  Plano da P2: workspace, `docs/planos/p1-p2-moeda-por-casa.md`.
+- **Pacote fiscal com arquivados (01/12/2026)** — só traz os ativos; a exportação de
+  comprovantes já tem "Incluir arquivados". Alinhar quando a jornada fiscal voltar.
 - **Hash chain** — intenção antiga de adicionar uma cadeia de hash ao
   backend (integridade/auditoria de lançamentos). Nunca escopado.
 - **Checagem de coerência de valor nas exceções** — o status compara
