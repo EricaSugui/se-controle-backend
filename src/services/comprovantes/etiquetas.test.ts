@@ -49,6 +49,11 @@ describe('caminhosNoZip', () => {
     expect(caminhosNoZip('a.jpg', undefined, true)).toEqual([`${PASTA_SEM_ETIQUETA}/a.jpg`]);
   });
 
+  it('com etiquetas pedidas, só as pastas delas (a nota não cria pasta de etiqueta que não foi pedida)', () => {
+    expect(caminhosNoZip('a.jpg', ['Médico', 'Dedutível'], true, ['medico'])).toEqual(['Médico/a.jpg']);
+    expect(caminhosNoZip('a.jpg', ['Médico', 'Dedutível'], true, ['Médico', 'DEDUTIVEL'])).toEqual(['Médico/a.jpg', 'Dedutível/a.jpg']);
+  });
+
   it('etiquetas que viram a mesma pasta não duplicam a cópia', () => {
     expect(caminhosNoZip('a.jpg', ['a:b', 'a*b'], true)).toEqual(['a-b/a.jpg']);
   });

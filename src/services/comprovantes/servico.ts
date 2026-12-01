@@ -553,7 +553,7 @@ export async function prepararExportacao(db: Consulta, pessoaId: number, f: Filt
  * algum arquivo foi alterado ou sumiu do armazenamento. Devolve quando o ZIP
  * termina de ser escrito em `destino`.
  */
-export async function escreverPacote(linhas: LinhaExportacao[], armazenamento: Armazenamento, destino: Writable, opcoes: { pastas?: boolean } = {}): Promise<void> {
+export async function escreverPacote(linhas: LinhaExportacao[], armazenamento: Armazenamento, destino: Writable, opcoes: { pastas?: boolean; etiquetasPedidas?: string[] } = {}): Promise<void> {
   const zip = archiver('zip', { zlib: { level: 1 } }); // foto e PDF já vêm comprimidos
   const terminou = new Promise<void>((resolve, reject) => {
     zip.on('error', reject);
@@ -566,7 +566,7 @@ export async function escreverPacote(linhas: LinhaExportacao[], armazenamento: A
   const indice: { linha: LinhaExportacao; arquivo: string; conferencia: Conferencia; pastas: string[] }[] = [];
   for (const linha of linhas) {
     // com pastas, a nota vai em cada pasta das suas etiquetas (o arquivo é lido uma vez só)
-    const caminhos = caminhosNoZip(nomeNoZip(linha), linha.etiquetas, !!opcoes.pastas);
+    const caminhos = caminhosNoZip(nomeNoZip(linha), linha.etiquetas, !!opcoes.pastas, opcoes.etiquetasPedidas);
     let conferencia: Conferencia = 'ok';
     try {
       const bytes = await armazenamento.ler(linha.chave_arquivo);

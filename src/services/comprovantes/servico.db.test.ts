@@ -551,6 +551,14 @@ descrever('comprovantes (banco real)', () => {
         await definirEtiquetas(db, membro, outro, ['Negócio']);
         const so = await prepararExportacao(db, membro, { ...base, casaId, etiquetas: ['medico'] });
         expect(so.map((l) => l.id)).toEqual([med]);
+        const zipSo = await (async () => {
+          const saida = new PassThrough();
+          const pedacos: Buffer[] = [];
+          saida.on('data', (p) => pedacos.push(p));
+          await escreverPacote(so, armazenamento, saida, { pastas: true, etiquetasPedidas: ['medico'] });
+          return lerZip(Buffer.concat(pedacos));
+        })();
+        expect(Object.keys(zipSo).filter((n) => n !== 'indice.csv')).toEqual([`Médico/${Object.keys(zipSo).find((n) => n.startsWith('Médico/'))!.split('/')[1]}`]);
         const plano = await gerar({ ...base, casaId, etiquetas: ['médico', 'NEGÓCIO'] }, false);
         expect(Object.keys(plano).every((n) => !n.includes('/'))).toBe(true);
         expect(Object.keys(plano)).toHaveLength(3);

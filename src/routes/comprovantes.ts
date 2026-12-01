@@ -152,7 +152,7 @@ router.get('/exportacao', async (req, res, next) => {
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="${nomeDoPacote(casaId, de, ate)}"`);
     res.setHeader('Cache-Control', 'no-store'); // tem CPF e dados pessoais
-    await escreverPacote(linhas, armazenamentoS3, res, { pastas: req.query.pastas === 'true' });
+    await escreverPacote(linhas, armazenamentoS3, res, { pastas: req.query.pastas === 'true', etiquetasPedidas: lerEtiquetasDaConsulta(req.query.etiquetas) });
   } catch (err) {
     // já começou a enviar o ZIP: não dá para trocar o status, só cortar a conexão
     if (res.headersSent) return void res.destroy(err as Error);

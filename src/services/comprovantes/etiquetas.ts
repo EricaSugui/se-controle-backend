@@ -52,9 +52,13 @@ export function pastaDaEtiqueta(etiqueta: string): string {
 /**
  * Onde o arquivo vai no ZIP. Sem pastas: só o nome. Com pastas: uma cópia em cada
  * pasta das etiquetas da nota (duas etiquetas, duas pastas) ou em "Sem etiqueta".
+ * `pedidas`: quando a pessoa escolheu só algumas etiquetas, só entram as pastas
+ * delas (a nota não cria pasta de uma etiqueta que ela não pediu).
  */
-export function caminhosNoZip(nomeDoArquivo: string, etiquetas: string[] | undefined, pastas: boolean): string[] {
+export function caminhosNoZip(nomeDoArquivo: string, etiquetas: string[] | undefined, pastas: boolean, pedidas: string[] = []): string[] {
   if (!pastas) return [nomeDoArquivo];
-  const nomes = etiquetas && etiquetas.length > 0 ? etiquetas.map(pastaDaEtiqueta) : [PASTA_SEM_ETIQUETA];
+  const chavesPedidas = new Set(pedidas.map(chaveDaEtiqueta));
+  const dasPedidas = (etiquetas ?? []).filter((t) => chavesPedidas.size === 0 || chavesPedidas.has(chaveDaEtiqueta(t)));
+  const nomes = dasPedidas.length > 0 ? dasPedidas.map(pastaDaEtiqueta) : [PASTA_SEM_ETIQUETA];
   return Array.from(new Set(nomes)).map((pasta) => `${pasta}/${nomeDoArquivo}`);
 }
