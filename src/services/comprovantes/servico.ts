@@ -100,12 +100,12 @@ export function lerSugestao(corpo: Record<string, unknown>): Sugestao {
   return saida as Sugestao;
 }
 
-type Acesso = { casa_id: number; enviado_por_id: number | null; visibilidade: string; papel: string; ativo: boolean; compra_id: number | null; chave_arquivo: string; tipo_conteudo: string; nome_original: string | null };
+type Acesso = { casa_id: number; enviado_por_id: number | null; visibilidade: string; descartado_em: string | null; papel: string; ativo: boolean; compra_id: number | null; chave_arquivo: string; tipo_conteudo: string; nome_original: string | null };
 
 /** Comprovante que a pessoa pode ver (membro da casa). 404 também sem acesso: não revela que existe. */
 async function acessar(db: Consulta, pessoaId: number, id: number): Promise<Acesso & { podeEditar: boolean }> {
   const { rows } = await db.query(
-    `SELECT c.casa_id, c.enviado_por_id, c.visibilidade, c.ativo, c.compra_id, c.chave_arquivo, c.tipo_conteudo, c.nome_original, cp.papel
+    `SELECT c.casa_id, c.enviado_por_id, c.visibilidade, c.descartado_em, c.ativo, c.compra_id, c.chave_arquivo, c.tipo_conteudo, c.nome_original, cp.papel
        FROM comprovantes c
        JOIN casa_pessoas cp ON cp.casa_id = c.casa_id AND cp.pessoa_id = $2
       WHERE c.id = $1`,
@@ -210,6 +210,7 @@ export async function listar(db: Consulta, pessoaId: number, f: FiltroLista) {
 /** URL pré-assinada de poucos minutos, depois de checar a casa. */
 export async function urlDoArquivo(db: Consulta, armazenamento: Armazenamento, pessoaId: number, id: number) {
   const a = await acessar(db, pessoaId, id);
+  if (a.descartado_em) throw new ErroComprovante(410, 'O arquivo deste comprovante foi apagado');
   const extensao = a.chave_arquivo.split('.').pop() ?? 'bin';
   const url = await armazenamento.urlParaVer(a.chave_arquivo, nomeParaDownload(a.nome_original, extensao), a.tipo_conteudo);
   return { url };
@@ -235,6 +236,91 @@ export async function vincular(db: Consulta, pessoaId: number, id: number, compr
   if (compraId !== null) await exigirCompraDaCasa(db, compraId, a.casa_id);
   await db.query('UPDATE comprovantes SET compra_id = $2 WHERE id = $1', [id, compraId]);
   return obter(db, pessoaId, id);
+}
+
+/**
+ * Apaga o arquivo e os dados lidos da nota (valor, data, estabelecimento,
+ * emitente, observação, nome). A linha fica, ligada à despesa, que continua.
+ * Transação do chamador: o banco muda primeiro e o arquivo sai por último; se
+ * apagar do armazenamento falhar, o erro sobe e o banco volta atrás.
+ */
+async function apagarArquivoEDados(
+  db: Consulta,
+  armazenamento: Armazenamento,
+  id: number,
+  motivo: 'usuario' | 'retencao',
+  pessoaId: number | null,
+  // sem transação (rotina de retenção): apaga o arquivo antes; se o banco falhar, a linha ainda diz
+  // que existe e a próxima rodada termina o serviço (apagar de novo não dá erro)
+  arquivoPrimeiro = false
+) {
+  if (arquivoPrimeiro) {
+    const { rows: antes } = await db.query('SELECT chave_arquivo FROM comprovantes WHERE id = $1 AND descartado_em IS NULL', [id]);
+    if (antes.length === 0) return false;
+    await armazenamento.apagar(antes[0].chave_arquivo);
+  }
+  const { rows } = await db.query(
+    `UPDATE comprovantes SET
+        ativo = false,
+        desativado_em = COALESCE(desativado_em, now()),
+        desativado_por_id = COALESCE(desativado_por_id, $3),
+        descartado_em = now(), descartado_motivo = $2,
+        valor = NULL, moeda = NULL, data_documento = NULL, estabelecimento = NULL,
+        documento_emitente = NULL, observacao = NULL, nome_original = NULL
+      WHERE id = $1 AND descartado_em IS NULL
+      RETURNING chave_arquivo`,
+    [id, motivo, pessoaId]
+  );
+  if (rows.length === 0) return false;
+  if (!arquivoPrimeiro) await armazenamento.apagar(rows[0].chave_arquivo);
+  return true;
+}
+
+/**
+ * Descarte definitivo pedido pela pessoa. Quem enviou ou admin da casa (o
+ * privado de outro membro nem aparece). Não tem volta: o app oferece a
+ * exportação antes.
+ */
+export async function descartar(db: Consulta, armazenamento: Armazenamento, pessoaId: number, id: number) {
+  const a = await acessar(db, pessoaId, id);
+  if (!a.podeEditar) throw new ErroComprovante(403, 'Você não tem permissão para apagar este comprovante');
+  await apagarArquivoEDados(db, armazenamento, id, 'usuario', pessoaId);
+}
+
+export type VencidoPelaRetencao = { id: number; casa_id: number; ano_da_despesa: number; retencao_anos: number };
+
+/**
+ * Comprovantes cujo prazo acabou: o ano da despesa (ou da nota, ou do envio)
+ * mais os anos de retenção da casa já fechou. Lançado em 2026 com 5 anos: vale
+ * até 31/12/2031 e entra aqui a partir de 01/01/2032. Inclui os que a pessoa
+ * já "excluiu" (desativou) mas cujo arquivo ainda existe.
+ */
+export async function vencidosPelaRetencao(db: Consulta, hoje: Date = new Date()): Promise<VencidoPelaRetencao[]> {
+  const { rows } = await db.query(
+    `SELECT * FROM (
+       SELECT cm.id, cm.casa_id, ca.retencao_comprovantes_anos AS retencao_anos,
+              EXTRACT(year FROM COALESCE(c.data, cm.data_documento, (cm.created_at AT TIME ZONE 'America/Sao_Paulo')::date))::int AS ano_da_despesa
+         FROM comprovantes cm
+         JOIN casas ca ON ca.id = cm.casa_id
+         LEFT JOIN compras c ON c.id = cm.compra_id
+        WHERE cm.descartado_em IS NULL
+     ) x
+     WHERE x.ano_da_despesa + x.retencao_anos < $1
+     ORDER BY x.id`,
+    [hoje.getFullYear()]
+  );
+  return rows;
+}
+
+/** Apaga o que venceu (ou só conta, sem `aplicar`). Devolve o que apagou. */
+export async function aplicarRetencao(db: Consulta, armazenamento: Armazenamento, opcoes: { hoje?: Date; aplicar: boolean }) {
+  const vencidos = await vencidosPelaRetencao(db, opcoes.hoje);
+  if (!opcoes.aplicar) return { vencidos, apagados: 0 };
+  let apagados = 0;
+  for (const v of vencidos) {
+    if (await apagarArquivoEDados(db, armazenamento, v.id, 'retencao', null, true)) apagados++;
+  }
+  return { vencidos, apagados };
 }
 
 /** "Excluir" é desativar: o arquivo original fica guardado. Quem enviou ou admin da casa. */

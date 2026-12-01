@@ -27,6 +27,7 @@ descrever('pacote fiscal (banco real)', () => {
 
   const armazenamento: Armazenamento = {
     async gravar() {},
+    async apagar() {},
     async urlParaVer() {
       return '';
     },

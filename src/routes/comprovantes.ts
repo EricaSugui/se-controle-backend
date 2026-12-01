@@ -14,6 +14,7 @@ import { nomeDoPacote } from '../services/comprovantes/exportacao';
 import {
   atualizarSugestao,
   definirPreferenciaDeVisibilidade,
+  descartar,
   definirVisibilidade,
   desativar,
   enviar,
@@ -169,6 +170,29 @@ router.put('/preferencia', async (req, res, next) => {
     const casaId = lerId(req.query.casa_id);
     if (casaId === null) return res.status(400).json({ erro: 'casa_id é obrigatório' });
     res.json(await definirPreferenciaDeVisibilidade(pool, (req as any).usuario.id, casaId, req.body?.visibilidade_padrao));
+  } catch (err) {
+    tratar(err, res, next);
+  }
+});
+
+// Apagar o arquivo para sempre (e os dados lidos da nota). Quem enviou ou admin da casa.
+// Diferente de DELETE /:id, que só tira da lista e guarda o arquivo.
+router.delete('/:id/definitivo', async (req, res, next) => {
+  try {
+    const id = lerId(req.params.id);
+    if (id === null) return res.status(400).json({ erro: 'id inválido' });
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await descartar(client, armazenamentoS3, (req as any).usuario.id, id);
+      await client.query('COMMIT');
+      res.status(204).end();
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
   } catch (err) {
     tratar(err, res, next);
   }
