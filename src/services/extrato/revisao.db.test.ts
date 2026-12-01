@@ -53,7 +53,7 @@ descrever('revisão do extrato (banco real)', () => {
   afterEach(() => db.query('ROLLBACK'));
 
   const importar = async (linhas: string[]) =>
-    (await importarExtrato(db, { pessoaId, cartaoContaId: contaId, nomeArquivo: null, lido: lerExtrato(txt(linhas)) })).importacao.id;
+    (await importarExtrato(db, { pessoaId, cartaoContaId: contaId, lido: lerExtrato(txt(linhas)) })).importacao.id;
 
   const compra = async (data: string, valor: string, extra: { cartao?: number | null } = {}) => {
     const id = (

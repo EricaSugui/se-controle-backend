@@ -59,6 +59,5 @@ export async function lerExtratoArquivo(bytes: Buffer, opcoes: { senha?: string 
 
 export { FormatoNaoReconhecido } from './tipos';
 export { PdfComSenha } from './pdf';
-export { limparNomeArquivo } from './normalizar';
 export type { ExtratoLido, LinhaComChave } from './tipos';
 export { FORMATOS_FATURA } from './tipos';

@@ -98,7 +98,7 @@ descrever('lançar em outra moeda (banco real)', () => {
         })
       );
     const importar = async (reais: number, usd: string) =>
-      (await importarExtrato(db, { pessoaId, cartaoContaId: cartaoId, nomeArquivo: null, lido: fatura(reais, usd) })).importacao.id;
+      (await importarExtrato(db, { pessoaId, cartaoContaId: cartaoId, lido: fatura(reais, usd) })).importacao.id;
 
     it('casa pela moeda e pelo valor original (não pelo valor em reais) e sugere vincular', async () => {
       const estimada = await compraUsd('2026-11-10', 20, 110.86, 'estimada', 'ptax');
