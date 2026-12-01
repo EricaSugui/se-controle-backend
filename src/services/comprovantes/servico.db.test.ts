@@ -7,7 +7,7 @@ import { Client } from 'pg';
 import { PassThrough } from 'stream';
 import { lerZip } from '../../testes/lerZip';
 import type { Armazenamento } from './armazenamento';
-import { aplicarRetencao, atualizarSugestao, definirPreferenciaDeVisibilidade, descartar, vencidosPelaRetencao, definirVisibilidade, desativar, enviar, ErroComprovante, escreverPacote, lerSugestao, listar, obter, preferenciaDeVisibilidade, prepararExportacao, sugerirDespesas, urlDoArquivo, vincular } from './servico';
+import { aplicarRetencao, atualizarSugestao, definirPreferenciaDeVisibilidade, desarquivar, descartar, vencidosPelaRetencao, definirVisibilidade, desativar, enviar, ErroComprovante, escreverPacote, lerSugestao, listar, obter, preferenciaDeVisibilidade, prepararExportacao, sugerirDespesas, urlDoArquivo, vincular } from './servico';
 
 
 const URL = process.env.TESTE_DB_URL;
@@ -447,6 +447,30 @@ descrever('comprovantes (banco real)', () => {
   });
 
   describe('descarte e retenção (LGPD)', () => {
+    it('arquivar tira da lista e guarda tudo; desarquivar devolve; o apagado para sempre não volta nem aparece nos arquivados', async () => {
+      const id = (await enviar(db, armazenamento, membro, envio({ sugestao: { valor: 12, estabelecimento: 'Padaria' } }))).comprovante.id;
+      await desativar(db, membro, id);
+      expect((await listar(db, membro, { casaId, caixa: true })).map((c) => c.id)).not.toContain(id);
+      const arquivados = await listar(db, membro, { casaId, incluirInativos: true });
+      expect(arquivados.find((c) => c.id === id)).toMatchObject({ ativo: false, estabelecimento: 'Padaria' });
+      const volta = await desarquivar(db, membro, id);
+      expect(volta).toMatchObject({ ativo: true, estabelecimento: 'Padaria' });
+      expect((await listar(db, membro, { casaId, caixa: true })).map((c) => c.id)).toContain(id);
+      expect((await db.query('SELECT desativado_em FROM comprovantes WHERE id = $1', [id])).rows[0].desativado_em).toBeNull();
+      // desarquivar o que já está na lista não faz nada
+      expect((await desarquivar(db, membro, id)).ativo).toBe(true);
+      // apagado para sempre: some dos arquivados e não volta
+      await descartar(db, armazenamento, membro, id);
+      expect((await listar(db, membro, { casaId, incluirInativos: true })).map((c) => c.id)).not.toContain(id);
+      await expect(desarquivar(db, membro, id)).rejects.toMatchObject({ status: 410 });
+    });
+
+    it('quem não enviou não desarquiva o que não é seu (nem o privado aparece)', async () => {
+      const id = (await enviar(db, armazenamento, membro, envio({ visibilidade: 'privado' }))).comprovante.id;
+      await desativar(db, membro, id);
+      await expect(desarquivar(db, admin, id)).rejects.toMatchObject({ status: 404 });
+    });
+
     it('descartar apaga o arquivo e os dados lidos, tira da lista e a despesa continua', async () => {
       const id = (await enviar(db, armazenamento, membro, envio({ compraId, sugestao: { valor: 80, estabelecimento: 'Clínica', documento_emitente: '12345678000190', observacao: 'exame' } }))).comprovante.id;
       const chave = (await db.query('SELECT chave_arquivo FROM comprovantes WHERE id = $1', [id])).rows[0].chave_arquivo;

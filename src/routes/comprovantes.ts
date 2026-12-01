@@ -16,6 +16,7 @@ import {
   definirPreferenciaDeVisibilidade,
   descartar,
   definirVisibilidade,
+  desarquivar,
   desativar,
   enviar,
   escreverPacote,
@@ -261,6 +262,17 @@ router.put('/:id/compra', async (req, res, next) => {
     const compraId = req.body?.compra_id;
     if (compraId !== null && !Number.isInteger(compraId)) return res.status(400).json({ erro: 'compra_id deve ser um número ou null' });
     res.json(await vincular(pool, (req as any).usuario.id, id, compraId));
+  } catch (err) {
+    tratar(err, res, next);
+  }
+});
+
+// Arquivar (antes "excluir"): tira da lista e guarda o arquivo; dá para desarquivar
+router.post('/:id/desarquivar', async (req, res, next) => {
+  try {
+    const id = lerId(req.params.id);
+    if (id === null) return res.status(400).json({ erro: 'id inválido' });
+    res.json(await desarquivar(pool, (req as any).usuario.id, id));
   } catch (err) {
     tratar(err, res, next);
   }

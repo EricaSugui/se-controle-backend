@@ -194,6 +194,8 @@ export async function listar(db: Consulta, pessoaId: number, f: FiltroLista) {
   const papel = await exigirMembro(db, pessoaId, f.casaId);
   const params: unknown[] = [f.casaId];
   let onde = 'c.casa_id = $1';
+  // o que foi apagado para sempre não é arquivo: não tem mais o que mostrar
+  onde += ' AND c.descartado_em IS NULL';
   if (!f.incluirInativos) onde += ' AND c.ativo';
   if (f.compraId !== undefined) {
     params.push(f.compraId);
@@ -323,12 +325,22 @@ export async function aplicarRetencao(db: Consulta, armazenamento: Armazenamento
   return { vencidos, apagados };
 }
 
-/** "Excluir" é desativar: o arquivo original fica guardado. Quem enviou ou admin da casa. */
+/** "Arquivar" (antes "excluir") é desativar: o arquivo original fica guardado e dá para voltar. Quem enviou ou admin da casa. */
 export async function desativar(db: Consulta, pessoaId: number, id: number) {
   const a = await acessar(db, pessoaId, id);
   if (!a.podeEditar) throw new ErroComprovante(403, 'Você não tem permissão para excluir este comprovante');
   if (!a.ativo) return;
   await db.query('UPDATE comprovantes SET ativo = false, desativado_em = now(), desativado_por_id = $2 WHERE id = $1', [id, pessoaId]);
+}
+
+/** Tira do arquivo e volta para a lista (e para a caixa de entrada, se não tem despesa). O que já foi apagado para sempre não volta. */
+export async function desarquivar(db: Consulta, pessoaId: number, id: number) {
+  const a = await acessar(db, pessoaId, id);
+  if (!a.podeEditar) throw new ErroComprovante(403, 'Você não tem permissão para desarquivar este comprovante');
+  if (a.descartado_em) throw new ErroComprovante(410, 'O arquivo deste comprovante foi apagado e não volta');
+  if (a.ativo) return obter(db, pessoaId, id);
+  await db.query('UPDATE comprovantes SET ativo = true, desativado_em = NULL, desativado_por_id = NULL WHERE id = $1', [id]);
+  return obter(db, pessoaId, id);
 }
 
 /** Preferência da pessoa nesta casa: a visibilidade dos comprovantes que ela enviar daqui em diante. */
