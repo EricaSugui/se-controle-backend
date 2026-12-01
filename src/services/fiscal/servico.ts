@@ -15,7 +15,8 @@ export class ErroFiscal extends Error {
 }
 
 /** Países que a casa pode ter. Ter um país não obriga a ter catálogo fiscal. */
-export const PAISES = ['BR', 'US', 'JP'] as const;
+// ZZ = "várias / automático" (casa com notas de países diferentes); não tem catálogo fiscal
+export const PAISES = ['BR', 'US', 'JP', 'ZZ'] as const;
 export type Pais = (typeof PAISES)[number];
 export const ehPais = (v: unknown): v is Pais => typeof v === 'string' && (PAISES as readonly string[]).includes(v);
 

@@ -11,11 +11,16 @@ interface DashboardCasa {
   saldo_casa: number;
   percentual_custeio: number;
   minha_parte: number;
+  moeda: string; // moeda da casa: todo valor dela é nesta moeda
+  pais: string;
 }
 
 interface Dashboard {
   competencia: string;
+  /** Soma só das casas em reais (o que a versão antiga do app espera). */
   minha_parte_total: number;
+  /** Minha parte por moeda; nenhuma soma mistura moedas. */
+  minha_parte_por_moeda: Record<string, number>;
   casas: DashboardCasa[];
 }
 
@@ -23,18 +28,22 @@ export async function calcularResumo(
   competencia: string,
   pessoaId: number,
   eixo: 'caixa' | 'competencia' = 'caixa',
-  casaId?: number
+  casaId?: number,
+  // P1: versão antiga do app não recebe casas que não são em reais
+  incluirEstrangeiras = true,
+  db: { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> } = pool
 ): Promise<Dashboard> {
   const casasParams: unknown[] = [pessoaId];
-  let casasQuery = `SELECT c.id, c.nome, c.usa_custeio, c.pessoal FROM casas c
+  let casasQuery = `SELECT c.id, c.nome, c.usa_custeio, c.pessoal, c.moeda, c.pais FROM casas c
      JOIN casa_pessoas cp ON cp.casa_id = c.id
      WHERE c.ativo = true AND cp.pessoa_id = $1`;
   if (casaId !== undefined) {
     casasParams.push(casaId);
     casasQuery += ' AND c.id = $2';
   }
+  if (!incluirEstrangeiras) casasQuery += " AND c.moeda = 'BRL'";
   casasQuery += ' ORDER BY c.nome';
-  const { rows: casasRows } = await pool.query(casasQuery, casasParams);
+  const { rows: casasRows } = await db.query(casasQuery, casasParams);
 
   const gastosQuery = eixo === 'competencia'
     ? `SELECT c.casa_id, COALESCE(SUM(p.valor), 0) AS total
@@ -46,11 +55,11 @@ export async function calcularResumo(
     ? [competencia]
     : [competenciaParaData(competencia), competenciaParaData(adicionarMesesCompetencia(competencia, 1))];
 
-  const { rows: gastosRows } = await pool.query(gastosQuery, gastosParams);
+  const { rows: gastosRows } = await db.query(gastosQuery, gastosParams);
   const gastosPorCasa: Record<number, number> = {};
   gastosRows.forEach((row: any) => { gastosPorCasa[row.casa_id] = Number(row.total); });
 
-  const { rows: receitasRows } = await pool.query(
+  const { rows: receitasRows } = await db.query(
     `SELECT casa_id, COALESCE(SUM(valor_liquido), 0) AS total
      FROM receitas WHERE competencia = $1 GROUP BY casa_id`,
     [competencia]
@@ -60,6 +69,7 @@ export async function calcularResumo(
 
   const casas: DashboardCasa[] = [];
   let minhaParteTotal = 0;
+  const minhaPartePorMoeda: Record<string, number> = {};
 
   for (const casa of casasRows) {
     const gastosCasa = gastosPorCasa[casa.id] || 0;
@@ -67,7 +77,7 @@ export async function calcularResumo(
 
     // percentual do PRÓPRIO usuário — sem o filtro de pessoa, LIMIT 1
     // devolvia uma linha arbitrária quando a casa tem custeio compartilhado
-    const { rows: percentualRows } = await pool.query(
+    const { rows: percentualRows } = await db.query(
       `SELECT percentual FROM percentuais_custeio
        WHERE casa_id = $1 AND competencia = $2 AND pessoa_id = $3 LIMIT 1`,
       [casa.id, competencia, pessoaId]
@@ -85,9 +95,13 @@ export async function calcularResumo(
       minha_parte: minhaParte,
       usa_custeio: casa.usa_custeio,
       pessoal: casa.pessoal,
+      moeda: casa.moeda,
+      pais: casa.pais,
     });
-    minhaParteTotal += minhaParte;
+    // nenhuma soma mistura moedas: o total antigo é só das casas em reais
+    if (casa.moeda === 'BRL') minhaParteTotal += minhaParte;
+    minhaPartePorMoeda[casa.moeda] = (minhaPartePorMoeda[casa.moeda] ?? 0) + minhaParte;
   }
 
-  return { competencia, minha_parte_total: minhaParteTotal, casas };
+  return { competencia, minha_parte_total: minhaParteTotal, minha_parte_por_moeda: minhaPartePorMoeda, casas };
 }

@@ -4,6 +4,7 @@ import { autenticar } from '../middleware/auth';
 import { ehCompetenciaValida } from '../utils/competencia';
 import { hojeNoFuso } from '../utils/fuso';
 import { ehNumeroValido } from '../utils/numero';
+import { erroMoedaIgualACasa } from '../services/moedaDaCasa';
 import { lerMoedaOriginalReceitaFixa } from '../utils/moedaOriginal';
 import { calcularStatusReceitasFixas } from '../services/receitasFixasStatus';
 import createExcecoesRouter from './excecoesFixasRouter';
@@ -199,6 +200,8 @@ router.post('/', autenticar, async (req, res, next) => {
     // outra moeda (P2b-2): valor_esperado em reais segue opcional
     const moeda = lerMoedaOriginalReceitaFixa(req.body);
     if (typeof moeda === 'object' && 'erro' in moeda) return res.status(400).json({ erro: moeda.erro });
+    const erroMoedaDaCasa = await erroMoedaIgualACasa(pool, (req.body as any)?.casa_id, moeda);
+    if (erroMoedaDaCasa) return res.status(400).json({ erro: erroMoedaDaCasa });
     const original = typeof moeda === 'object' ? moeda : null;
 
     // lancado_por_id é sempre o usuário autenticado — nunca vem do body
@@ -248,6 +251,8 @@ router.put('/:id', autenticar, async (req, res, next) => {
     // outra moeda: omitido mantém (PUT de app antigo); null limpa
     const moeda = lerMoedaOriginalReceitaFixa(req.body);
     if (typeof moeda === 'object' && 'erro' in moeda) return res.status(400).json({ erro: moeda.erro });
+    const erroMoedaDaCasa = await erroMoedaIgualACasa(pool, (req.body as any)?.casa_id, moeda);
+    if (erroMoedaDaCasa) return res.status(400).json({ erro: erroMoedaDaCasa });
     const original = typeof moeda === 'object' ? moeda : null;
 
     const { rows } = await pool.query(

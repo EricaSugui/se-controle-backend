@@ -14,13 +14,17 @@ describe('lerMoedaOriginal (compra)', () => {
   });
 
   it.each([
-    [{ moeda_original: 'BRL', valor_original: 1, conversao: 'estimada' }, /moeda_original/],
+    [{ moeda_original: 'CAD', valor_original: 1, conversao: 'estimada' }, /moeda_original/],
     [{ moeda_original: 'USD', valor_original: 0, conversao: 'estimada' }, /valor_original/],
     [{ moeda_original: 'USD', valor_original: '20', conversao: 'estimada' }, /valor_original/],
     [{ moeda_original: 'USD', valor_original: 20, conversao: 'talvez' }, /conversao/],
     [{ moeda_original: 'USD', valor_original: 20, conversao: 'estimada', conversao_fonte: 'chute' }, /conversao_fonte/],
   ])('recusa %p', (corpo, erro) => {
     expect((lerMoedaOriginal(corpo, 1) as { erro: string }).erro).toMatch(erro);
+  });
+
+  it('BRL vale como moeda original (numa casa que não é em reais)', () => {
+    expect(lerMoedaOriginal({ moeda_original: 'BRL', valor_original: 50, conversao: 'estimada' }, 1)).toMatchObject({ moeda_original: 'BRL', valor_original: 50 });
   });
 
   it('só à vista', () => {

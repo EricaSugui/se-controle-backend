@@ -122,10 +122,17 @@ describe('casas', () => {
 
   it('GET /casas lista só as casas de que a pessoa participa', async () => {
     query.mockResolvedValueOnce({ rows: [] });
-    await handler(casasRouter, '/', 'get')({ query: { ativo: 'true' }, usuario }, criarRes(), jest.fn());
+    await handler(casasRouter, '/', 'get')({ query: { ativo: 'true' }, usuario, header: () => 'moeda-por-casa' }, criarRes(), jest.fn());
     const [sql, params] = query.mock.calls[0];
     expect(sql).toContain('SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1');
+    expect(sql).not.toContain("moeda = 'BRL'");
     expect(params).toEqual([1, true]);
+  });
+
+  it('GET /casas: versão antiga do app (sem o cabeçalho) não vê casa que não é em reais', async () => {
+    query.mockResolvedValueOnce({ rows: [] });
+    await handler(casasRouter, '/', 'get')({ query: {}, usuario, header: () => undefined }, criarRes(), jest.fn());
+    expect(query.mock.calls[0][0]).toContain("moeda = 'BRL'");
   });
 });
 

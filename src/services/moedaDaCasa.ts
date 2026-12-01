@@ -1,0 +1,76 @@
+// Moeda da casa (P2). Cada casa tem uma moeda; todo valor oficial é nela.
+// Plano: se-controle-workspace, docs/planos/p1-p2-moeda-por-casa.md.
+
+type Consulta = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
+
+export const MOEDAS_DA_CASA = ['BRL', 'USD', 'EUR', 'GBP', 'JPY'] as const;
+export type MoedaDaCasa = (typeof MOEDAS_DA_CASA)[number];
+
+export const ehMoedaDaCasa = (v: unknown): v is MoedaDaCasa => typeof v === 'string' && (MOEDAS_DA_CASA as readonly string[]).includes(v);
+
+export class ErroMoeda extends Error {
+  constructor(public status: number, mensagem: string) {
+    super(mensagem);
+  }
+}
+
+/**
+ * P1: o app que sabe mostrar valores em outra moeda diz isso no cabeçalho
+ * `X-App-Suporta: moeda-por-casa`. Quem não diz (versão antiga) não vê as casas
+ * que não são em reais, para não mostrar "R$" num valor em dólar.
+ */
+export function clienteSuportaMoedaPorCasa(req: { header: (nome: string) => string | string[] | undefined }): boolean {
+  const valor = req.header('x-app-suporta') ?? '';
+  const cabecalho = Array.isArray(valor) ? valor.join(',') : valor;
+  return cabecalho.split(',').map((t) => t.trim()).includes('moeda-por-casa');
+}
+
+/** Moeda da casa, ou null se a casa não existe. */
+export async function moedaDaCasa(db: Consulta, casaId: number | string): Promise<MoedaDaCasa | null> {
+  const { rows } = await db.query('SELECT moeda FROM casas WHERE id = $1', [casaId]);
+  return rows.length === 0 ? null : (rows[0].moeda as MoedaDaCasa);
+}
+
+/** A casa já tem despesa, receita ou contrato? Aí a moeda não troca mais. */
+export async function casaTemLancamentos(db: Consulta, casaId: number): Promise<boolean> {
+  const { rows } = await db.query(
+    `SELECT EXISTS (SELECT 1 FROM compras WHERE casa_id = $1)
+         OR EXISTS (SELECT 1 FROM receitas WHERE casa_id = $1)
+         OR EXISTS (SELECT 1 FROM despesas_fixas WHERE casa_id = $1)
+         OR EXISTS (SELECT 1 FROM receitas_fixas WHERE casa_id = $1) AS tem`,
+    [casaId]
+  );
+  return rows[0].tem === true;
+}
+
+/**
+ * Lançamento "em outra moeda" precisa ser em moeda diferente da casa. Recebe o
+ * que `lerMoedaOriginal*` devolveu; só olha o caso preenchido. Casa desconhecida
+ * (contrato sem casa) não valida: assume reais.
+ */
+export async function erroMoedaIgualACasa(db: Consulta, casaId: unknown, lido: unknown): Promise<string | null> {
+  if (typeof lido !== 'object' || lido === null || !('moeda_original' in lido)) return null;
+  if (!Number.isInteger(casaId)) return null;
+  const moeda = await moedaDaCasa(db, casaId as number);
+  return moeda !== null && moeda === (lido as { moeda_original: string }).moeda_original
+    ? 'A moeda do lançamento é a mesma da casa: lance sem moeda original'
+    : null;
+}
+
+/**
+ * Troca a moeda da casa. Só admin; só enquanto a casa não tem lançamentos
+ * (trocar com histórico reconverteria tudo: fora de escopo).
+ */
+export async function definirMoeda(db: Consulta, pessoaId: number, casaId: number, moeda: unknown): Promise<{ id: number; moeda: MoedaDaCasa }> {
+  if (!ehMoedaDaCasa(moeda)) throw new ErroMoeda(400, `moeda deve ser uma de: ${MOEDAS_DA_CASA.join(', ')}`);
+  const { rows: admin } = await db.query(`SELECT 1 FROM casa_pessoas WHERE casa_id = $1 AND pessoa_id = $2 AND papel = 'admin'`, [casaId, pessoaId]);
+  if (admin.length === 0) throw new ErroMoeda(403, 'Apenas admins da casa podem mudar a moeda');
+  const atual = await moedaDaCasa(db, casaId);
+  if (atual === null) throw new ErroMoeda(404, 'Casa não encontrada');
+  if (atual === moeda) return { id: casaId, moeda };
+  if (await casaTemLancamentos(db, casaId)) {
+    throw new ErroMoeda(409, 'A moeda não pode mudar depois do primeiro lançamento. Crie outra casa na moeda desejada.');
+  }
+  await db.query('UPDATE casas SET moeda = $2 WHERE id = $1', [casaId, moeda]);
+  return { id: casaId, moeda };
+}

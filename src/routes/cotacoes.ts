@@ -4,6 +4,7 @@ import { Router } from 'express';
 import pool from '../db';
 import { autenticar } from '../middleware/auth';
 import { sugerirCotacao } from '../services/cotacao';
+import { moedaDaCasa } from '../services/moedaDaCasa';
 import { MOEDAS_ACEITAS } from '../utils/moedaOriginal';
 
 const router = Router();
@@ -25,7 +26,9 @@ router.get('/sugerida', autenticar, async (req, res, next) => {
     const { rows } = await pool.query('SELECT 1 FROM casa_pessoas WHERE casa_id = $1 AND pessoa_id = $2', [casaId, pessoaId]);
     if (rows.length === 0) return res.status(403).json({ erro: 'Você não é membro desta casa' });
 
-    res.json(await sugerirCotacao(pool, casaId, moeda, { sentido }));
+    const casaMoeda = (await moedaDaCasa(pool, casaId)) ?? 'BRL';
+    if (moeda === casaMoeda) return res.status(400).json({ erro: 'A moeda do lançamento é a mesma da casa' });
+    res.json(await sugerirCotacao(pool, casaId, moeda, { sentido, casaMoeda }));
   } catch (err) {
     next(err);
   }
