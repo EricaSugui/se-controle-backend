@@ -6,6 +6,7 @@
 // com o status HTTP.
 
 import { chaveDeAcessoValida, urlDeConsultaValida } from './nfce';
+import { caminhosNoZip, chaveDaEtiqueta, lerEtiquetas } from './etiquetas';
 import { chaveDoArquivo, nomeParaDownload, sha256, tipoPelosBytes, TAMANHO_MAXIMO_COMPROVANTE } from './arquivo';
 import type { Armazenamento } from './armazenamento';
 import archiver from 'archiver';
@@ -26,7 +27,7 @@ export const MOEDAS_DO_COMPROVANTE = ['BRL', 'USD', 'EUR', 'GBP', 'JPY'];
 // Nunca expõe chave_arquivo: o arquivo só sai por URL pré-assinada
 const COLUNAS = `c.id, c.casa_id, c.enviado_por_id, c.compra_id, c.nome_original, c.tipo_conteudo, c.tamanho_bytes, c.sha256,
   c.valor, c.moeda, c.data_documento::text AS data_documento, c.estabelecimento, c.documento_emitente, c.observacao,
-  c.chave_acesso, c.url_consulta,
+  c.chave_acesso, c.url_consulta, c.etiquetas,
   c.ativo, c.created_at, c.visibilidade`;
 
 export const VISIBILIDADES = ['privado', 'casa'] as const;
@@ -212,7 +213,7 @@ export async function obter(db: Consulta, pessoaId: number, id: number) {
   return { ...rows[0], privado_de_outro: false, sou_dono: rows[0].enviado_por_id === pessoaId, pode_editar: acesso.podeEditar };
 }
 
-export type FiltroLista = { casaId: number; compraId?: number; caixa?: boolean; incluirInativos?: boolean };
+export type FiltroLista = { casaId: number; compraId?: number; caixa?: boolean; incluirInativos?: boolean; etiqueta?: string };
 
 /** Comprovantes de uma casa: os de uma compra, a caixa de entrada (sem compra) ou todos. */
 export async function listar(db: Consulta, pessoaId: number, f: FiltroLista) {
@@ -231,7 +232,51 @@ export async function listar(db: Consulta, pessoaId: number, f: FiltroLista) {
   return rows
     // privado de outro: some da caixa de entrada; ligado a uma despesa, aparece só como "existe"
     .filter((r) => podeVer(r, pessoaId) || r.compra_id !== null)
+    // por etiqueta: só o que a pessoa pode ver (o privado de outro não tem etiqueta para mostrar)
+    .filter((r) => !f.etiqueta || (podeVer(r, pessoaId) && (r.etiquetas as string[]).some((t) => chaveDaEtiqueta(t) === chaveDaEtiqueta(f.etiqueta!))))
     .map((r) => (podeVer(r, pessoaId) ? { ...r, privado_de_outro: false, sou_dono: r.enviado_por_id === pessoaId, pode_editar: r.enviado_por_id === pessoaId || papel === 'admin' } : apenasExistencia(r)));
+}
+
+/** As etiquetas que a pessoa já usou (as dela, nunca as de outros), da mais usada para a menos. Alimenta as sugestões. */
+export async function etiquetasUsadas(db: Consulta, pessoaId: number): Promise<{ etiqueta: string; total: number }[]> {
+  const { rows } = await db.query(
+    `SELECT t AS etiqueta, count(*)::int AS total, min(c.created_at) AS desde
+       FROM comprovantes c, unnest(c.etiquetas) AS t
+      WHERE c.enviado_por_id = $1 AND c.descartado_em IS NULL
+      GROUP BY t`,
+    [pessoaId]
+  );
+  // "médico" e "Médico" são a mesma etiqueta: soma e fica a grafia mais antiga
+  const porChave = new Map<string, { etiqueta: string; total: number; desde: number }>();
+  for (const r of rows) {
+    const k = chaveDaEtiqueta(r.etiqueta);
+    const desde = new Date(r.desde).getTime();
+    const atual = porChave.get(k);
+    if (!atual) porChave.set(k, { etiqueta: r.etiqueta, total: r.total, desde });
+    else {
+      atual.total += r.total;
+      if (desde < atual.desde) { atual.etiqueta = r.etiqueta; atual.desde = desde; }
+    }
+  }
+  return [...porChave.values()]
+    .sort((a, b) => b.total - a.total || a.etiqueta.localeCompare(b.etiqueta, 'pt-BR'))
+    .map(({ etiqueta, total }) => ({ etiqueta, total }));
+}
+
+/**
+ * Define as etiquetas do comprovante (a lista inteira). Só quem enviou. A grafia
+ * segue a que a pessoa já usou ("medico" vira "Médico" se "Médico" já existe).
+ */
+export async function definirEtiquetas(db: Consulta, pessoaId: number, id: number, valor: unknown) {
+  const lida = lerEtiquetas(valor);
+  if ('erro' in lida) throw new ErroComprovante(400, lida.erro);
+  const a = await acessar(db, pessoaId, id);
+  if (a.descartado_em) throw new ErroComprovante(410, 'O arquivo deste comprovante foi apagado');
+  if (a.enviado_por_id !== pessoaId) throw new ErroComprovante(403, 'Só quem enviou o comprovante muda as etiquetas');
+  const conhecidas = new Map((await etiquetasUsadas(db, pessoaId)).map((e) => [chaveDaEtiqueta(e.etiqueta), e.etiqueta]));
+  const etiquetas = lida.etiquetas.map((t) => conhecidas.get(chaveDaEtiqueta(t)) ?? t);
+  await db.query('UPDATE comprovantes SET etiquetas = $2 WHERE id = $1', [id, etiquetas]);
+  return obter(db, pessoaId, id);
 }
 
 /** URL pré-assinada de poucos minutos, depois de checar a casa. */
@@ -294,7 +339,7 @@ async function apagarArquivoEDados(
         descartado_em = now(), descartado_motivo = $2,
         valor = NULL, moeda = NULL, data_documento = NULL, estabelecimento = NULL,
         documento_emitente = NULL, observacao = NULL, nome_original = NULL,
-        chave_acesso = NULL, url_consulta = NULL
+        chave_acesso = NULL, url_consulta = NULL, etiquetas = '{}'
       WHERE id = $1 AND descartado_em IS NULL
       RETURNING chave_arquivo`,
     [id, motivo, pessoaId]
@@ -445,7 +490,7 @@ export async function sugerirDespesas(db: Consulta, pessoaId: number, id: number
   return { candidatas: candidatas(nota, despesas), preenchimento, motivo_sem_sugestao: null };
 }
 
-export type FiltroExportacao = { casaId: number; de: string; ate: string; categoriaId?: number; pessoaId?: number; incluirArquivados?: boolean };
+export type FiltroExportacao = { casaId: number; de: string; ate: string; categoriaId?: number; pessoaId?: number; incluirArquivados?: boolean; etiquetas?: string[] };
 
 /**
  * Comprovantes ativos da casa no período, com os dados da despesa ligada.
@@ -467,7 +512,7 @@ export async function prepararExportacao(db: Consulta, pessoaId: number, f: Filt
   const { rows } = await db.query(
     `SELECT * FROM (
        SELECT cm.id, cm.chave_arquivo, cm.nome_original, cm.tipo_conteudo, cm.tamanho_bytes, cm.sha256,
-              cm.valor, cm.moeda, cm.data_documento::text AS data_documento, cm.estabelecimento, cm.documento_emitente, cm.observacao, cm.chave_acesso,
+              cm.valor, cm.moeda, cm.data_documento::text AS data_documento, cm.estabelecimento, cm.documento_emitente, cm.observacao, cm.chave_acesso, cm.etiquetas,
               (cm.created_at AT TIME ZONE 'America/Sao_Paulo')::date::text AS enviado_em, up.nome AS enviado_por, cm.ativo,
               c.id AS despesa_id, c.data::text AS despesa_data, c.descricao AS despesa_descricao, cat.nome AS categoria, pe.nome AS responsavel,
               (SELECT sum(p.valor) FROM parcelas p WHERE p.compra_id = c.id) AS despesa_valor,
@@ -484,7 +529,11 @@ export async function prepararExportacao(db: Consulta, pessoaId: number, f: Filt
      ORDER BY x.data_referencia, x.id`,
     params
   );
-  const linhas: LinhaExportacao[] = rows.map((r) => ({
+  const chavesPedidas = new Set((f.etiquetas ?? []).map(chaveDaEtiqueta));
+  const linhas: LinhaExportacao[] = rows
+    // filtro por etiqueta: a nota entra se tem pelo menos uma das pedidas
+    .filter((r) => chavesPedidas.size === 0 || (r.etiquetas as string[]).some((t) => chavesPedidas.has(chaveDaEtiqueta(t))))
+    .map((r) => ({
     ...r,
     valor: r.valor == null ? null : Number(r.valor),
     despesa_valor: r.despesa_valor == null ? null : Number(r.despesa_valor),
@@ -504,7 +553,7 @@ export async function prepararExportacao(db: Consulta, pessoaId: number, f: Filt
  * algum arquivo foi alterado ou sumiu do armazenamento. Devolve quando o ZIP
  * termina de ser escrito em `destino`.
  */
-export async function escreverPacote(linhas: LinhaExportacao[], armazenamento: Armazenamento, destino: Writable): Promise<void> {
+export async function escreverPacote(linhas: LinhaExportacao[], armazenamento: Armazenamento, destino: Writable, opcoes: { pastas?: boolean } = {}): Promise<void> {
   const zip = archiver('zip', { zlib: { level: 1 } }); // foto e PDF já vêm comprimidos
   const terminou = new Promise<void>((resolve, reject) => {
     zip.on('error', reject);
@@ -514,18 +563,19 @@ export async function escreverPacote(linhas: LinhaExportacao[], armazenamento: A
   });
   zip.pipe(destino);
 
-  const indice: { linha: LinhaExportacao; arquivo: string; conferencia: Conferencia }[] = [];
+  const indice: { linha: LinhaExportacao; arquivo: string; conferencia: Conferencia; pastas: string[] }[] = [];
   for (const linha of linhas) {
-    const arquivo = nomeNoZip(linha);
+    // com pastas, a nota vai em cada pasta das suas etiquetas (o arquivo é lido uma vez só)
+    const caminhos = caminhosNoZip(nomeNoZip(linha), linha.etiquetas, !!opcoes.pastas);
     let conferencia: Conferencia = 'ok';
     try {
       const bytes = await armazenamento.ler(linha.chave_arquivo);
       if (sha256(bytes) !== linha.sha256) conferencia = 'ARQUIVO ALTERADO';
-      zip.append(bytes, { name: arquivo });
+      for (const caminho of caminhos) zip.append(bytes, { name: caminho });
     } catch {
       conferencia = 'ARQUIVO AUSENTE';
     }
-    indice.push({ linha, arquivo, conferencia });
+    indice.push({ linha, arquivo: caminhos[0], conferencia, pastas: opcoes.pastas ? caminhos.map((c) => c.slice(0, c.lastIndexOf('/'))) : [] });
   }
   zip.append(Buffer.from(csvDoIndice(indice), 'utf8'), { name: 'indice.csv' });
   await zip.finalize();

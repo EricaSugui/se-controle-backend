@@ -8,7 +8,7 @@ import { chaveSintetica } from '../../testes/chaveSintetica';
 import { PassThrough } from 'stream';
 import { lerZip } from '../../testes/lerZip';
 import type { Armazenamento } from './armazenamento';
-import { aplicarRetencao, atualizarSugestao, definirPreferenciaDeVisibilidade, desarquivar, descartar, vencidosPelaRetencao, definirVisibilidade, desativar, enviar, ErroComprovante, escreverPacote, lerSugestao, listar, obter, preferenciaDeVisibilidade, prepararExportacao, sugerirDespesas, urlDoArquivo, vincular } from './servico';
+import { aplicarRetencao, atualizarSugestao, definirEtiquetas, etiquetasUsadas, definirPreferenciaDeVisibilidade, desarquivar, descartar, vencidosPelaRetencao, definirVisibilidade, desativar, enviar, ErroComprovante, escreverPacote, lerSugestao, listar, obter, preferenciaDeVisibilidade, prepararExportacao, sugerirDespesas, urlDoArquivo, vincular } from './servico';
 
 
 const URL = process.env.TESTE_DB_URL;
@@ -349,8 +349,8 @@ descrever('comprovantes (banco real)', () => {
       saida.on('data', (p) => pedacos.push(p));
       await escreverPacote(todos, armazenamento, saida);
       const csv = (await lerZip(Buffer.concat(pedacos)))['indice.csv'].toString('utf8').split('\r\n');
-      expect(csv.find((l) => l.includes('Padaria Sol'))!.endsWith(';ok;ativo;')).toBe(true);
-      expect(csv.find((l) => l.includes('Padaria Velha'))!.endsWith(';ok;arquivado;')).toBe(true);
+      expect(csv.find((l) => l.includes('Padaria Sol'))!.endsWith(';ok;ativo;;;')).toBe(true);
+      expect(csv.find((l) => l.includes('Padaria Velha'))!.endsWith(';ok;arquivado;;;')).toBe(true);
     });
 
     it('pacote: arquivos originais com nome limpo e o indice.csv ligando cada um à despesa', async () => {
@@ -367,7 +367,7 @@ descrever('comprovantes (banco real)', () => {
       expect(csv.charCodeAt(0)).toBe(0xfeff);
       const [, primeira, segunda] = csv.split('\r\n');
       expect(primeira.startsWith(`2026-11-10_padaria-sol_${a}.jpg;10/11/2026;Padaria Sol;;45,90;BRL;${d};10/11/2026;Padaria;`)).toBe(true);
-      expect(primeira.endsWith(';ok;ativo;')).toBe(true);
+      expect(primeira.endsWith(';ok;ativo;;;')).toBe(true);
       expect(segunda).toContain(`_${b}.jpg;20/11/2026;;;;;;;;;;`); // sem despesa: colunas da despesa vazias
     });
 
@@ -465,6 +465,96 @@ descrever('comprovantes (banco real)', () => {
       const compartilhado = (await enviar(db, armazenamento, membro, privado({ bytes: Buffer.concat([JPEG, Buffer.from('aberto')]), compraId, visibilidade: 'casa' }))).comprovante.id;
       const linhas = await prepararExportacao(db, admin, { casaId, de: '2026-11-01', ate: '2026-11-30' });
       expect(linhas.map((l) => l.id).sort()).toEqual([meu, compartilhado].sort());
+    });
+  });
+
+  describe('etiquetas', () => {
+    it('define, normaliza a grafia pela que a pessoa já usou, e só quem enviou muda', async () => {
+      const a = (await enviar(db, armazenamento, membro, envio())).comprovante.id;
+      const b = (await enviar(db, armazenamento, membro, envio({ bytes: PDF }))).comprovante.id;
+      expect((await definirEtiquetas(db, membro, a, ['Médico', 'Dedutível'])).etiquetas).toEqual(['Médico', 'Dedutível']);
+      // "medico" já existe como "Médico": segue a grafia antiga
+      expect((await definirEtiquetas(db, membro, b, [' medico '])).etiquetas).toEqual(['Médico']);
+      await expect(definirEtiquetas(db, admin, a, ['x'])).rejects.toMatchObject({ status: 403 }); // compartilhado, mas não é dele
+      await expect(definirEtiquetas(db, membro, a, ['a,b'])).rejects.toMatchObject({ status: 400 });
+      await expect(definirEtiquetas(db, membro, a, 'x')).rejects.toMatchObject({ status: 400 });
+    });
+
+    it('as sugestões são só as da própria pessoa, somando grafias, da mais usada para a menos', async () => {
+      const a = (await enviar(db, armazenamento, membro, envio())).comprovante.id;
+      const b = (await enviar(db, armazenamento, membro, envio({ bytes: PDF }))).comprovante.id;
+      const doAdmin = (await enviar(db, armazenamento, admin, envio({ bytes: Buffer.concat([JPEG, Buffer.from('adm')]) }))).comprovante.id;
+      await definirEtiquetas(db, membro, a, ['Médico', 'Doações']);
+      await definirEtiquetas(db, membro, b, ['Médico']);
+      await definirEtiquetas(db, admin, doAdmin, ['Só do admin']);
+      expect(await etiquetasUsadas(db, membro)).toEqual([{ etiqueta: 'Médico', total: 2 }, { etiqueta: 'Doações', total: 1 }]);
+      expect(await etiquetasUsadas(db, admin)).toEqual([{ etiqueta: 'Só do admin', total: 1 }]);
+    });
+
+    it('lista por etiqueta (sem acento nem maiúscula) e o privado de outro membro não aparece', async () => {
+      const a = (await enviar(db, armazenamento, membro, envio({ sugestao: { estabelecimento: 'Clínica' } }))).comprovante.id;
+      const b = (await enviar(db, armazenamento, membro, envio({ bytes: PDF }))).comprovante.id;
+      const privado = (await enviar(db, armazenamento, membro, envio({ bytes: Buffer.concat([JPEG, Buffer.from('p')]), visibilidade: 'privado' }))).comprovante.id;
+      await definirEtiquetas(db, membro, a, ['Médico']);
+      await definirEtiquetas(db, membro, privado, ['Médico']);
+      expect((await listar(db, membro, { casaId, etiqueta: 'MEDICO' })).map((c) => c.id).sort()).toEqual([a, privado].sort());
+      expect((await listar(db, admin, { casaId, etiqueta: 'medico' })).map((c) => c.id)).toEqual([a]);
+      expect((await listar(db, membro, { casaId, etiqueta: 'inexistente' }))).toEqual([]);
+      expect(b).toBeGreaterThan(0);
+    });
+
+    it('apagar para sempre apaga as etiquetas', async () => {
+      const id = (await enviar(db, armazenamento, membro, envio())).comprovante.id;
+      await definirEtiquetas(db, membro, id, ['Médico']);
+      await descartar(db, armazenamento, membro, id);
+      expect((await db.query('SELECT etiquetas FROM comprovantes WHERE id = $1', [id])).rows[0].etiquetas).toEqual([]);
+    });
+
+    describe('exportação com etiquetas e pastas', () => {
+      const foto = (t: string) => Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.from(t)]);
+      const gerar = async (f: Parameters<typeof prepararExportacao>[2], pastas: boolean) => {
+        const saida = new PassThrough();
+        const pedacos: Buffer[] = [];
+        saida.on('data', (p) => pedacos.push(p));
+        await escreverPacote(await prepararExportacao(db, membro, f), armazenamento, saida, { pastas });
+        return lerZip(Buffer.concat(pedacos));
+      };
+      const base = { casaId: 0, de: '2026-11-01', ate: '2026-11-30' };
+
+      it('com pastas: uma cópia em cada pasta, "Sem etiqueta" para o resto, e o índice diz onde ficou', async () => {
+        const med = (await enviar(db, armazenamento, membro, envio({ bytes: foto('medico'), sugestao: { data_documento: '2026-11-10', estabelecimento: 'Clinica' } }))).comprovante.id;
+        const dois = (await enviar(db, armazenamento, membro, envio({ bytes: foto('dois'), sugestao: { data_documento: '2026-11-11', estabelecimento: 'Doacao' } }))).comprovante.id;
+        const sem = (await enviar(db, armazenamento, membro, envio({ bytes: foto('sem'), sugestao: { data_documento: '2026-11-12', estabelecimento: 'Padaria' } }))).comprovante.id;
+        await definirEtiquetas(db, membro, med, ['Médico']);
+        await definirEtiquetas(db, membro, dois, ['Médico', 'Dedutível']);
+        const zip = await gerar({ ...base, casaId }, true);
+        const nomes = Object.keys(zip).sort();
+        expect(nomes).toEqual([
+          'Dedutível/2026-11-11_doacao_' + dois + '.jpg',
+          'Médico/2026-11-10_clinica_' + med + '.jpg',
+          'Médico/2026-11-11_doacao_' + dois + '.jpg',
+          'Sem etiqueta/2026-11-12_padaria_' + sem + '.jpg',
+          'indice.csv',
+        ]);
+        expect(zip['Médico/2026-11-11_doacao_' + dois + '.jpg'].equals(zip['Dedutível/2026-11-11_doacao_' + dois + '.jpg'])).toBe(true);
+        const csv = zip['indice.csv'].toString('utf8').split('\r\n');
+        expect(csv).toHaveLength(5); // cabeçalho, 3 notas (uma linha cada, sem repetir) e o fim
+        const linhaDois = csv.find((l) => l.includes('Doacao'))!;
+        expect(linhaDois).toContain('Médico | Dedutível');
+        expect(linhaDois.endsWith('Médico | Dedutível;Médico | Dedutível')).toBe(true);
+      });
+
+      it('só as etiquetas pedidas entram; sem pastas fica tudo na raiz', async () => {
+        const med = (await enviar(db, armazenamento, membro, envio({ bytes: foto('m2'), sugestao: { data_documento: '2026-11-10' } }))).comprovante.id;
+        const outro = (await enviar(db, armazenamento, membro, envio({ bytes: foto('o2'), sugestao: { data_documento: '2026-11-11' } }))).comprovante.id;
+        await definirEtiquetas(db, membro, med, ['Médico']);
+        await definirEtiquetas(db, membro, outro, ['Negócio']);
+        const so = await prepararExportacao(db, membro, { ...base, casaId, etiquetas: ['medico'] });
+        expect(so.map((l) => l.id)).toEqual([med]);
+        const plano = await gerar({ ...base, casaId, etiquetas: ['médico', 'NEGÓCIO'] }, false);
+        expect(Object.keys(plano).every((n) => !n.includes('/'))).toBe(true);
+        expect(Object.keys(plano)).toHaveLength(3);
+      });
     });
   });
 

@@ -22,6 +22,7 @@ export type LinhaExportacao = {
   documento_emitente: string | null;
   observacao: string | null;
   chave_acesso?: string | null;
+  etiquetas?: string[];
   enviado_em: string; // AAAA-MM-DD, no fuso de São Paulo
   enviado_por: string | null;
   /** false = arquivado (só entra no pacote com "incluir arquivados"). */
@@ -84,7 +85,7 @@ export function campoCsv(valor: string | number | null | undefined): string {
 export const CABECALHO_CSV = [
   'Arquivo', 'Data', 'Estabelecimento', 'CPF/CNPJ do emitente', 'Valor da nota', 'Moeda da nota',
   'Despesa (id)', 'Data da despesa', 'Descrição da despesa', 'Categoria', 'Responsável', 'Valor da despesa (R$)',
-  'Moeda original', 'Valor original', 'Conversão', 'Observação', 'Enviado por', 'Enviado em', 'SHA-256', 'Conferência do arquivo', 'Situação', 'Chave de acesso (NFC-e)',
+  'Moeda original', 'Valor original', 'Conversão', 'Observação', 'Enviado por', 'Enviado em', 'SHA-256', 'Conferência do arquivo', 'Situação', 'Chave de acesso (NFC-e)', 'Etiquetas', 'Pasta(s)',
 ];
 
 /**
@@ -92,8 +93,8 @@ export const CABECALHO_CSV = [
  * decimal, datas dd/mm/aaaa, UTF-8 com BOM. Uma linha por arquivo, na ordem
  * dada.
  */
-export function csvDoIndice(linhas: { linha: LinhaExportacao; arquivo: string; conferencia: Conferencia }[]): string {
-  const registros = linhas.map(({ linha: l, arquivo, conferencia }) =>
+export function csvDoIndice(linhas: { linha: LinhaExportacao; arquivo: string; conferencia: Conferencia; pastas?: string[] }[]): string {
+  const registros = linhas.map(({ linha: l, arquivo, conferencia, pastas }) =>
     [
       arquivo,
       dataBr(l.data_referencia),
@@ -117,6 +118,8 @@ export function csvDoIndice(linhas: { linha: LinhaExportacao; arquivo: string; c
       conferencia,
       l.ativo === false ? 'arquivado' : 'ativo',
       l.chave_acesso ?? '',
+      (l.etiquetas ?? []).join(' | '),
+      (pastas ?? []).join(' | '),
     ].map(campoCsv).join(';')
   );
   return `﻿${[CABECALHO_CSV.map(campoCsv).join(';'), ...registros].join('\r\n')}\r\n`;

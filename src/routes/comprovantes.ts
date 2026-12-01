@@ -16,10 +16,12 @@ import {
   definirPreferenciaDeVisibilidade,
   descartar,
   definirVisibilidade,
+  definirEtiquetas,
   desarquivar,
   desativar,
   enviar,
   escreverPacote,
+  etiquetasUsadas,
   ErroComprovante,
   lerSugestao,
   listar,
@@ -41,6 +43,9 @@ function decodificarBase64(valor: string): Buffer | null {
   if (limpo === '' || !/^[A-Za-z0-9+/]*={0,2}$/.test(limpo)) return null;
   return Buffer.from(limpo, 'base64');
 }
+
+// ?etiquetas=Médico,Doações (a etiqueta não pode ter vírgula, então a lista é segura)
+const lerEtiquetasDaConsulta = (v: unknown) => (typeof v === 'string' && v !== '' ? v.split(',').map((t) => t.trim()).filter(Boolean) : undefined);
 
 const lerId = (v: unknown) => (/^\d+$/.test(String(v)) ? Number(v) : null);
 
@@ -118,6 +123,7 @@ router.get('/', async (req, res, next) => {
         compraId,
         caixa: req.query.caixa === 'true',
         incluirInativos: req.query.inativos === 'true',
+        etiqueta: typeof req.query.etiqueta === 'string' && req.query.etiqueta !== '' ? req.query.etiqueta : undefined,
       })
     );
   } catch (err) {
@@ -141,12 +147,12 @@ router.get('/exportacao', async (req, res, next) => {
     const ate = String(req.query.ate ?? '');
 
     // tudo que pode falhar (membro, datas, vazio, limite) falha antes do primeiro byte
-    const linhas = await prepararExportacao(pool, pessoaId, { casaId, de, ate, categoriaId, pessoaId: pessoaFiltro, incluirArquivados: req.query.arquivados === 'true' });
+    const linhas = await prepararExportacao(pool, pessoaId, { casaId, de, ate, categoriaId, pessoaId: pessoaFiltro, incluirArquivados: req.query.arquivados === 'true', etiquetas: lerEtiquetasDaConsulta(req.query.etiquetas) });
 
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="${nomeDoPacote(casaId, de, ate)}"`);
     res.setHeader('Cache-Control', 'no-store'); // tem CPF e dados pessoais
-    await escreverPacote(linhas, armazenamentoS3, res);
+    await escreverPacote(linhas, armazenamentoS3, res, { pastas: req.query.pastas === 'true' });
   } catch (err) {
     // já começou a enviar o ZIP: não dá para trocar o status, só cortar a conexão
     if (res.headersSent) return void res.destroy(err as Error);
@@ -171,6 +177,26 @@ router.put('/preferencia', async (req, res, next) => {
     const casaId = lerId(req.query.casa_id);
     if (casaId === null) return res.status(400).json({ erro: 'casa_id é obrigatório' });
     res.json(await definirPreferenciaDeVisibilidade(pool, (req as any).usuario.id, casaId, req.body?.visibilidade_padrao));
+  } catch (err) {
+    tratar(err, res, next);
+  }
+});
+
+// As etiquetas que a pessoa já usou, para sugerir (só as dela). Precisa vir antes de GET /:id.
+router.get('/etiquetas', async (req, res, next) => {
+  try {
+    res.json(await etiquetasUsadas(pool, (req as any).usuario.id));
+  } catch (err) {
+    tratar(err, res, next);
+  }
+});
+
+// Define as etiquetas do comprovante (a lista inteira); só quem enviou.
+router.put('/:id/etiquetas', async (req, res, next) => {
+  try {
+    const id = lerId(req.params.id);
+    if (id === null) return res.status(400).json({ erro: 'id inválido' });
+    res.json(await definirEtiquetas(pool, (req as any).usuario.id, id, req.body?.etiquetas));
   } catch (err) {
     tratar(err, res, next);
   }
