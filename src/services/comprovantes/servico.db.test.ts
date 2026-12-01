@@ -4,6 +4,7 @@
 //   TESTE_DB_URL=<DATABASE_URL do .env.dev> npx jest comprovantes/servico.db
 
 import { Client } from 'pg';
+import { chaveSintetica } from '../../testes/chaveSintetica';
 import { PassThrough } from 'stream';
 import { lerZip } from '../../testes/lerZip';
 import type { Armazenamento } from './armazenamento';
@@ -348,8 +349,8 @@ descrever('comprovantes (banco real)', () => {
       saida.on('data', (p) => pedacos.push(p));
       await escreverPacote(todos, armazenamento, saida);
       const csv = (await lerZip(Buffer.concat(pedacos)))['indice.csv'].toString('utf8').split('\r\n');
-      expect(csv.find((l) => l.includes('Padaria Sol'))!.endsWith(';ok;ativo')).toBe(true);
-      expect(csv.find((l) => l.includes('Padaria Velha'))!.endsWith(';ok;arquivado')).toBe(true);
+      expect(csv.find((l) => l.includes('Padaria Sol'))!.endsWith(';ok;ativo;')).toBe(true);
+      expect(csv.find((l) => l.includes('Padaria Velha'))!.endsWith(';ok;arquivado;')).toBe(true);
     });
 
     it('pacote: arquivos originais com nome limpo e o indice.csv ligando cada um à despesa', async () => {
@@ -366,7 +367,7 @@ descrever('comprovantes (banco real)', () => {
       expect(csv.charCodeAt(0)).toBe(0xfeff);
       const [, primeira, segunda] = csv.split('\r\n');
       expect(primeira.startsWith(`2026-11-10_padaria-sol_${a}.jpg;10/11/2026;Padaria Sol;;45,90;BRL;${d};10/11/2026;Padaria;`)).toBe(true);
-      expect(primeira.endsWith(';ok;ativo')).toBe(true);
+      expect(primeira.endsWith(';ok;ativo;')).toBe(true);
       expect(segunda).toContain(`_${b}.jpg;20/11/2026;;;;;;;;;;`); // sem despesa: colunas da despesa vazias
     });
 
@@ -464,6 +465,46 @@ descrever('comprovantes (banco real)', () => {
       const compartilhado = (await enviar(db, armazenamento, membro, privado({ bytes: Buffer.concat([JPEG, Buffer.from('aberto')]), compraId, visibilidade: 'casa' }))).comprovante.id;
       const linhas = await prepararExportacao(db, admin, { casaId, de: '2026-11-01', ate: '2026-11-30' });
       expect(linhas.map((l) => l.id).sort()).toEqual([meu, compartilhado].sort());
+    });
+  });
+
+  describe('NFC-e: chave de acesso e link de consulta (fase 3)', () => {
+    const CHAVE = chaveSintetica('3526121234567800019065001000012345100012345');
+    const URL_PORTAL = 'https://www.nfce.fazenda.sp.gov.br/qrcode?p=' + CHAVE + '|2|1|1|abc';
+
+    it('guarda a chave e o link, valida o que chega e os devolve na lista', async () => {
+      const r = await enviar(db, armazenamento, membro, envio({ sugestao: { chave_acesso: CHAVE, url_consulta: URL_PORTAL } }));
+      expect(r.comprovante).toMatchObject({ chave_acesso: CHAVE, url_consulta: URL_PORTAL });
+      expect(() => lerSugestao({ chave_acesso: '123' })).toThrow(/chave de acesso/);
+      expect(() => lerSugestao({ chave_acesso: CHAVE.slice(0, 43) + String((Number(CHAVE[43]) + 1) % 10) })).toThrow(/chave de acesso/);
+      expect(() => lerSugestao({ url_consulta: 'https://exemplo.com/x' })).toThrow(/gov.br/);
+      expect(lerSugestao({ chave_acesso: CHAVE.replace(/(\d{4})/g, '$1 ') })).toEqual({ chave_acesso: CHAVE }); // aceita com espaços
+    });
+
+    it('a mesma NFC-e em outra foto avisa de duplicada (o hash do arquivo não pega)', async () => {
+      const primeiro = (await enviar(db, armazenamento, membro, envio({ sugestao: { chave_acesso: CHAVE } }))).comprovante.id;
+      const segundo = await enviar(db, armazenamento, admin, envio({ bytes: Buffer.concat([JPEG, Buffer.from('outra foto')]), sugestao: { chave_acesso: CHAVE } }));
+      expect(segundo.avisos).toEqual(['Esta nota fiscal (mesma chave de acesso) já foi enviada antes para esta casa.']);
+      expect(segundo.repetido_de).toEqual([primeiro]);
+    });
+
+    it('o aviso de chave repetida não revela o privado de outro membro', async () => {
+      await enviar(db, armazenamento, membro, envio({ visibilidade: 'privado', sugestao: { chave_acesso: CHAVE } }));
+      const r = await enviar(db, armazenamento, admin, envio({ bytes: Buffer.concat([JPEG, Buffer.from('x')]), sugestao: { chave_acesso: CHAVE } }));
+      expect(r.avisos).toEqual([]);
+      expect(r.repetido_de).toEqual([]);
+    });
+
+    it('apagar para sempre apaga a chave e o link', async () => {
+      const id = (await enviar(db, armazenamento, membro, envio({ sugestao: { chave_acesso: CHAVE, url_consulta: URL_PORTAL } }))).comprovante.id;
+      await descartar(db, armazenamento, membro, id);
+      expect((await db.query('SELECT chave_acesso, url_consulta FROM comprovantes WHERE id = $1', [id])).rows[0]).toEqual({ chave_acesso: null, url_consulta: null });
+    });
+
+    it('a chave sai na planilha da exportação', async () => {
+      const id = (await enviar(db, armazenamento, membro, envio({ sugestao: { chave_acesso: CHAVE, data_documento: '2026-11-10' } }))).comprovante.id;
+      const linhas = await prepararExportacao(db, membro, { casaId, de: '2026-11-01', ate: '2026-11-30' });
+      expect(linhas.find((l) => l.id === id)!.chave_acesso).toBe(CHAVE);
     });
   });
 

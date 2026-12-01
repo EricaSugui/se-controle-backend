@@ -21,6 +21,7 @@ export type LinhaExportacao = {
   estabelecimento: string | null;
   documento_emitente: string | null;
   observacao: string | null;
+  chave_acesso?: string | null;
   enviado_em: string; // AAAA-MM-DD, no fuso de São Paulo
   enviado_por: string | null;
   /** false = arquivado (só entra no pacote com "incluir arquivados"). */
@@ -83,7 +84,7 @@ export function campoCsv(valor: string | number | null | undefined): string {
 export const CABECALHO_CSV = [
   'Arquivo', 'Data', 'Estabelecimento', 'CPF/CNPJ do emitente', 'Valor da nota', 'Moeda da nota',
   'Despesa (id)', 'Data da despesa', 'Descrição da despesa', 'Categoria', 'Responsável', 'Valor da despesa (R$)',
-  'Moeda original', 'Valor original', 'Conversão', 'Observação', 'Enviado por', 'Enviado em', 'SHA-256', 'Conferência do arquivo', 'Situação',
+  'Moeda original', 'Valor original', 'Conversão', 'Observação', 'Enviado por', 'Enviado em', 'SHA-256', 'Conferência do arquivo', 'Situação', 'Chave de acesso (NFC-e)',
 ];
 
 /**
@@ -115,6 +116,7 @@ export function csvDoIndice(linhas: { linha: LinhaExportacao; arquivo: string; c
       l.sha256,
       conferencia,
       l.ativo === false ? 'arquivado' : 'ativo',
+      l.chave_acesso ?? '',
     ].map(campoCsv).join(';')
   );
   return `﻿${[CABECALHO_CSV.map(campoCsv).join(';'), ...registros].join('\r\n')}\r\n`;

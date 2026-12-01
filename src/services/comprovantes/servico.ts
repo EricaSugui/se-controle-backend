@@ -5,6 +5,7 @@
 // armazenamento (S3; falso nos testes). Erros de regra viram ErroComprovante
 // com o status HTTP.
 
+import { chaveDeAcessoValida, urlDeConsultaValida } from './nfce';
 import { chaveDoArquivo, nomeParaDownload, sha256, tipoPelosBytes, TAMANHO_MAXIMO_COMPROVANTE } from './arquivo';
 import type { Armazenamento } from './armazenamento';
 import archiver from 'archiver';
@@ -25,6 +26,7 @@ export const MOEDAS_DO_COMPROVANTE = ['BRL', 'USD', 'EUR', 'GBP', 'JPY'];
 // Nunca expõe chave_arquivo: o arquivo só sai por URL pré-assinada
 const COLUNAS = `c.id, c.casa_id, c.enviado_por_id, c.compra_id, c.nome_original, c.tipo_conteudo, c.tamanho_bytes, c.sha256,
   c.valor, c.moeda, c.data_documento::text AS data_documento, c.estabelecimento, c.documento_emitente, c.observacao,
+  c.chave_acesso, c.url_consulta,
   c.ativo, c.created_at, c.visibilidade`;
 
 export const VISIBILIDADES = ['privado', 'casa'] as const;
@@ -57,9 +59,12 @@ export type Sugestao = {
   estabelecimento?: string | null;
   documento_emitente?: string | null;
   observacao?: string | null;
+  /** NFC-e lida do QR code (44 dígitos) e o link de consulta do portal da Fazenda. */
+  chave_acesso?: string | null;
+  url_consulta?: string | null;
 };
 
-const CAMPOS_SUGESTAO = ['valor', 'moeda', 'data_documento', 'estabelecimento', 'documento_emitente', 'observacao'] as const;
+const CAMPOS_SUGESTAO = ['valor', 'moeda', 'data_documento', 'estabelecimento', 'documento_emitente', 'observacao', 'chave_acesso', 'url_consulta'] as const;
 
 /** Valida a sugestão; devolve só os campos informados, já normalizados. */
 export function lerSugestao(corpo: Record<string, unknown>): Sugestao {
@@ -83,6 +88,16 @@ export function lerSugestao(corpo: Record<string, unknown>): Sugestao {
       case 'data_documento':
         if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(Date.parse(v))) throw new ErroComprovante(400, 'data_documento deve estar no formato AAAA-MM-DD');
         saida[campo] = v;
+        break;
+      case 'chave_acesso': {
+        const digitos = typeof v === 'string' ? v.replace(/\D/g, '') : '';
+        if (!chaveDeAcessoValida(digitos)) throw new ErroComprovante(400, 'chave_acesso deve ser uma chave de acesso válida (44 dígitos)');
+        saida[campo] = digitos;
+        break;
+      }
+      case 'url_consulta':
+        if (typeof v !== 'string' || !urlDeConsultaValida(v.trim())) throw new ErroComprovante(400, 'url_consulta deve ser um endereço https de um portal .gov.br');
+        saida[campo] = v.trim();
         break;
       case 'documento_emitente': {
         const digitos = typeof v === 'string' ? v.replace(/\D/g, '') : '';
@@ -163,22 +178,32 @@ export async function enviar(db: Consulta, armazenamento: Armazenamento, pessoaI
     [e.casaId, hash, pessoaId]
   );
 
+  // a mesma NFC-e fotografada duas vezes tem arquivos diferentes, mas a mesma chave
+  const { rows: repetidosPelaChave } = e.sugestao.chave_acesso
+    ? await db.query(
+        `SELECT id FROM comprovantes WHERE casa_id = $1 AND chave_acesso = $2 AND ativo AND descartado_em IS NULL AND (visibilidade = 'casa' OR enviado_por_id = $3) ORDER BY id`,
+        [e.casaId, e.sugestao.chave_acesso, pessoaId]
+      )
+    : { rows: [] as { id: number }[] };
+
   const chave = chaveDoArquivo(e.casaId, tipo.extensao);
   const s = e.sugestao;
   const { rows } = await db.query(
     `INSERT INTO comprovantes
        (casa_id, enviado_por_id, compra_id, chave_arquivo, nome_original, tipo_conteudo, tamanho_bytes, sha256,
-        valor, moeda, data_documento, estabelecimento, documento_emitente, observacao, visibilidade)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+        valor, moeda, data_documento, estabelecimento, documento_emitente, observacao, visibilidade, chave_acesso, url_consulta)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
      RETURNING id`,
     [e.casaId, pessoaId, e.compraId ?? null, chave, e.nomeArquivo?.slice(0, 255) ?? null, tipo.tipo_conteudo, e.bytes.length, hash,
-     s.valor ?? null, s.moeda ?? null, s.data_documento ?? null, s.estabelecimento ?? null, s.documento_emitente ?? null, s.observacao ?? null, visibilidade]
+     s.valor ?? null, s.moeda ?? null, s.data_documento ?? null, s.estabelecimento ?? null, s.documento_emitente ?? null, s.observacao ?? null, visibilidade, s.chave_acesso ?? null, s.url_consulta ?? null]
   );
   await armazenamento.gravar(chave, e.bytes, tipo.tipo_conteudo, hash);
 
   const avisos: string[] = [];
   if (repetidos.length > 0) avisos.push('Este arquivo já foi enviado antes para esta casa.');
-  return { comprovante: await obter(db, pessoaId, rows[0].id), avisos, repetido_de: repetidos.map((r) => r.id as number) };
+  if (repetidosPelaChave.length > 0) avisos.push('Esta nota fiscal (mesma chave de acesso) já foi enviada antes para esta casa.');
+  const repetidoDe = Array.from(new Set([...repetidos, ...repetidosPelaChave].map((r) => r.id as number))).sort((a, b) => a - b);
+  return { comprovante: await obter(db, pessoaId, rows[0].id), avisos, repetido_de: repetidoDe };
 }
 
 export async function obter(db: Consulta, pessoaId: number, id: number) {
@@ -268,7 +293,8 @@ async function apagarArquivoEDados(
         desativado_por_id = COALESCE(desativado_por_id, $3),
         descartado_em = now(), descartado_motivo = $2,
         valor = NULL, moeda = NULL, data_documento = NULL, estabelecimento = NULL,
-        documento_emitente = NULL, observacao = NULL, nome_original = NULL
+        documento_emitente = NULL, observacao = NULL, nome_original = NULL,
+        chave_acesso = NULL, url_consulta = NULL
       WHERE id = $1 AND descartado_em IS NULL
       RETURNING chave_arquivo`,
     [id, motivo, pessoaId]
@@ -441,7 +467,7 @@ export async function prepararExportacao(db: Consulta, pessoaId: number, f: Filt
   const { rows } = await db.query(
     `SELECT * FROM (
        SELECT cm.id, cm.chave_arquivo, cm.nome_original, cm.tipo_conteudo, cm.tamanho_bytes, cm.sha256,
-              cm.valor, cm.moeda, cm.data_documento::text AS data_documento, cm.estabelecimento, cm.documento_emitente, cm.observacao,
+              cm.valor, cm.moeda, cm.data_documento::text AS data_documento, cm.estabelecimento, cm.documento_emitente, cm.observacao, cm.chave_acesso,
               (cm.created_at AT TIME ZONE 'America/Sao_Paulo')::date::text AS enviado_em, up.nome AS enviado_por, cm.ativo,
               c.id AS despesa_id, c.data::text AS despesa_data, c.descricao AS despesa_descricao, cat.nome AS categoria, pe.nome AS responsavel,
               (SELECT sum(p.valor) FROM parcelas p WHERE p.compra_id = c.id) AS despesa_valor,
