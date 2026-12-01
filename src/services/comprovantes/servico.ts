@@ -25,7 +25,28 @@ export const MOEDAS_DO_COMPROVANTE = ['BRL', 'USD', 'EUR', 'GBP', 'JPY'];
 // Nunca expõe chave_arquivo: o arquivo só sai por URL pré-assinada
 const COLUNAS = `c.id, c.casa_id, c.enviado_por_id, c.compra_id, c.nome_original, c.tipo_conteudo, c.tamanho_bytes, c.sha256,
   c.valor, c.moeda, c.data_documento::text AS data_documento, c.estabelecimento, c.documento_emitente, c.observacao,
-  c.ativo, c.created_at`;
+  c.ativo, c.created_at, c.visibilidade`;
+
+export const VISIBILIDADES = ['privado', 'casa'] as const;
+export type Visibilidade = (typeof VISIBILIDADES)[number];
+
+/** O original e os dados da nota são de quem enviou, a menos que ele tenha compartilhado com a casa. */
+const podeVer = (r: { visibilidade: string; enviado_por_id: number | null }, pessoaId: number) => r.visibilidade === 'casa' || r.enviado_por_id === pessoaId;
+
+/** O que os outros membros veem de um comprovante privado: que existe, ligado a qual despesa. */
+function apenasExistencia(r: any) {
+  return {
+    id: r.id,
+    casa_id: r.casa_id,
+    compra_id: r.compra_id,
+    enviado_por_id: r.enviado_por_id,
+    ativo: r.ativo,
+    created_at: r.created_at,
+    visibilidade: 'privado',
+    privado_de_outro: true,
+    pode_editar: false,
+  };
+}
 
 /** Sugestão do que a nota diz (tudo opcional). Omitido = não mexe; null = limpa. */
 export type Sugestao = {
@@ -78,12 +99,12 @@ export function lerSugestao(corpo: Record<string, unknown>): Sugestao {
   return saida as Sugestao;
 }
 
-type Acesso = { casa_id: number; enviado_por_id: number | null; papel: string; ativo: boolean; compra_id: number | null; chave_arquivo: string; tipo_conteudo: string; nome_original: string | null };
+type Acesso = { casa_id: number; enviado_por_id: number | null; visibilidade: string; papel: string; ativo: boolean; compra_id: number | null; chave_arquivo: string; tipo_conteudo: string; nome_original: string | null };
 
 /** Comprovante que a pessoa pode ver (membro da casa). 404 também sem acesso: não revela que existe. */
 async function acessar(db: Consulta, pessoaId: number, id: number): Promise<Acesso & { podeEditar: boolean }> {
   const { rows } = await db.query(
-    `SELECT c.casa_id, c.enviado_por_id, c.ativo, c.compra_id, c.chave_arquivo, c.tipo_conteudo, c.nome_original, cp.papel
+    `SELECT c.casa_id, c.enviado_por_id, c.visibilidade, c.ativo, c.compra_id, c.chave_arquivo, c.tipo_conteudo, c.nome_original, cp.papel
        FROM comprovantes c
        JOIN casa_pessoas cp ON cp.casa_id = c.casa_id AND cp.pessoa_id = $2
       WHERE c.id = $1`,
@@ -91,6 +112,8 @@ async function acessar(db: Consulta, pessoaId: number, id: number): Promise<Aces
   );
   if (rows.length === 0) throw new ErroComprovante(404, 'Comprovante não encontrado');
   const r = rows[0] as Acesso;
+  // privado de outra pessoa: 404, nem o admin abre (não revela que existe)
+  if (!podeVer(r, pessoaId)) throw new ErroComprovante(404, 'Comprovante não encontrado');
   return { ...r, podeEditar: r.enviado_por_id === pessoaId || r.papel === 'admin' };
 }
 
@@ -113,6 +136,8 @@ export type EntradaEnvio = {
   nomeArquivo?: string | null;
   bytes: Buffer;
   sugestao: Sugestao;
+  /** Padrão: privado (só quem enviou). */
+  visibilidade?: Visibilidade;
 };
 
 /**
@@ -129,18 +154,22 @@ export async function enviar(db: Consulta, armazenamento: Armazenamento, pessoaI
   if (!tipo) throw new ErroComprovante(400, 'Formato não aceito. Envie uma foto (JPEG, PNG, WebP ou HEIC) ou um PDF.');
 
   const hash = sha256(e.bytes);
-  const { rows: repetidos } = await db.query('SELECT id FROM comprovantes WHERE casa_id = $1 AND sha256 = $2 AND ativo ORDER BY id', [e.casaId, hash]);
+  // só os que a pessoa pode ver: o aviso não pode revelar o arquivo privado de outro membro
+  const { rows: repetidos } = await db.query(
+    `SELECT id FROM comprovantes WHERE casa_id = $1 AND sha256 = $2 AND ativo AND (visibilidade = 'casa' OR enviado_por_id = $3) ORDER BY id`,
+    [e.casaId, hash, pessoaId]
+  );
 
   const chave = chaveDoArquivo(e.casaId, tipo.extensao);
   const s = e.sugestao;
   const { rows } = await db.query(
     `INSERT INTO comprovantes
        (casa_id, enviado_por_id, compra_id, chave_arquivo, nome_original, tipo_conteudo, tamanho_bytes, sha256,
-        valor, moeda, data_documento, estabelecimento, documento_emitente, observacao)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+        valor, moeda, data_documento, estabelecimento, documento_emitente, observacao, visibilidade)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
      RETURNING id`,
     [e.casaId, pessoaId, e.compraId ?? null, chave, e.nomeArquivo?.slice(0, 255) ?? null, tipo.tipo_conteudo, e.bytes.length, hash,
-     s.valor ?? null, s.moeda ?? null, s.data_documento ?? null, s.estabelecimento ?? null, s.documento_emitente ?? null, s.observacao ?? null]
+     s.valor ?? null, s.moeda ?? null, s.data_documento ?? null, s.estabelecimento ?? null, s.documento_emitente ?? null, s.observacao ?? null, e.visibilidade ?? 'privado']
   );
   await armazenamento.gravar(chave, e.bytes, tipo.tipo_conteudo, hash);
 
@@ -152,7 +181,7 @@ export async function enviar(db: Consulta, armazenamento: Armazenamento, pessoaI
 export async function obter(db: Consulta, pessoaId: number, id: number) {
   const acesso = await acessar(db, pessoaId, id);
   const { rows } = await db.query(`SELECT ${COLUNAS} FROM comprovantes c WHERE c.id = $1`, [id]);
-  return { ...rows[0], pode_editar: acesso.podeEditar };
+  return { ...rows[0], privado_de_outro: false, pode_editar: acesso.podeEditar };
 }
 
 export type FiltroLista = { casaId: number; compraId?: number; caixa?: boolean; incluirInativos?: boolean };
@@ -169,7 +198,10 @@ export async function listar(db: Consulta, pessoaId: number, f: FiltroLista) {
   }
   if (f.caixa) onde += ' AND c.compra_id IS NULL';
   const { rows } = await db.query(`SELECT ${COLUNAS} FROM comprovantes c WHERE ${onde} ORDER BY c.created_at DESC, c.id DESC`, params);
-  return rows.map((r) => ({ ...r, pode_editar: r.enviado_por_id === pessoaId || papel === 'admin' }));
+  return rows
+    // privado de outro: some da caixa de entrada; ligado a uma despesa, aparece só como "existe"
+    .filter((r) => podeVer(r, pessoaId) || r.compra_id !== null)
+    .map((r) => (podeVer(r, pessoaId) ? { ...r, privado_de_outro: false, pode_editar: r.enviado_por_id === pessoaId || papel === 'admin' } : apenasExistencia(r)));
 }
 
 /** URL pré-assinada de poucos minutos, depois de checar a casa. */
@@ -208,6 +240,17 @@ export async function desativar(db: Consulta, pessoaId: number, id: number) {
   if (!a.podeEditar) throw new ErroComprovante(403, 'Você não tem permissão para excluir este comprovante');
   if (!a.ativo) return;
   await db.query('UPDATE comprovantes SET ativo = false, desativado_em = now(), desativado_por_id = $2 WHERE id = $1', [id, pessoaId]);
+}
+
+/** Compartilhar com a casa ou voltar para privado. Só quem enviou decide (nem o admin). */
+export async function definirVisibilidade(db: Consulta, pessoaId: number, id: number, visibilidade: unknown) {
+  if (typeof visibilidade !== 'string' || !(VISIBILIDADES as readonly string[]).includes(visibilidade)) {
+    throw new ErroComprovante(400, `visibilidade deve ser uma de: ${VISIBILIDADES.join(', ')}`);
+  }
+  const a = await acessar(db, pessoaId, id);
+  if (a.enviado_por_id !== pessoaId) throw new ErroComprovante(403, 'Só quem enviou o comprovante decide quem pode vê-lo');
+  await db.query('UPDATE comprovantes SET visibilidade = $2 WHERE id = $1', [id, visibilidade]);
+  return obter(db, pessoaId, id);
 }
 
 /**
@@ -272,7 +315,7 @@ export async function prepararExportacao(db: Consulta, pessoaId: number, f: Filt
   if (!/^\d{4}-\d{2}-\d{2}$/.test(f.de) || !/^\d{4}-\d{2}-\d{2}$/.test(f.ate)) throw new ErroComprovante(400, 'de e ate devem estar no formato AAAA-MM-DD');
   if (f.de > f.ate) throw new ErroComprovante(400, 'de deve ser anterior ou igual a ate');
 
-  const params: unknown[] = [f.casaId, f.de, f.ate];
+  const params: unknown[] = [f.casaId, f.de, f.ate, pessoaId];
   let filtros = '';
   if (f.categoriaId !== undefined) filtros += ` AND c.categoria_id = $${params.push(f.categoriaId)}`;
   if (f.pessoaId !== undefined) filtros += ` AND c.pessoa_id = $${params.push(f.pessoaId)}`;
@@ -291,7 +334,7 @@ export async function prepararExportacao(db: Consulta, pessoaId: number, f: Filt
          LEFT JOIN categorias cat ON cat.id = c.categoria_id
          LEFT JOIN pessoas pe ON pe.id = c.pessoa_id
          LEFT JOIN pessoas up ON up.id = cm.enviado_por_id
-        WHERE cm.casa_id = $1 AND cm.ativo${filtros}
+        WHERE cm.casa_id = $1 AND cm.ativo AND (cm.visibilidade = 'casa' OR cm.enviado_por_id = $4)${filtros}
      ) x
      WHERE x.data_referencia BETWEEN $2 AND $3
      ORDER BY x.data_referencia, x.id`,

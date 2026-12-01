@@ -7,7 +7,7 @@ import { Client } from 'pg';
 import { PassThrough } from 'stream';
 import { lerZip } from '../../testes/lerZip';
 import type { Armazenamento } from './armazenamento';
-import { atualizarSugestao, desativar, enviar, ErroComprovante, escreverPacote, lerSugestao, listar, obter, prepararExportacao, sugerirDespesas, urlDoArquivo, vincular } from './servico';
+import { atualizarSugestao, definirVisibilidade, desativar, enviar, ErroComprovante, escreverPacote, lerSugestao, listar, obter, prepararExportacao, sugerirDespesas, urlDoArquivo, vincular } from './servico';
 
 
 const URL = process.env.TESTE_DB_URL;
@@ -97,7 +97,7 @@ descrever('comprovantes (banco real)', () => {
 
   afterEach(() => db.query('ROLLBACK'));
 
-  const envio = (extra: Partial<Parameters<typeof enviar>[3]> = {}) => ({ casaId, bytes: JPEG, nomeArquivo: 'nota 123.456.789-00.jpg', sugestao: {}, ...extra });
+  const envio = (extra: Partial<Parameters<typeof enviar>[3]> = {}) => ({ casaId, bytes: JPEG, nomeArquivo: 'nota 123.456.789-00.jpg', sugestao: {}, visibilidade: 'casa' as const, ...extra });
 
   it('envia: confere o tipo pelos bytes, grava o hash e a chave sem o nome original', async () => {
     const r = await enviar(db, armazenamento, membro, envio({ sugestao: { valor: 45.9, moeda: 'BRL', estabelecimento: 'Padaria' } }));
@@ -363,4 +363,66 @@ descrever('comprovantes (banco real)', () => {
     await desativar(db, admin, doMembro);
     expect((await obter(db, admin, doMembro)).ativo).toBe(false);
   });
+  describe('visibilidade do original (LGPD)', () => {
+    // os testes acima usam "casa"; aqui o padrão e o privado
+    const privado = (extra: Partial<Parameters<typeof enviar>[3]> = {}) => ({ ...envio({ visibilidade: undefined, ...extra }) });
+
+    it('sem dizer nada o envio é privado, de quem enviou', async () => {
+      const r = await enviar(db, armazenamento, membro, privado());
+      expect(r.comprovante).toMatchObject({ visibilidade: 'privado', privado_de_outro: false, pode_editar: true });
+    });
+
+    it('privado de outro: nem o admin abre, vê o arquivo, edita, liga ou sugere; o erro é 404', async () => {
+      const id = (await enviar(db, armazenamento, membro, privado())).comprovante.id;
+      await expect(obter(db, admin, id)).rejects.toMatchObject({ status: 404 });
+      await expect(urlDoArquivo(db, armazenamento, admin, id)).rejects.toMatchObject({ status: 404 });
+      await expect(atualizarSugestao(db, admin, id, { valor: 1 })).rejects.toMatchObject({ status: 404 });
+      await expect(vincular(db, admin, id, compraId)).rejects.toMatchObject({ status: 404 });
+      await expect(desativar(db, admin, id)).rejects.toMatchObject({ status: 404 });
+      await expect(sugerirDespesas(db, admin, id)).rejects.toMatchObject({ status: 404 });
+      await expect(definirVisibilidade(db, admin, id, 'casa')).rejects.toMatchObject({ status: 404 });
+    });
+
+    it('lista: o privado de outro some da caixa de entrada e, ligado a uma despesa, aparece só como existência', async () => {
+      const solto = (await enviar(db, armazenamento, membro, privado({ sugestao: { estabelecimento: 'Clínica', valor: 300 } }))).comprovante.id;
+      const ligado = (await enviar(db, armazenamento, membro, privado({ bytes: PDF, compraId, sugestao: { estabelecimento: 'Clínica', documento_emitente: '12345678000190' } }))).comprovante.id;
+      expect((await listar(db, admin, { casaId, caixa: true })).map((c) => c.id)).toEqual([]);
+      const vistos = await listar(db, admin, { casaId, compraId });
+      expect(vistos).toHaveLength(1);
+      expect(vistos[0]).toEqual({
+        id: ligado, casa_id: casaId, compra_id: compraId, enviado_por_id: membro, ativo: true, created_at: expect.anything(),
+        visibilidade: 'privado', privado_de_outro: true, pode_editar: false,
+      });
+      expect((await listar(db, membro, { casaId, caixa: true })).map((c) => c.id)).toEqual([solto]);
+      expect((await listar(db, membro, { casaId, compraId }))[0]).toMatchObject({ id: ligado, privado_de_outro: false, estabelecimento: 'Clínica' });
+    });
+
+    it('só quem enviou compartilha, e o outro passa a ver tudo; dá para voltar a privado', async () => {
+      const id = (await enviar(db, armazenamento, membro, privado({ sugestao: { estabelecimento: 'Clínica' } }))).comprovante.id;
+      expect((await definirVisibilidade(db, membro, id, 'casa')).visibilidade).toBe('casa');
+      expect(await obter(db, admin, id)).toMatchObject({ estabelecimento: 'Clínica', privado_de_outro: false });
+      expect((await urlDoArquivo(db, armazenamento, admin, id)).url).toContain('s3.exemplo');
+      // compartilhado por outro: o admin vê, mas não decide por ele
+      await expect(definirVisibilidade(db, admin, id, 'privado')).rejects.toMatchObject({ status: 403 });
+      await definirVisibilidade(db, membro, id, 'privado');
+      await expect(obter(db, admin, id)).rejects.toMatchObject({ status: 404 });
+      await expect(definirVisibilidade(db, membro, id, 'todos')).rejects.toMatchObject({ status: 400 });
+    });
+
+    it('o aviso de arquivo repetido não revela o privado de outro membro', async () => {
+      await enviar(db, armazenamento, membro, privado());
+      const r = await enviar(db, armazenamento, admin, privado());
+      expect(r.avisos).toEqual([]);
+      expect(r.repetido_de).toEqual([]);
+    });
+
+    it('a exportação leva só o que a pessoa pode ver', async () => {
+      const meu = (await enviar(db, armazenamento, admin, privado({ bytes: Buffer.concat([JPEG, Buffer.from('meu')]), compraId }))).comprovante.id;
+      await enviar(db, armazenamento, membro, privado({ bytes: Buffer.concat([JPEG, Buffer.from('dele')]), compraId }));
+      const compartilhado = (await enviar(db, armazenamento, membro, privado({ bytes: Buffer.concat([JPEG, Buffer.from('aberto')]), compraId, visibilidade: 'casa' }))).comprovante.id;
+      const linhas = await prepararExportacao(db, admin, { casaId, de: '2026-11-01', ate: '2026-11-30' });
+      expect(linhas.map((l) => l.id).sort()).toEqual([meu, compartilhado].sort());
+    });
+  });
+
 });

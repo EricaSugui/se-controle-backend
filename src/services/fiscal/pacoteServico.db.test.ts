@@ -81,8 +81,8 @@ descrever('pacote fiscal (banco real)', () => {
     guardados.set(chave, bytes);
     const id = (
       await db.query(
-        `INSERT INTO comprovantes (casa_id, enviado_por_id, compra_id, chave_arquivo, nome_original, tipo_conteudo, tamanho_bytes, sha256, estabelecimento, documento_emitente, valor, moeda)
-         VALUES ($1, $2, $3, $4, 'nota cpf 123.456.789-00.jpg', 'image/jpeg', $5, $6, $7, $8, 350, 'BRL') RETURNING id`,
+        `INSERT INTO comprovantes (casa_id, enviado_por_id, compra_id, chave_arquivo, nome_original, tipo_conteudo, tamanho_bytes, sha256, estabelecimento, documento_emitente, valor, moeda, visibilidade)
+         VALUES ($1, $2, $3, $4, 'nota cpf 123.456.789-00.jpg', 'image/jpeg', $5, $6, $7, $8, 350, 'BRL', 'casa') RETURNING id`,
         [casaId, admin, compraId, chave, bytes.length, sha256(bytes), o.estabelecimento ?? 'Clínica Sol', o.emitente === undefined ? '12345678000190' : o.emitente]
       )
     ).rows[0].id;

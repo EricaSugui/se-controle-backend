@@ -13,6 +13,7 @@ import { TAMANHO_MAXIMO_COMPROVANTE } from '../services/comprovantes/arquivo';
 import { nomeDoPacote } from '../services/comprovantes/exportacao';
 import {
   atualizarSugestao,
+  definirVisibilidade,
   desativar,
   enviar,
   escreverPacote,
@@ -70,6 +71,9 @@ router.post('/', async (req, res, next) => {
       return res.status(413).json({ erro: 'O arquivo passa de 10 MB. Envie uma foto menor ou um PDF mais leve.' });
     }
     const sugestao = lerSugestao(corpo);
+    if (corpo.visibilidade !== undefined && !['privado', 'casa'].includes(corpo.visibilidade)) {
+      return res.status(400).json({ erro: 'visibilidade deve ser privado ou casa' });
+    }
 
     // transação: se o envio ao S3 falhar, a linha não fica no banco
     const client = await pool.connect();
@@ -81,6 +85,7 @@ router.post('/', async (req, res, next) => {
         nomeArquivo: corpo.nome_arquivo ?? null,
         bytes,
         sugestao,
+        visibilidade: corpo.visibilidade,
       });
       await client.query('COMMIT');
       res.status(201).json(resultado);
@@ -184,6 +189,17 @@ router.put('/:id', async (req, res, next) => {
     const id = lerId(req.params.id);
     if (id === null) return res.status(400).json({ erro: 'id inválido' });
     res.json(await atualizarSugestao(pool, (req as any).usuario.id, id, lerSugestao(req.body ?? {})));
+  } catch (err) {
+    tratar(err, res, next);
+  }
+});
+
+// Compartilhar com a casa ou voltar para privado (só quem enviou)
+router.put('/:id/visibilidade', async (req, res, next) => {
+  try {
+    const id = lerId(req.params.id);
+    if (id === null) return res.status(400).json({ erro: 'id inválido' });
+    res.json(await definirVisibilidade(pool, (req as any).usuario.id, id, req.body?.visibilidade));
   } catch (err) {
     tratar(err, res, next);
   }
