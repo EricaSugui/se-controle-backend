@@ -15,6 +15,16 @@ export function separarDescricaoNubank(descricao: string): { acao: string | null
   return { acao: partes[0], contraparte: partes[1] };
 }
 
+/**
+ * Descrição que vai para o banco. A do Nubank traz "Tipo - Favorecido - CPF
+ * mascarado - Banco - Agência/Conta": só o tipo e o favorecido servem ao app
+ * (a chave natural da linha é calculada antes, com a descrição inteira, e a
+ * identificação da linha é o identificador do banco).
+ */
+export function descricaoParaGravar(descricao: string, acao: string | null, contraparte: string | null, banco: string | null): string {
+  return banco === BANCO_NUBANK && acao && contraparte ? `${acao} - ${contraparte}` : descricao;
+}
+
 function cabecalhoNormalizado(linha: string): string {
   return linha.replace(/^﻿/, '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
 }

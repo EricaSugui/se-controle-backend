@@ -10,7 +10,8 @@
 // Linha já vista mantém a decisão; os campos que estavam vazios são
 // completados (ex.: TXT do Itaú depois do OFX traz ação e favorecido).
 
-import { chaveMemoria, limparNomeArquivo } from './normalizar';
+import { chaveMemoria } from './normalizar';
+import { descricaoParaGravar } from './nubank';
 import type { ExtratoLido, LinhaComChave } from './tipos';
 
 type Consulta = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
@@ -94,9 +95,9 @@ async function buscarExistente(db: Consulta, cartaoContaId: number, linha: Linha
 
 export async function importarExtrato(
   db: Consulta,
-  params: { pessoaId: number; cartaoContaId: number; nomeArquivo: string | null; lido: ExtratoLido }
+  params: { pessoaId: number; cartaoContaId: number; lido: ExtratoLido }
 ): Promise<ResumoImportacao> {
-  const { pessoaId, cartaoContaId, nomeArquivo, lido } = params;
+  const { pessoaId, cartaoContaId, lido } = params;
 
   await db.query('SELECT pg_advisory_xact_lock($1, $2)', [CHAVE_BLOQUEIO, cartaoContaId]);
 
@@ -111,9 +112,11 @@ export async function importarExtrato(
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
      RETURNING id`,
     [
-      cartaoContaId, pessoaId, lido.formato, nomeArquivo ? limparNomeArquivo(nomeArquivo) : null,
+      // o nome do arquivo (pode trazer o nome do titular) e o texto das linhas ilegíveis
+      // não são gravados: só a posição e o motivo (minimização, LGPD, 01/12/2026)
+      cartaoContaId, pessoaId, lido.formato, null,
       lido.conta.banco, lido.conta.finalConta, periodo.inicio, periodo.fim,
-      lido.totalSaldos, lido.ilegiveis.length, JSON.stringify(lido.ilegiveis),
+      lido.totalSaldos, lido.ilegiveis.length, JSON.stringify(lido.ilegiveis.map(({ posicao, motivo }) => ({ posicao, motivo }))),
       lido.fatura?.vencimento ?? null,
       lido.fatura?.totalCentavos != null ? emReais(lido.fatura.totalCentavos) : null,
     ]
@@ -159,8 +162,8 @@ export async function importarExtrato(
          RETURNING id`,
         [
           cartaoContaId, chave, linha.fitid, linha.dataLancamento, linha.horaLancamento ?? null, linha.dataOriginal,
-          emReais(linha.valorCentavos), linha.descricao, linha.acao, linha.contraparte, linha.tipoBanco,
-          linha.linhaOriginal, importacaoId, chaveMemoria(linha, lido.conta.banco),
+          emReais(linha.valorCentavos), descricaoParaGravar(linha.descricao, linha.acao, linha.contraparte, lido.conta.banco), linha.acao, linha.contraparte, linha.tipoBanco,
+          null, importacaoId, chaveMemoria(linha, lido.conta.banco),
           linha.parcelaNumero ?? null, linha.parcelaTotal ?? null,
           linha.moedaOriginal ?? null, linha.valorOriginalCentavos != null ? emReais(linha.valorOriginalCentavos) : null,
         ]

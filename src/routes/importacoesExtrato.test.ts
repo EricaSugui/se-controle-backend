@@ -119,7 +119,7 @@ describe('POST /importacoes-extrato', () => {
     const { res } = await enviar({ cartao_conta_id: 3, nome_arquivo: 'x.ofx', conteudo_base64: base64(OFX) });
     expect(res.status).toHaveBeenCalledWith(201);
     expect(client.query.mock.calls.map((c) => c[0])).toEqual(['BEGIN', 'COMMIT']);
-    expect(importar.mock.calls[0][1]).toMatchObject({ pessoaId: 7, cartaoContaId: 3, nomeArquivo: 'x.ofx' });
+    expect(importar.mock.calls[0][1]).toMatchObject({ pessoaId: 7, cartaoContaId: 3 });
     expect(importar.mock.calls[0][1].lido.linhas).toHaveLength(1);
   });
 

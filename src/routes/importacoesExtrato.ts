@@ -26,6 +26,7 @@ router.post('/', autenticar, async (req, res, next) => {
   try {
     const pessoaId = (req as any).usuario.id;
     // senha: só para abrir PDF protegido, em memória; nunca gravada nem logada
+    // nome_arquivo ainda pode vir (app antigo), mas não é lido nem gravado
     const { cartao_conta_id, nome_arquivo, conteudo_base64, senha } = req.body ?? {};
     if (senha !== undefined && senha !== null && (typeof senha !== 'string' || senha.length > 200)) {
       return res.status(400).json({ erro: 'senha inválida' });
@@ -76,7 +77,6 @@ router.post('/', autenticar, async (req, res, next) => {
       const resumo = await importarExtrato(client, {
         pessoaId,
         cartaoContaId: cartao_conta_id,
-        nomeArquivo: nome_arquivo ?? null,
         lido,
       });
       await client.query('COMMIT');

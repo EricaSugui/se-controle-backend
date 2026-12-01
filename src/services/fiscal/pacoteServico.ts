@@ -35,7 +35,7 @@ export async function prepararPacoteFiscal(db: Consulta, pessoaId: number, f: Fi
   if (!/^\d{4}-\d{2}-\d{2}$/.test(f.de) || !/^\d{4}-\d{2}-\d{2}$/.test(f.ate)) throw new ErroFiscal(400, 'de e ate devem estar no formato AAAA-MM-DD');
   if (f.de > f.ate) throw new ErroFiscal(400, 'de deve ser anterior ou igual a ate');
 
-  const params: unknown[] = [f.casaId, f.de, f.ate];
+  const params: unknown[] = [f.casaId, f.de, f.ate, pessoaId];
   const filtro = f.beneficiarioId !== undefined ? ` AND c.beneficiario_id = $${params.push(f.beneficiarioId)}` : '';
   const { rows } = await db.query(
     `SELECT c.id AS despesa_id, c.data::text AS despesa_data, c.descricao AS despesa_descricao, cat.nome AS categoria, pe.nome AS pago_por,
@@ -49,7 +49,7 @@ export async function prepararPacoteFiscal(db: Consulta, pessoaId: number, f: Fi
        LEFT JOIN categorias cat ON cat.id = c.categoria_id
        LEFT JOIN pessoas pe ON pe.id = c.pessoa_id
        LEFT JOIN pessoas be ON be.id = c.beneficiario_id
-       LEFT JOIN comprovantes cm ON cm.compra_id = c.id AND cm.ativo
+       LEFT JOIN comprovantes cm ON cm.compra_id = c.id AND cm.ativo AND (cm.visibilidade = 'casa' OR cm.enviado_por_id = $4)
       WHERE c.casa_id = $1 AND c.fiscal_status = 'dedutivel' AND c.data BETWEEN $2 AND $3${filtro}
       ORDER BY be.nome NULLS FIRST, n.nome, c.data, c.id, cm.id`,
     params

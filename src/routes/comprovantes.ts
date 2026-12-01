@@ -13,6 +13,8 @@ import { TAMANHO_MAXIMO_COMPROVANTE } from '../services/comprovantes/arquivo';
 import { nomeDoPacote } from '../services/comprovantes/exportacao';
 import {
   atualizarSugestao,
+  definirPreferenciaDeVisibilidade,
+  definirVisibilidade,
   desativar,
   enviar,
   escreverPacote,
@@ -20,6 +22,7 @@ import {
   lerSugestao,
   listar,
   obter,
+  preferenciaDeVisibilidade,
   prepararExportacao,
   sugerirDespesas,
   urlDoArquivo,
@@ -70,6 +73,9 @@ router.post('/', async (req, res, next) => {
       return res.status(413).json({ erro: 'O arquivo passa de 10 MB. Envie uma foto menor ou um PDF mais leve.' });
     }
     const sugestao = lerSugestao(corpo);
+    if (corpo.visibilidade !== undefined && !['privado', 'casa'].includes(corpo.visibilidade)) {
+      return res.status(400).json({ erro: 'visibilidade deve ser privado ou casa' });
+    }
 
     // transação: se o envio ao S3 falhar, a linha não fica no banco
     const client = await pool.connect();
@@ -81,6 +87,7 @@ router.post('/', async (req, res, next) => {
         nomeArquivo: corpo.nome_arquivo ?? null,
         bytes,
         sugestao,
+        visibilidade: corpo.visibilidade,
       });
       await client.query('COMMIT');
       res.status(201).json(resultado);
@@ -145,6 +152,28 @@ router.get('/exportacao', async (req, res, next) => {
   }
 });
 
+// Preferência da pessoa nesta casa (?casa_id=1): a visibilidade dos envios novos.
+// Precisa vir antes de GET /:id.
+router.get('/preferencia', async (req, res, next) => {
+  try {
+    const casaId = lerId(req.query.casa_id);
+    if (casaId === null) return res.status(400).json({ erro: 'casa_id é obrigatório' });
+    res.json(await preferenciaDeVisibilidade(pool, (req as any).usuario.id, casaId));
+  } catch (err) {
+    tratar(err, res, next);
+  }
+});
+
+router.put('/preferencia', async (req, res, next) => {
+  try {
+    const casaId = lerId(req.query.casa_id);
+    if (casaId === null) return res.status(400).json({ erro: 'casa_id é obrigatório' });
+    res.json(await definirPreferenciaDeVisibilidade(pool, (req as any).usuario.id, casaId, req.body?.visibilidade_padrao));
+  } catch (err) {
+    tratar(err, res, next);
+  }
+});
+
 router.get('/:id', async (req, res, next) => {
   try {
     const id = lerId(req.params.id);
@@ -184,6 +213,17 @@ router.put('/:id', async (req, res, next) => {
     const id = lerId(req.params.id);
     if (id === null) return res.status(400).json({ erro: 'id inválido' });
     res.json(await atualizarSugestao(pool, (req as any).usuario.id, id, lerSugestao(req.body ?? {})));
+  } catch (err) {
+    tratar(err, res, next);
+  }
+});
+
+// Compartilhar com a casa ou voltar para privado (só quem enviou)
+router.put('/:id/visibilidade', async (req, res, next) => {
+  try {
+    const id = lerId(req.params.id);
+    if (id === null) return res.status(400).json({ erro: 'id inválido' });
+    res.json(await definirVisibilidade(pool, (req as any).usuario.id, id, req.body?.visibilidade));
   } catch (err) {
     tratar(err, res, next);
   }

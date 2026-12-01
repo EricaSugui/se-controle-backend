@@ -4,7 +4,6 @@
 
 import * as XLSX from 'xlsx';
 import { lerExtrato, FormatoNaoReconhecido } from './index';
-import { limparNomeArquivo } from './normalizar';
 
 type Linha = (string | number | null)[];
 
@@ -103,17 +102,5 @@ describe('lerExtrato: Excel do BTG', () => {
     const livro = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(livro, XLSX.utils.aoa_to_sheet([['Nome', 'Idade'], ['A', 1]]), 'Planilha');
     expect(() => lerExtrato(XLSX.write(livro, { type: 'buffer', bookType: 'xls' }))).toThrow(FormatoNaoReconhecido);
-  });
-});
-
-describe('limparNomeArquivo', () => {
-  it('remove o CPF do nome, com ou sem pontuação', () => {
-    expect(limparNomeArquivo('Extrato_2026-08-01_a_2026-11-27_00000000000.xls')).toBe('Extrato_2026-08-01_a_2026-11-27_….xls');
-    expect(limparNomeArquivo('extrato 000.000.000-00.xls')).toBe('extrato ….xls');
-  });
-
-  it('mantém datas e nomes comuns', () => {
-    expect(limparNomeArquivo('extrato-2026-08-01.ofx')).toBe('extrato-2026-08-01.ofx');
-    expect(limparNomeArquivo('8e545693-19b0-3b88.ofx')).toBe('8e545693-19b0-3b88.ofx');
   });
 });

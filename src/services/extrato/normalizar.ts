@@ -118,14 +118,6 @@ export function ehLinhaDeSaldo(descricao: string): boolean {
   return /^SALDO (ANTERIOR|TOTAL|DO DIA|DISPON|DI[AÁ]RIO)/i.test(descricao.trim());
 }
 
-/**
- * Nome do arquivo para gravar no lote, sem sequências de 11 dígitos ou mais
- * (o BTG põe o CPF no nome: "Extrato_<período>_<CPF>.xls").
- */
-export function limparNomeArquivo(nome: string): string {
-  return nome.replace(/\d[\d.\-]{9,}\d/g, (trecho) => (trecho.replace(/\D/g, '').length >= 11 ? '…' : trecho)).slice(0, 200);
-}
-
 /** Só os 4 últimos dígitos da conta: o suficiente para conferir, sem guardar o número. */
 export function finalDaConta(conta: string | null | undefined): string | null {
   const digitos = (conta ?? '').replace(/\D/g, '');
