@@ -137,7 +137,7 @@ export type EntradaEnvio = {
   nomeArquivo?: string | null;
   bytes: Buffer;
   sugestao: Sugestao;
-  /** Padrão: privado (só quem enviou). */
+  /** Sem valor: a preferência da pessoa na casa (padrão: privado). */
   visibilidade?: Visibilidade;
 };
 
@@ -147,6 +147,8 @@ export type EntradaEnvio = {
  */
 export async function enviar(db: Consulta, armazenamento: Armazenamento, pessoaId: number, e: EntradaEnvio) {
   await exigirMembro(db, pessoaId, e.casaId);
+  // sem escolha no envio, vale a preferência da pessoa nesta casa (padrão: privado)
+  const visibilidade = e.visibilidade ?? (await preferenciaDeVisibilidade(db, pessoaId, e.casaId)).visibilidade_padrao;
   if (e.compraId != null) await exigirCompraDaCasa(db, e.compraId, e.casaId);
 
   if (e.bytes.length === 0) throw new ErroComprovante(400, 'Arquivo vazio');
@@ -170,7 +172,7 @@ export async function enviar(db: Consulta, armazenamento: Armazenamento, pessoaI
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
      RETURNING id`,
     [e.casaId, pessoaId, e.compraId ?? null, chave, e.nomeArquivo?.slice(0, 255) ?? null, tipo.tipo_conteudo, e.bytes.length, hash,
-     s.valor ?? null, s.moeda ?? null, s.data_documento ?? null, s.estabelecimento ?? null, s.documento_emitente ?? null, s.observacao ?? null, e.visibilidade ?? 'privado']
+     s.valor ?? null, s.moeda ?? null, s.data_documento ?? null, s.estabelecimento ?? null, s.documento_emitente ?? null, s.observacao ?? null, visibilidade]
   );
   await armazenamento.gravar(chave, e.bytes, tipo.tipo_conteudo, hash);
 
@@ -241,6 +243,23 @@ export async function desativar(db: Consulta, pessoaId: number, id: number) {
   if (!a.podeEditar) throw new ErroComprovante(403, 'Você não tem permissão para excluir este comprovante');
   if (!a.ativo) return;
   await db.query('UPDATE comprovantes SET ativo = false, desativado_em = now(), desativado_por_id = $2 WHERE id = $1', [id, pessoaId]);
+}
+
+/** Preferência da pessoa nesta casa: a visibilidade dos comprovantes que ela enviar daqui em diante. */
+export async function preferenciaDeVisibilidade(db: Consulta, pessoaId: number, casaId: number): Promise<{ visibilidade_padrao: Visibilidade }> {
+  const { rows } = await db.query('SELECT comprovante_visibilidade_padrao AS v FROM casa_pessoas WHERE casa_id = $1 AND pessoa_id = $2', [casaId, pessoaId]);
+  if (rows.length === 0) throw new ErroComprovante(403, 'Você não é membro desta casa');
+  return { visibilidade_padrao: rows[0].v };
+}
+
+/** Muda a preferência. Vale só para os envios novos: o que já foi enviado não muda. */
+export async function definirPreferenciaDeVisibilidade(db: Consulta, pessoaId: number, casaId: number, visibilidade: unknown): Promise<{ visibilidade_padrao: Visibilidade }> {
+  if (typeof visibilidade !== 'string' || !(VISIBILIDADES as readonly string[]).includes(visibilidade)) {
+    throw new ErroComprovante(400, `visibilidade deve ser uma de: ${VISIBILIDADES.join(', ')}`);
+  }
+  await preferenciaDeVisibilidade(db, pessoaId, casaId);
+  await db.query('UPDATE casa_pessoas SET comprovante_visibilidade_padrao = $3 WHERE casa_id = $1 AND pessoa_id = $2', [casaId, pessoaId, visibilidade]);
+  return { visibilidade_padrao: visibilidade as Visibilidade };
 }
 
 /** Compartilhar com a casa ou voltar para privado. Só quem enviou decide (nem o admin). */

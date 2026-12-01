@@ -7,7 +7,7 @@ import { Client } from 'pg';
 import { PassThrough } from 'stream';
 import { lerZip } from '../../testes/lerZip';
 import type { Armazenamento } from './armazenamento';
-import { atualizarSugestao, definirVisibilidade, desativar, enviar, ErroComprovante, escreverPacote, lerSugestao, listar, obter, prepararExportacao, sugerirDespesas, urlDoArquivo, vincular } from './servico';
+import { atualizarSugestao, definirPreferenciaDeVisibilidade, definirVisibilidade, desativar, enviar, ErroComprovante, escreverPacote, lerSugestao, listar, obter, preferenciaDeVisibilidade, prepararExportacao, sugerirDespesas, urlDoArquivo, vincular } from './servico';
 
 
 const URL = process.env.TESTE_DB_URL;
@@ -407,6 +407,21 @@ descrever('comprovantes (banco real)', () => {
       await definirVisibilidade(db, membro, id, 'privado');
       await expect(obter(db, admin, id)).rejects.toMatchObject({ status: 404 });
       await expect(definirVisibilidade(db, membro, id, 'todos')).rejects.toMatchObject({ status: 400 });
+    });
+
+    it('preferência por casa: vale para os envios novos, a escolha no envio vence e o que já foi enviado não muda', async () => {
+      expect(await preferenciaDeVisibilidade(db, membro, casaId)).toEqual({ visibilidade_padrao: 'privado' });
+      const antes = (await enviar(db, armazenamento, membro, privado())).comprovante.id;
+      expect(await definirPreferenciaDeVisibilidade(db, membro, casaId, 'casa')).toEqual({ visibilidade_padrao: 'casa' });
+      const depois = (await enviar(db, armazenamento, membro, privado({ bytes: PDF }))).comprovante.id;
+      const escolhido = (await enviar(db, armazenamento, membro, privado({ bytes: Buffer.concat([JPEG, Buffer.from('x')]), visibilidade: 'privado' }))).comprovante.id;
+      expect((await obter(db, membro, antes)).visibilidade).toBe('privado');
+      expect((await obter(db, membro, depois)).visibilidade).toBe('casa');
+      expect((await obter(db, membro, escolhido)).visibilidade).toBe('privado');
+      // a preferência é só de quem a definiu, e só da casa
+      expect(await preferenciaDeVisibilidade(db, admin, casaId)).toEqual({ visibilidade_padrao: 'privado' });
+      await expect(preferenciaDeVisibilidade(db, membro, outraCasaId)).rejects.toMatchObject({ status: 403 });
+      await expect(definirPreferenciaDeVisibilidade(db, membro, casaId, 'todos')).rejects.toMatchObject({ status: 400 });
     });
 
     it('o aviso de arquivo repetido não revela o privado de outro membro', async () => {

@@ -13,6 +13,7 @@ import { TAMANHO_MAXIMO_COMPROVANTE } from '../services/comprovantes/arquivo';
 import { nomeDoPacote } from '../services/comprovantes/exportacao';
 import {
   atualizarSugestao,
+  definirPreferenciaDeVisibilidade,
   definirVisibilidade,
   desativar,
   enviar,
@@ -21,6 +22,7 @@ import {
   lerSugestao,
   listar,
   obter,
+  preferenciaDeVisibilidade,
   prepararExportacao,
   sugerirDespesas,
   urlDoArquivo,
@@ -146,6 +148,28 @@ router.get('/exportacao', async (req, res, next) => {
   } catch (err) {
     // já começou a enviar o ZIP: não dá para trocar o status, só cortar a conexão
     if (res.headersSent) return void res.destroy(err as Error);
+    tratar(err, res, next);
+  }
+});
+
+// Preferência da pessoa nesta casa (?casa_id=1): a visibilidade dos envios novos.
+// Precisa vir antes de GET /:id.
+router.get('/preferencia', async (req, res, next) => {
+  try {
+    const casaId = lerId(req.query.casa_id);
+    if (casaId === null) return res.status(400).json({ erro: 'casa_id é obrigatório' });
+    res.json(await preferenciaDeVisibilidade(pool, (req as any).usuario.id, casaId));
+  } catch (err) {
+    tratar(err, res, next);
+  }
+});
+
+router.put('/preferencia', async (req, res, next) => {
+  try {
+    const casaId = lerId(req.query.casa_id);
+    if (casaId === null) return res.status(400).json({ erro: 'casa_id é obrigatório' });
+    res.json(await definirPreferenciaDeVisibilidade(pool, (req as any).usuario.id, casaId, req.body?.visibilidade_padrao));
+  } catch (err) {
     tratar(err, res, next);
   }
 });
