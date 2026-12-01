@@ -5,7 +5,7 @@
 // rotas respondem 503. O app nunca recebe credencial: o back grava e emite
 // URLs pré-assinadas de poucos minutos.
 
-import { GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 
 export const VALIDADE_URL_SEGUNDOS = 300;
@@ -15,6 +15,8 @@ export type Armazenamento = {
   urlParaVer(chave: string, nomeDownload: string, tipoConteudo: string): Promise<string>;
   /** O arquivo inteiro (até 10 MB); lança se não existir. Usado na exportação. */
   ler(chave: string): Promise<Buffer>;
+  /** Apaga o arquivo para sempre (descarte pedido pela pessoa ou fim da retenção). */
+  apagar(chave: string): Promise<void>;
 };
 
 let cliente: S3Client | null = null;
@@ -57,6 +59,10 @@ export const armazenamentoS3: Armazenamento = {
     const r = await s3().send(new GetObjectCommand({ Bucket: process.env.COMPROVANTES_S3_BUCKET, Key: chave }));
     if (!r.Body) throw new Error('arquivo sem conteúdo');
     return Buffer.from(await r.Body.transformToByteArray());
+  },
+
+  async apagar(chave) {
+    await s3().send(new DeleteObjectCommand({ Bucket: process.env.COMPROVANTES_S3_BUCKET, Key: chave }));
   },
 
   async urlParaVer(chave, nomeDownload, tipoConteudo) {

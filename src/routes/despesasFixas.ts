@@ -3,6 +3,7 @@ import pool from '../db';
 import { autenticar } from '../middleware/auth';
 import { ehCompetenciaValida } from '../utils/competencia';
 import { hojeNoFuso } from '../utils/fuso';
+import { erroMoedaIgualACasa } from '../services/moedaDaCasa';
 import { lerMoedaOriginalContrato } from '../utils/moedaOriginal';
 import { ehNumeroValido } from '../utils/numero';
 import { calcularStatusDespesasFixas } from '../services/despesasFixasStatus';
@@ -181,6 +182,8 @@ router.post('/', autenticar, async (req, res, next) => {
     // outra moeda (P2b): valor_referencia em reais vira estimativa
     const moeda = lerMoedaOriginalContrato(req.body);
     if (typeof moeda === 'object' && 'erro' in moeda) return res.status(400).json({ erro: moeda.erro });
+    const erroMoedaDaCasa = await erroMoedaIgualACasa(pool, (req.body as any)?.casa_id, moeda);
+    if (erroMoedaDaCasa) return res.status(400).json({ erro: erroMoedaDaCasa });
     const original = typeof moeda === 'object' ? moeda : null;
 
     if (!(await autorizarEscrita(pessoaId, casa_id ?? null, pessoa_id ?? null))) {
@@ -247,6 +250,8 @@ router.put('/:id', autenticar, async (req, res, next) => {
     // outra moeda: omitido mantém (PUT de app antigo); null limpa
     const moeda = lerMoedaOriginalContrato(req.body);
     if (typeof moeda === 'object' && 'erro' in moeda) return res.status(400).json({ erro: moeda.erro });
+    const erroMoedaDaCasa = await erroMoedaIgualACasa(pool, (req.body as any)?.casa_id, moeda);
+    if (erroMoedaDaCasa) return res.status(400).json({ erro: erroMoedaDaCasa });
     const original = typeof moeda === 'object' ? moeda : null;
 
     const { rows } = await pool.query(

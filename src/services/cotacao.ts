@@ -112,11 +112,13 @@ export async function sugerirCotacao(
   db: Consulta,
   casaId: number,
   moeda: string,
-  opcoes: { buscarPtax?: typeof cotacaoPtax; sentido?: 'saida' | 'entrada' } = {}
+  // casaMoeda: a PTAX só vale para casa em reais (o Banco Central publica as moedas contra o real)
+  opcoes: { buscarPtax?: typeof cotacaoPtax; sentido?: 'saida' | 'entrada'; casaMoeda?: string } = {}
 ): Promise<CotacaoSugerida> {
   const sentido = opcoes.sentido ?? 'saida';
   const confirmada = await ultimaCotacaoConfirmada(db, casaId, moeda, sentido);
   if (confirmada) return confirmada;
+  if ((opcoes.casaMoeda ?? 'BRL') !== 'BRL') return { cotacao: null, fonte: null, data_referencia: null };
   const ptax = await (opcoes.buscarPtax ?? cotacaoPtax)(moeda, sentido);
   return ptax ?? { cotacao: null, fonte: null, data_referencia: null };
 }

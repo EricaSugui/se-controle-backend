@@ -1,7 +1,8 @@
 import { Router } from 'express';
 import pool from '../db';
 import { autenticar } from '../middleware/auth';
-import { definirPais, ErroFiscal } from '../services/fiscal/servico';
+import { definirPais, ehPais, ErroFiscal, PAISES } from '../services/fiscal/servico';
+import { clienteSuportaMoedaPorCasa, definirMoeda, ehMoedaDaCasa, ErroMoeda, MOEDAS_DA_CASA } from '../services/moedaDaCasa';
 import { ERRO_CASA_PESSOAL, NOME_CASA_PESSOAL, ehCasaPessoal } from '../services/casaPessoal';
 
 const router = Router();
@@ -22,6 +23,8 @@ router.get('/', autenticar, async (req, res, next) => {
     // o espaço pessoal, as Casas Pessoais dos outros).
     const params: unknown[] = [(req as any).usuario.id];
     let query = 'SELECT * FROM casas WHERE id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1)';
+    // P1: versão antiga do app não vê casa que não é em reais (mostraria R$ num valor em outra moeda)
+    if (!clienteSuportaMoedaPorCasa(req)) query += " AND moeda = 'BRL'";
 
     if (ativo !== undefined) {
       params.push(ativo === 'true');
@@ -39,8 +42,14 @@ router.get('/', autenticar, async (req, res, next) => {
 router.post('/', autenticar, async (req, res, next) => {
   try {
     const pessoaId = (req as any).usuario.id;
-    const { nome } = req.body;
+    const { nome, moeda, pais } = req.body;
     if (!nome) return res.status(400).json({ erro: 'nome é obrigatório' });
+    if (moeda !== undefined && !ehMoedaDaCasa(moeda)) {
+      return res.status(400).json({ erro: `moeda deve ser uma de: ${MOEDAS_DA_CASA.join(', ')}` });
+    }
+    if (pais !== undefined && !ehPais(pais)) {
+      return res.status(400).json({ erro: `pais deve ser um de: ${PAISES.join(', ')}` });
+    }
     // "Pessoal" é o nome do espaço pessoal; uma casa compartilhada com o
     // mesmo nome confundiria os seletores
     if (String(nome).trim().toLowerCase() === NOME_CASA_PESSOAL.toLowerCase()) {
@@ -52,8 +61,8 @@ router.post('/', autenticar, async (req, res, next) => {
       await client.query('BEGIN');
 
       const { rows: casaRows } = await client.query(
-        'INSERT INTO casas (nome) VALUES ($1) RETURNING *',
-        [nome]
+        'INSERT INTO casas (nome, moeda, pais) VALUES ($1, COALESCE($2, \'BRL\'), COALESCE($3, \'BR\')) RETURNING *',
+        [nome, moeda ?? null, pais ?? null]
       );
       const casa = casaRows[0];
 
@@ -144,6 +153,19 @@ router.patch('/:id/pais', autenticar, async (req, res, next) => {
     res.json(await definirPais(pool, (req as any).usuario.id, casaId, req.body?.pais));
   } catch (err) {
     if (err instanceof ErroFiscal) return res.status(err.status).json({ erro: err.message });
+    next(err);
+  }
+});
+
+// Moeda da casa. Só admin; só antes do primeiro lançamento. Vale também para o
+// espaço pessoal. Plano: docs/planos/p1-p2-moeda-por-casa.md.
+router.patch('/:id/moeda', autenticar, async (req, res, next) => {
+  try {
+    const casaId = Number(req.params.id);
+    if (!Number.isInteger(casaId)) return res.status(400).json({ erro: 'id inválido' });
+    res.json(await definirMoeda(pool, (req as any).usuario.id, casaId, req.body?.moeda));
+  } catch (err) {
+    if (err instanceof ErroMoeda) return res.status(err.status).json({ erro: err.message });
     next(err);
   }
 });

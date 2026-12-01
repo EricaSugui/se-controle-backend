@@ -14,7 +14,9 @@ import { nomeDoPacote } from '../services/comprovantes/exportacao';
 import {
   atualizarSugestao,
   definirPreferenciaDeVisibilidade,
+  descartar,
   definirVisibilidade,
+  desarquivar,
   desativar,
   enviar,
   escreverPacote,
@@ -139,7 +141,7 @@ router.get('/exportacao', async (req, res, next) => {
     const ate = String(req.query.ate ?? '');
 
     // tudo que pode falhar (membro, datas, vazio, limite) falha antes do primeiro byte
-    const linhas = await prepararExportacao(pool, pessoaId, { casaId, de, ate, categoriaId, pessoaId: pessoaFiltro });
+    const linhas = await prepararExportacao(pool, pessoaId, { casaId, de, ate, categoriaId, pessoaId: pessoaFiltro, incluirArquivados: req.query.arquivados === 'true' });
 
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="${nomeDoPacote(casaId, de, ate)}"`);
@@ -169,6 +171,29 @@ router.put('/preferencia', async (req, res, next) => {
     const casaId = lerId(req.query.casa_id);
     if (casaId === null) return res.status(400).json({ erro: 'casa_id é obrigatório' });
     res.json(await definirPreferenciaDeVisibilidade(pool, (req as any).usuario.id, casaId, req.body?.visibilidade_padrao));
+  } catch (err) {
+    tratar(err, res, next);
+  }
+});
+
+// Apagar o arquivo para sempre (e os dados lidos da nota). Quem enviou ou admin da casa.
+// Diferente de DELETE /:id, que só tira da lista e guarda o arquivo.
+router.delete('/:id/definitivo', async (req, res, next) => {
+  try {
+    const id = lerId(req.params.id);
+    if (id === null) return res.status(400).json({ erro: 'id inválido' });
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await descartar(client, armazenamentoS3, (req as any).usuario.id, id);
+      await client.query('COMMIT');
+      res.status(204).end();
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
   } catch (err) {
     tratar(err, res, next);
   }
@@ -237,6 +262,17 @@ router.put('/:id/compra', async (req, res, next) => {
     const compraId = req.body?.compra_id;
     if (compraId !== null && !Number.isInteger(compraId)) return res.status(400).json({ erro: 'compra_id deve ser um número ou null' });
     res.json(await vincular(pool, (req as any).usuario.id, id, compraId));
+  } catch (err) {
+    tratar(err, res, next);
+  }
+});
+
+// Arquivar (antes "excluir"): tira da lista e guarda o arquivo; dá para desarquivar
+router.post('/:id/desarquivar', async (req, res, next) => {
+  try {
+    const id = lerId(req.params.id);
+    if (id === null) return res.status(400).json({ erro: 'id inválido' });
+    res.json(await desarquivar(pool, (req as any).usuario.id, id));
   } catch (err) {
     tratar(err, res, next);
   }
