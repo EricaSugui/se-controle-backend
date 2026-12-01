@@ -260,7 +260,7 @@ async function buscarComprasEmOutraMoeda(db: Consulta, pessoaId: number, contaId
        FROM compras c
        JOIN casas ca ON ca.id = c.casa_id
        LEFT JOIN categorias cat ON cat.id = c.categoria_id
-      WHERE c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1)
+      WHERE c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1) AND ca.moeda = 'BRL'
         AND c.moeda_original IS NOT NULL
         AND c.total_parcelas = 1
         AND (c.cartao_conta_id = $2 OR c.cartao_conta_id IS NULL)
@@ -322,7 +322,7 @@ async function buscarReceitasEmOutraMoeda(db: Consulta, pessoaId: number, contaI
        FROM receitas r
        JOIN casas ca ON ca.id = r.casa_id
        LEFT JOIN origens_receita o ON o.id = r.origem_id
-      WHERE r.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1)
+      WHERE r.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1) AND ca.moeda = 'BRL'
         AND r.moeda_original IS NOT NULL AND r.conversao = 'estimada'
         AND (r.conta_destino_id = $2 OR r.conta_destino_id IS NULL)
         AND r.data BETWEEN $3 AND $4
@@ -385,7 +385,7 @@ async function buscarParcelasCandidatas(db: Consulta, pessoaId: number, contaId:
        JOIN parcelas p ON p.compra_id = c.id
        JOIN casas ca ON ca.id = c.casa_id
        LEFT JOIN categorias cat ON cat.id = c.categoria_id
-      WHERE c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1)
+      WHERE c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1) AND ca.moeda = 'BRL'
         AND c.cartao_conta_id = $2
         AND c.total_parcelas > 1
         AND c.data BETWEEN $3 AND $4
@@ -462,7 +462,7 @@ async function buscarCandidatos(db: Consulta, pessoaId: number, contaId: number,
          FROM compras c
          JOIN casas ca ON ca.id = c.casa_id
          LEFT JOIN categorias cat ON cat.id = c.categoria_id
-        WHERE c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1)
+        WHERE c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1) AND ca.moeda = 'BRL'
           AND c.total_parcelas = 1
           AND (c.cartao_conta_id = $2 OR c.cartao_conta_id IS NULL)
           AND c.data BETWEEN $3 AND $4
@@ -475,7 +475,7 @@ async function buscarCandidatos(db: Consulta, pessoaId: number, contaId: number,
          FROM receitas r
          JOIN casas ca ON ca.id = r.casa_id
          LEFT JOIN origens_receita o ON o.id = r.origem_id
-        WHERE r.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1)
+        WHERE r.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1) AND ca.moeda = 'BRL'
           AND (r.conta_destino_id = $2 OR r.conta_destino_id IS NULL)
           AND r.data BETWEEN $3 AND $4
           AND NOT EXISTS (SELECT 1 FROM movimentos_bancarios mb WHERE mb.receita_id = r.id)`,
@@ -638,6 +638,9 @@ export type EntradaDecisao =
   | { receita_id: number }
   | { motivo: 'fatura' | 'transferencia' | 'estorno' | 'outro'; nota?: string | null };
 
+// Os leitores de extrato e fatura são de bancos brasileiros: só valem para casa em reais.
+export const ERRO_CASA_NAO_BRL = 'A importação de extrato e fatura só vale para casas em reais.';
+
 export class ErroDecisao extends Error {
   constructor(public status: number, mensagem: string) {
     super(mensagem);
@@ -682,6 +685,7 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
     // ligada a uma parcela: compara com o valor dela; à vista: com o total
     const { rows } = await db.query(
       `SELECT c.id, c.total_parcelas, c.moeda_original, c.valor_original, c.conversao,
+              (SELECT moeda FROM casas WHERE id = c.casa_id) AS casa_moeda,
               (SELECT sum(p.valor) FROM parcelas p
                 WHERE p.compra_id = c.id AND ($3::int IS NULL OR p.numero_parcela = $3)) AS valor
          FROM compras c
@@ -689,6 +693,7 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
       [entrada.compra_id, pessoaId, parcela]
     );
     if (rows.length === 0) throw new ErroDecisao(404, 'Despesa não encontrada');
+    if (rows[0].casa_moeda !== 'BRL') throw new ErroDecisao(400, ERRO_CASA_NAO_BRL);
     if (parcela !== null && parcela > Number(rows[0].total_parcelas)) {
       throw new ErroDecisao(400, `A despesa tem ${rows[0].total_parcelas} parcelas; não existe a parcela ${parcela}.`);
     }
@@ -706,11 +711,12 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
     if (!Number.isInteger(entrada.receita_id)) throw new ErroDecisao(400, 'receita_id inválido');
     if (saida) throw new ErroDecisao(400, 'Uma saída de dinheiro não pode virar receita. Use despesa ou "não é gasto nem receita".');
     const { rows } = await db.query(
-      `SELECT r.id, r.valor_liquido, r.moeda_original, r.conversao FROM receitas r
+      `SELECT r.id, r.valor_liquido, r.moeda_original, r.conversao, (SELECT moeda FROM casas WHERE id = r.casa_id) AS casa_moeda FROM receitas r
         WHERE r.id = $1 AND r.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $2)`,
       [entrada.receita_id, pessoaId]
     );
     if (rows.length === 0) throw new ErroDecisao(404, 'Receita não encontrada');
+    if (rows[0].casa_moeda !== 'BRL') throw new ErroDecisao(400, ERRO_CASA_NAO_BRL);
     const valorBanco = Math.round(Number(movimento.valor) * 100);
     const valorReceita = Math.round(Number(rows[0].valor_liquido) * 100);
     if (rows[0].moeda_original && rows[0].conversao === 'estimada') {

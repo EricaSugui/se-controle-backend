@@ -90,6 +90,8 @@ export function gerarAjustesEstorno(input: {
   desembolsadoPor: { id: number; nome: string };
   rateios: RateioEstornoInput[];
   data: string;
+  /** Moeda da casa (padrão: reais). */
+  moeda?: string;
 }): AjusteEstorno[] {
   const totalCentavos = Math.round(input.valor * 100);
   const deltas = new Map<number, { nome: string; cents: number }>();
@@ -127,7 +129,7 @@ export function gerarAjustesEstorno(input: {
         para_pessoa_id: credorId,
         para_nome_snapshot: credor.nome,
         valor: cents / 100,
-        moeda: 'BRL',
+        moeda: input.moeda ?? 'BRL',
         data: input.data,
         descricao: 'Estorno de compra cancelada',
       });
@@ -281,7 +283,7 @@ async function inserirSnapshot(
     `INSERT INTO acertos
        (casa_id, confirmado_por_id, confirmado_em, moeda, precisao_moeda,
         nome_casa_snapshot, nome_arquivo_base, idempotency_key)
-     VALUES ($1, $2, $3, 'BRL', 2, $4, $5, $6)
+     VALUES ($1, $2, $3, (SELECT moeda FROM casas WHERE id = $1), 2, $4, $5, $6)
      RETURNING id`,
     [casaId, pessoaId, confirmadoEm, casa.nome, nomeArquivoBase, idempotencyKey]
   );
@@ -493,6 +495,7 @@ export async function cancelarCompra(
           percentual: rateio.percentual * 100 / soma,
         })),
         data: compra.data,
+        moeda: (await client.query('SELECT moeda FROM casas WHERE id = $1', [compra.casa_id])).rows[0]?.moeda ?? 'BRL',
       });
 
       await client.query(

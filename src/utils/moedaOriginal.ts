@@ -4,7 +4,9 @@
 
 import { ehNumeroValido } from './numero';
 
-export const MOEDAS_ACEITAS = ['USD', 'EUR', 'GBP', 'JPY'] as const;
+// BRL vale como moeda original numa casa que não é em reais; a regra "não pode ser
+// a moeda da casa" fica em erroMoedaIgualACasa (services/moedaDaCasa).
+export const MOEDAS_ACEITAS = ['USD', 'EUR', 'GBP', 'JPY', 'BRL'] as const;
 export const FONTES_CONVERSAO = ['ultima_confirmada', 'ptax', 'fatura', 'extrato', 'manual'] as const;
 
 export type MoedaOriginal = {

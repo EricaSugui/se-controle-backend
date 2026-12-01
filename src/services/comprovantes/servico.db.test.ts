@@ -7,7 +7,7 @@ import { Client } from 'pg';
 import { PassThrough } from 'stream';
 import { lerZip } from '../../testes/lerZip';
 import type { Armazenamento } from './armazenamento';
-import { atualizarSugestao, definirPreferenciaDeVisibilidade, definirVisibilidade, desativar, enviar, ErroComprovante, escreverPacote, lerSugestao, listar, obter, preferenciaDeVisibilidade, prepararExportacao, sugerirDespesas, urlDoArquivo, vincular } from './servico';
+import { aplicarRetencao, atualizarSugestao, definirPreferenciaDeVisibilidade, desarquivar, descartar, vencidosPelaRetencao, definirVisibilidade, desativar, enviar, ErroComprovante, escreverPacote, lerSugestao, listar, obter, preferenciaDeVisibilidade, prepararExportacao, sugerirDespesas, urlDoArquivo, vincular } from './servico';
 
 
 const URL = process.env.TESTE_DB_URL;
@@ -47,6 +47,7 @@ descrever('comprovantes (banco real)', () => {
   let compraOutraCasaId: number;
   let gravados: { chave: string; tipo: string; hash: string; tamanho: number }[];
   let falha = false;
+  let falhaAoApagar = false;
   // o cliente cru devolve numeric como texto (na API, o módulo db converte para número)
   const numeros = <T extends { valor?: unknown }>(c: T) => ({ ...c, valor: c.valor == null ? null : Number(c.valor) });
 
@@ -65,6 +66,10 @@ descrever('comprovantes (banco real)', () => {
     async urlParaVer(chave, nome) {
       return `https://s3.exemplo/${chave}?nome=${encodeURIComponent(nome)}&assinatura=x`;
     },
+    async apagar(chave) {
+      if (falhaAoApagar) throw new Error('S3 fora do ar ao apagar');
+      guardados.delete(chave);
+    },
   };
 
   beforeAll(() => db.connect());
@@ -75,6 +80,7 @@ descrever('comprovantes (banco real)', () => {
     gravados = [];
     guardados.clear();
     falha = false;
+    falhaAoApagar = false;
     const sufixo = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
     const pessoa = async (nome: string) => (await db.query('INSERT INTO pessoas (nome) VALUES ($1) RETURNING id', [`${nome} ${sufixo}`])).rows[0].id;
     admin = await pessoa('Admin');
@@ -325,6 +331,27 @@ descrever('comprovantes (banco real)', () => {
       await expect(exportar()).rejects.toMatchObject({ status: 404, message: /Nenhum comprovante/ });
     });
 
+    it('arquivados só entram no pacote com "incluir arquivados", marcados no índice; o apagado para sempre nunca entra', async () => {
+      const d = await despesa(casaId, admin, '2026-11-10', 'Padaria');
+      const ativo = await enviarNota('ativo', { compraId: d, sugestao: { estabelecimento: 'Padaria Sol', valor: 10, moeda: 'BRL' } });
+      const arquivado = await enviarNota('arquivado', { compraId: d, sugestao: { estabelecimento: 'Padaria Velha', valor: 11, moeda: 'BRL' } });
+      const apagado = await enviarNota('apagado', { compraId: d });
+      await desativar(db, membro, arquivado);
+      await descartar(db, armazenamento, membro, apagado);
+
+      expect((await exportar()).map((l) => l.id)).toEqual([ativo]);
+      const todos = await exportar({ incluirArquivados: true });
+      expect(todos.map((l) => l.id).sort()).toEqual([ativo, arquivado].sort());
+
+      const saida = new PassThrough();
+      const pedacos: Buffer[] = [];
+      saida.on('data', (p) => pedacos.push(p));
+      await escreverPacote(todos, armazenamento, saida);
+      const csv = (await lerZip(Buffer.concat(pedacos)))['indice.csv'].toString('utf8').split('\r\n');
+      expect(csv.find((l) => l.includes('Padaria Sol'))!.endsWith(';ok;ativo')).toBe(true);
+      expect(csv.find((l) => l.includes('Padaria Velha'))!.endsWith(';ok;arquivado')).toBe(true);
+    });
+
     it('pacote: arquivos originais com nome limpo e o indice.csv ligando cada um à despesa', async () => {
       const d = await despesa(casaId, admin, '2026-11-10', 'Padaria');
       const a = await enviarNota('conteudo-a', { compraId: d, nomeArquivo: 'nota 123.456.789-00.jpg', sugestao: { estabelecimento: 'Padaria Sol', valor: 45.9, moeda: 'BRL' } });
@@ -339,7 +366,7 @@ descrever('comprovantes (banco real)', () => {
       expect(csv.charCodeAt(0)).toBe(0xfeff);
       const [, primeira, segunda] = csv.split('\r\n');
       expect(primeira.startsWith(`2026-11-10_padaria-sol_${a}.jpg;10/11/2026;Padaria Sol;;45,90;BRL;${d};10/11/2026;Padaria;`)).toBe(true);
-      expect(primeira.endsWith(';ok')).toBe(true);
+      expect(primeira.endsWith(';ok;ativo')).toBe(true);
       expect(segunda).toContain(`_${b}.jpg;20/11/2026;;;;;;;;;;`); // sem despesa: colunas da despesa vazias
     });
 
@@ -437,6 +464,113 @@ descrever('comprovantes (banco real)', () => {
       const compartilhado = (await enviar(db, armazenamento, membro, privado({ bytes: Buffer.concat([JPEG, Buffer.from('aberto')]), compraId, visibilidade: 'casa' }))).comprovante.id;
       const linhas = await prepararExportacao(db, admin, { casaId, de: '2026-11-01', ate: '2026-11-30' });
       expect(linhas.map((l) => l.id).sort()).toEqual([meu, compartilhado].sort());
+    });
+  });
+
+  describe('descarte e retenção (LGPD)', () => {
+    it('arquivar tira da lista e guarda tudo; desarquivar devolve; o apagado para sempre não volta nem aparece nos arquivados', async () => {
+      const id = (await enviar(db, armazenamento, membro, envio({ sugestao: { valor: 12, estabelecimento: 'Padaria' } }))).comprovante.id;
+      await desativar(db, membro, id);
+      expect((await listar(db, membro, { casaId, caixa: true })).map((c) => c.id)).not.toContain(id);
+      const arquivados = await listar(db, membro, { casaId, incluirInativos: true });
+      expect(arquivados.find((c) => c.id === id)).toMatchObject({ ativo: false, estabelecimento: 'Padaria' });
+      const volta = await desarquivar(db, membro, id);
+      expect(volta).toMatchObject({ ativo: true, estabelecimento: 'Padaria' });
+      expect((await listar(db, membro, { casaId, caixa: true })).map((c) => c.id)).toContain(id);
+      expect((await db.query('SELECT desativado_em FROM comprovantes WHERE id = $1', [id])).rows[0].desativado_em).toBeNull();
+      // desarquivar o que já está na lista não faz nada
+      expect((await desarquivar(db, membro, id)).ativo).toBe(true);
+      // apagado para sempre: some dos arquivados e não volta
+      await descartar(db, armazenamento, membro, id);
+      expect((await listar(db, membro, { casaId, incluirInativos: true })).map((c) => c.id)).not.toContain(id);
+      await expect(desarquivar(db, membro, id)).rejects.toMatchObject({ status: 410 });
+    });
+
+    it('quem não enviou não desarquiva o que não é seu (nem o privado aparece)', async () => {
+      const id = (await enviar(db, armazenamento, membro, envio({ visibilidade: 'privado' }))).comprovante.id;
+      await desativar(db, membro, id);
+      await expect(desarquivar(db, admin, id)).rejects.toMatchObject({ status: 404 });
+    });
+
+    it('descartar apaga o arquivo e os dados lidos, tira da lista e a despesa continua', async () => {
+      const id = (await enviar(db, armazenamento, membro, envio({ compraId, sugestao: { valor: 80, estabelecimento: 'Clínica', documento_emitente: '12345678000190', observacao: 'exame' } }))).comprovante.id;
+      const chave = (await db.query('SELECT chave_arquivo FROM comprovantes WHERE id = $1', [id])).rows[0].chave_arquivo;
+      expect(guardados.has(chave)).toBe(true);
+      await descartar(db, armazenamento, membro, id);
+      expect(guardados.has(chave)).toBe(false);
+      const linha = (await db.query('SELECT * FROM comprovantes WHERE id = $1', [id])).rows[0];
+      expect(linha).toMatchObject({ ativo: false, descartado_motivo: 'usuario', valor: null, estabelecimento: null, documento_emitente: null, observacao: null, nome_original: null, compra_id: compraId });
+      expect(linha.descartado_em).not.toBeNull();
+      expect(await listar(db, membro, { casaId, compraId })).toEqual([]);
+      expect((await db.query('SELECT 1 FROM compras WHERE id = $1', [compraId])).rows).toHaveLength(1);
+      await expect(urlDoArquivo(db, armazenamento, membro, id)).rejects.toMatchObject({ status: 410 });
+    });
+
+    it('quem pode apagar: quem enviou ou o admin do que foi compartilhado; o privado de outro nem aparece', async () => {
+      const doMembro = (await enviar(db, armazenamento, membro, envio())).comprovante.id; // compartilhado
+      await expect(descartar(db, armazenamento, fora, doMembro)).rejects.toMatchObject({ status: 404 });
+      await descartar(db, armazenamento, admin, doMembro); // admin da casa
+      const privado = (await enviar(db, armazenamento, membro, envio({ bytes: PDF, visibilidade: 'privado' }))).comprovante.id;
+      await expect(descartar(db, armazenamento, admin, privado)).rejects.toMatchObject({ status: 404 });
+    });
+
+    it('se apagar do armazenamento falha, o banco volta atrás (na transação do chamador)', async () => {
+      const id = (await enviar(db, armazenamento, membro, envio())).comprovante.id;
+      falhaAoApagar = true;
+      await db.query('SAVEPOINT antes');
+      await expect(descartar(db, armazenamento, membro, id)).rejects.toThrow('S3 fora do ar ao apagar');
+      await db.query('ROLLBACK TO SAVEPOINT antes');
+      expect((await db.query('SELECT descartado_em FROM comprovantes WHERE id = $1', [id])).rows[0].descartado_em).toBeNull();
+    });
+
+    it('retenção: ano da despesa + anos da casa já fechou (2026 com 5 anos vale até 31/12/2031)', async () => {
+      const id = (await enviar(db, armazenamento, membro, envio({ sugestao: { data_documento: '2026-03-10' } }))).comprovante.id;
+      const ids = async (hoje: string) => (await vencidosPelaRetencao(db, new Date(`${hoje}T12:00:00-03:00`))).map((v) => v.id);
+      expect(await ids('2031-12-31')).not.toContain(id); // ainda vale
+      expect(await ids('2032-01-01')).toContain(id); // venceu
+      const v = (await vencidosPelaRetencao(db, new Date('2032-06-01T12:00:00-03:00'))).find((x) => x.id === id)!;
+      expect(v).toMatchObject({ casa_id: casaId, ano_da_despesa: 2026, retencao_anos: 5 });
+    });
+
+    it('o ano vale pela despesa; sem despesa, pela data da nota; sem data, pelo envio', async () => {
+      const comDespesa = (await enviar(db, armazenamento, membro, envio({ compraId, bytes: Buffer.concat([JPEG, Buffer.from('a')]), sugestao: { data_documento: '2010-01-01' } }))).comprovante.id;
+      const semDespesa = (await enviar(db, armazenamento, membro, envio({ bytes: Buffer.concat([JPEG, Buffer.from('b')]), sugestao: { data_documento: '2015-05-05' } }))).comprovante.id;
+      const soEnvio = (await enviar(db, armazenamento, membro, envio({ bytes: Buffer.concat([JPEG, Buffer.from('c')]) }))).comprovante.id;
+      await db.query(`UPDATE comprovantes SET created_at = '2014-06-15' WHERE id = $1`, [soEnvio]);
+      const v = await vencidosPelaRetencao(db, new Date('2040-01-01T12:00:00-03:00'));
+      const ano = (id: number) => v.find((x) => x.id === id)!.ano_da_despesa;
+      expect(ano(comDespesa)).toBe(2026); // a despesa (10/11/2026) vale mais que a data da nota
+      expect(ano(semDespesa)).toBe(2015);
+      expect(ano(soEnvio)).toBe(2014);
+    });
+
+    it('a retenção é por casa: com 7 anos o prazo muda o que vence', async () => {
+      const id = (await enviar(db, armazenamento, membro, envio({ sugestao: { data_documento: '2020-01-01' } }))).comprovante.id;
+      const hoje = new Date('2026-12-01T12:00:00-03:00'); // 2020 + 5 = 2025 < 2026: venceu
+      expect((await vencidosPelaRetencao(db, hoje)).map((x) => x.id)).toContain(id);
+      await db.query('UPDATE casas SET retencao_comprovantes_anos = 7 WHERE id = $1', [casaId]);
+      expect((await vencidosPelaRetencao(db, hoje)).map((x) => x.id)).not.toContain(id); // 2020 + 7 = 2027
+    });
+
+    it('aplicar apaga só os vencidos, inclusive os "excluídos"; sem aplicar só conta; rodar de novo não faz nada', async () => {
+      const velho = (await enviar(db, armazenamento, membro, envio({ sugestao: { data_documento: '2019-01-01' } }))).comprovante.id;
+      const velhoExcluido = (await enviar(db, armazenamento, membro, envio({ bytes: PDF, sugestao: { data_documento: '2019-02-02' } }))).comprovante.id;
+      await desativar(db, membro, velhoExcluido);
+      const novo = (await enviar(db, armazenamento, membro, envio({ bytes: Buffer.concat([JPEG, Buffer.from('n')]), sugestao: { data_documento: '2026-02-02' } }))).comprovante.id;
+      const hoje = new Date('2026-12-01T12:00:00-03:00');
+      const so = await aplicarRetencao(db, armazenamento, { hoje, aplicar: false });
+      expect(so.apagados).toBe(0);
+      const idsVencidos = so.vencidos.map((x) => x.id);
+      expect(idsVencidos).toContain(velho);
+      expect(idsVencidos).toContain(velhoExcluido);
+      expect(idsVencidos).not.toContain(novo);
+      const r = await aplicarRetencao(db, armazenamento, { hoje, aplicar: true });
+      expect(r.apagados).toBeGreaterThanOrEqual(2);
+      const linhas = (await db.query('SELECT id, descartado_motivo, valor FROM comprovantes WHERE id = ANY($1)', [[velho, velhoExcluido, novo]])).rows;
+      expect(linhas.find((l) => l.id === velho)).toMatchObject({ descartado_motivo: 'retencao', valor: null });
+      expect(linhas.find((l) => l.id === velhoExcluido)).toMatchObject({ descartado_motivo: 'retencao' });
+      expect(linhas.find((l) => l.id === novo)).toMatchObject({ descartado_motivo: null });
+      expect((await aplicarRetencao(db, armazenamento, { hoje, aplicar: true })).apagados).toBe(0);
     });
   });
 

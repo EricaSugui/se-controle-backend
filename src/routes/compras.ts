@@ -7,6 +7,7 @@ import {
 } from '../utils/competencia';
 import { calcularDatasFatura, calcularMesReferenciaFatura } from '../utils/fatura';
 import { ehNumeroValido } from '../utils/numero';
+import { erroMoedaIgualACasa } from '../services/moedaDaCasa';
 import { lerMoedaOriginal } from '../utils/moedaOriginal';
 import { cancelarCompra } from '../services/relatorioAcerto';
 
@@ -341,6 +342,8 @@ router.post('/', autenticar, async (req, res, next) => {
     // outra moeda (P2b): o valor oficial é valor_parcela, na moeda da casa
     const moeda = lerMoedaOriginal(req.body, totalParcelas);
     if (typeof moeda === 'object' && 'erro' in moeda) return res.status(400).json({ erro: moeda.erro });
+    const erroMoedaDaCasa = await erroMoedaIgualACasa(pool, (req.body as any)?.casa_id, moeda);
+    if (erroMoedaDaCasa) return res.status(400).json({ erro: erroMoedaDaCasa });
     const original = typeof moeda === 'object' ? moeda : null;
 
     const { rows: membroRows } = await pool.query(
@@ -460,6 +463,8 @@ router.put('/:id', autenticar, async (req, res, next) => {
     // apaga o valor original); null limpa
     const moeda = lerMoedaOriginal(req.body, totalParcelas);
     if (typeof moeda === 'object' && 'erro' in moeda) return res.status(400).json({ erro: moeda.erro });
+    const erroMoedaDaCasa = await erroMoedaIgualACasa(pool, (req.body as any)?.casa_id, moeda);
+    if (erroMoedaDaCasa) return res.status(400).json({ erro: erroMoedaDaCasa });
     if (moeda === 'manter' && totalParcelas !== 1) {
       const { rows: atual } = await pool.query('SELECT moeda_original FROM compras WHERE id = $1', [req.params.id]);
       if (atual[0]?.moeda_original) return res.status(400).json({ erro: 'Compra em outra moeda é só à vista, por enquanto' });

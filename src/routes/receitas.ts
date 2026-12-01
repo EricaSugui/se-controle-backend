@@ -3,6 +3,7 @@ import pool from '../db';
 import { autenticar } from '../middleware/auth';
 import { dataParaCompetencia, ehCompetenciaValida, mesesEntre } from '../utils/competencia';
 import { ehNumeroValido } from '../utils/numero';
+import { erroMoedaIgualACasa } from '../services/moedaDaCasa';
 import { lerMoedaOriginal } from '../utils/moedaOriginal';
 
 const router = Router();
@@ -193,6 +194,8 @@ router.post('/', autenticar, async (req, res, next) => {
     // outra moeda (P2b-2): o valor original corresponde ao valor_liquido
     const moeda = lerMoedaOriginal(req.body, 1);
     if (typeof moeda === 'object' && 'erro' in moeda) return res.status(400).json({ erro: moeda.erro });
+    const erroMoedaDaCasa = await erroMoedaIgualACasa(pool, (req.body as any)?.casa_id, moeda);
+    if (erroMoedaDaCasa) return res.status(400).json({ erro: erroMoedaDaCasa });
     const original = typeof moeda === 'object' ? moeda : null;
 
     const { rows: membroRows } = await pool.query(
@@ -266,6 +269,8 @@ router.put('/:id', autenticar, async (req, res, next) => {
     // outra moeda: omitido mantém (PUT de app antigo); null limpa
     const moeda = lerMoedaOriginal(req.body, 1);
     if (typeof moeda === 'object' && 'erro' in moeda) return res.status(400).json({ erro: moeda.erro });
+    const erroMoedaDaCasa = await erroMoedaIgualACasa(pool, (req.body as any)?.casa_id, moeda);
+    if (erroMoedaDaCasa) return res.status(400).json({ erro: erroMoedaDaCasa });
     const original = typeof moeda === 'object' ? moeda : null;
 
     // lancado_por_id não é alterável — permanece com quem registrou originalmente

@@ -96,6 +96,16 @@ descrever('revisão do extrato (banco real)', () => {
     expect(padaria.sugestoes).toEqual([{ origem: 'candidato', decisao: 'vinculo', tipo: 'compra', id: certa, parcela: null }]);
   });
 
+  it('casa que não é em reais: a despesa não vira candidata e a decisão é recusada (os leitores são de bancos brasileiros)', async () => {
+    const id = await compra('2026-08-12', '42.50');
+    const lote = await importar([PADARIA]);
+    const padaria = await linha(lote, 'PIX QRS PADARIA SOL12/08');
+    expect(padaria.candidatos.map((c) => c.id)).toEqual([id]);
+    await db.query(`UPDATE casas SET moeda = 'USD' WHERE id = $1`, [casaId]);
+    expect((await linha(lote, 'PIX QRS PADARIA SOL12/08')).candidatos).toEqual([]);
+    await expect(registrarDecisao(db, pessoaId, padaria.id, { compra_id: id })).rejects.toMatchObject({ status: 400, message: /só vale para casas em reais/ });
+  });
+
   it('candidato some quando a compra já está vinculada a outra linha', async () => {
     const id = await compra('2026-08-12', '42.50', { cartao: null });
     const lote = await importar([PADARIA]);
