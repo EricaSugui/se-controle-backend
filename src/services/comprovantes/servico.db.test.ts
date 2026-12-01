@@ -391,7 +391,7 @@ descrever('comprovantes (banco real)', () => {
       expect(vistos).toHaveLength(1);
       expect(vistos[0]).toEqual({
         id: ligado, casa_id: casaId, compra_id: compraId, enviado_por_id: membro, ativo: true, created_at: expect.anything(),
-        visibilidade: 'privado', privado_de_outro: true, pode_editar: false,
+        visibilidade: 'privado', privado_de_outro: true, sou_dono: false, pode_editar: false,
       });
       expect((await listar(db, membro, { casaId, caixa: true })).map((c) => c.id)).toEqual([solto]);
       expect((await listar(db, membro, { casaId, compraId }))[0]).toMatchObject({ id: ligado, privado_de_outro: false, estabelecimento: 'Clínica' });

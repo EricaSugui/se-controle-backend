@@ -44,6 +44,7 @@ function apenasExistencia(r: any) {
     created_at: r.created_at,
     visibilidade: 'privado',
     privado_de_outro: true,
+    sou_dono: false,
     pode_editar: false,
   };
 }
@@ -181,7 +182,7 @@ export async function enviar(db: Consulta, armazenamento: Armazenamento, pessoaI
 export async function obter(db: Consulta, pessoaId: number, id: number) {
   const acesso = await acessar(db, pessoaId, id);
   const { rows } = await db.query(`SELECT ${COLUNAS} FROM comprovantes c WHERE c.id = $1`, [id]);
-  return { ...rows[0], privado_de_outro: false, pode_editar: acesso.podeEditar };
+  return { ...rows[0], privado_de_outro: false, sou_dono: rows[0].enviado_por_id === pessoaId, pode_editar: acesso.podeEditar };
 }
 
 export type FiltroLista = { casaId: number; compraId?: number; caixa?: boolean; incluirInativos?: boolean };
@@ -201,7 +202,7 @@ export async function listar(db: Consulta, pessoaId: number, f: FiltroLista) {
   return rows
     // privado de outro: some da caixa de entrada; ligado a uma despesa, aparece só como "existe"
     .filter((r) => podeVer(r, pessoaId) || r.compra_id !== null)
-    .map((r) => (podeVer(r, pessoaId) ? { ...r, privado_de_outro: false, pode_editar: r.enviado_por_id === pessoaId || papel === 'admin' } : apenasExistencia(r)));
+    .map((r) => (podeVer(r, pessoaId) ? { ...r, privado_de_outro: false, sou_dono: r.enviado_por_id === pessoaId, pode_editar: r.enviado_por_id === pessoaId || papel === 'admin' } : apenasExistencia(r)));
 }
 
 /** URL pré-assinada de poucos minutos, depois de checar a casa. */
