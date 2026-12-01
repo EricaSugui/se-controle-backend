@@ -47,7 +47,7 @@ descrever('fatura de cartão (banco real)', () => {
   afterEach(() => db.query('ROLLBACK'));
 
   const importar = async (linhas: LinhaFaturaSintetica[], extra: { vencimento?: string; total?: number } = {}) =>
-    (await importarExtrato(db, { pessoaId, cartaoContaId: cartaoId, nomeArquivo: null, lido: lerExtrato(faturaItauSintetica({ linhas, ...extra })) }))
+    (await importarExtrato(db, { pessoaId, cartaoContaId: cartaoId, lido: lerExtrato(faturaItauSintetica({ linhas, ...extra })) }))
       .importacao;
 
   /** Compra parcelada já lançada, com as parcelas nas faturas do cartão (como o POST /compras faria). */

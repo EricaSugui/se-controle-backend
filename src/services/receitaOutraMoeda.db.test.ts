@@ -96,7 +96,7 @@ descrever('receita em outra moeda (banco real)', () => {
     const importar = async (reais: string) => {
       const csv = `Data,Valor,Identificador,Descrição\n12/11/2026,${reais},cccccccc-0000-4000-8000-000000000001,Transferência recebida - CAMBIO EXEMPLO\n`;
       const lido = lerExtrato(Buffer.from(csv, 'utf8'));
-      return (await importarExtrato(db, { pessoaId, cartaoContaId: contaId, nomeArquivo: null, lido })).importacao.id;
+      return (await importarExtrato(db, { pessoaId, cartaoContaId: contaId, lido })).importacao.id;
     };
 
     it('receita estimada vira candidata com valor até 10% diferente; mais longe, não', async () => {

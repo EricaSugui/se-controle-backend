@@ -52,8 +52,7 @@ descrever('importarExtrato (banco real)', () => {
 
   afterEach(() => db.query('ROLLBACK'));
 
-  const importar = (bytes: Buffer, nomeArquivo: string | null = null) =>
-    importarExtrato(db, { pessoaId, cartaoContaId: contaId, nomeArquivo, lido: lerExtrato(bytes) });
+  const importar = (bytes: Buffer) => importarExtrato(db, { pessoaId, cartaoContaId: contaId, lido: lerExtrato(bytes) });
 
   const movimentos = async () =>
     (
@@ -65,15 +64,16 @@ descrever('importarExtrato (banco real)', () => {
     ).rows;
 
   it('primeira importação: tudo novo, pendente, com evidência', async () => {
-    const { importacao, avisos } = await importar(ofx([PADARIA, AGUA]), 'Extrato_00000000000.ofx');
-    expect(importacao).toMatchObject({ total_lidas: 2, total_novas: 2, total_ja_vistas: 0, nome_arquivo: 'Extrato_….ofx' });
+    const { importacao, avisos } = await importar(ofx([PADARIA, AGUA]));
+    expect(importacao).toMatchObject({ total_lidas: 2, total_novas: 2, total_ja_vistas: 0, nome_arquivo: null });
     expect(avisos).toEqual([]);
     const linhas = await movimentos();
     expect(linhas.map((l) => [l.valor, l.data_original])).toEqual([
       ['-88.10', null],
       ['-42.50', '2026-08-12'],
     ]);
-    expect(linhas[0].linha_original).toContain('AGUA CIDADE');
+    // o texto bruto da linha não é gravado (minimização)
+    expect(linhas[0].linha_original).toBeNull();
   });
 
   it('mesmo arquivo de novo: nada novo, a linha aparece nos dois lotes', async () => {
@@ -167,4 +167,27 @@ descrever('importarExtrato (banco real)', () => {
       db.query(`UPDATE movimentos_bancarios SET motivo_sem_lancamento = 'outro', receita_id = 1 WHERE cartao_conta_id = $1`, [contaId])
     ).rejects.toThrow();
   });
+
+  it('minimização: Nubank grava só "Tipo - Favorecido"; linha ilegível guarda posição e motivo, sem o texto; reimportar continua idempotente', async () => {
+    const csv = Buffer.from(
+      [
+        'Data,Valor,Identificador,Descrição',
+        '12/08/2026,-50.00,id-1,Transferência enviada pelo Pix - FULANA DE TAL - •••.123.456-•• - NU PAGAMENTOS - Agência: 1 Conta: 2-3',
+        'texto solto com nome de gente',
+      ].join('\n'),
+      'utf-8'
+    );
+    const primeira = await importarExtrato(db, { pessoaId, cartaoContaId: contaId, lido: lerExtrato(csv) });
+    expect(primeira.importacao).toMatchObject({ total_novas: 1, nome_arquivo: null });
+    const [m] = await movimentos();
+    expect(m).toMatchObject({ descricao: 'Transferência enviada pelo Pix - FULANA DE TAL', contraparte: 'FULANA DE TAL', linha_original: null });
+    expect(m.descricao).not.toMatch(/123\.456|Agência/);
+    const { rows } = await db.query('SELECT linhas_ilegiveis FROM importacoes_extrato WHERE id = $1', [primeira.importacao.id]);
+    expect(rows[0].linhas_ilegiveis).toEqual([{ posicao: 3, motivo: expect.any(String) }]);
+
+    const segunda = await importarExtrato(db, { pessoaId, cartaoContaId: contaId, lido: lerExtrato(csv) });
+    expect(segunda.importacao).toMatchObject({ total_novas: 0, total_ja_vistas: 1 });
+    expect(await movimentos()).toHaveLength(1);
+  });
+
 });
