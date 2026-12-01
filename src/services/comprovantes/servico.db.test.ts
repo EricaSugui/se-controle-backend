@@ -331,6 +331,27 @@ descrever('comprovantes (banco real)', () => {
       await expect(exportar()).rejects.toMatchObject({ status: 404, message: /Nenhum comprovante/ });
     });
 
+    it('arquivados só entram no pacote com "incluir arquivados", marcados no índice; o apagado para sempre nunca entra', async () => {
+      const d = await despesa(casaId, admin, '2026-11-10', 'Padaria');
+      const ativo = await enviarNota('ativo', { compraId: d, sugestao: { estabelecimento: 'Padaria Sol', valor: 10, moeda: 'BRL' } });
+      const arquivado = await enviarNota('arquivado', { compraId: d, sugestao: { estabelecimento: 'Padaria Velha', valor: 11, moeda: 'BRL' } });
+      const apagado = await enviarNota('apagado', { compraId: d });
+      await desativar(db, membro, arquivado);
+      await descartar(db, armazenamento, membro, apagado);
+
+      expect((await exportar()).map((l) => l.id)).toEqual([ativo]);
+      const todos = await exportar({ incluirArquivados: true });
+      expect(todos.map((l) => l.id).sort()).toEqual([ativo, arquivado].sort());
+
+      const saida = new PassThrough();
+      const pedacos: Buffer[] = [];
+      saida.on('data', (p) => pedacos.push(p));
+      await escreverPacote(todos, armazenamento, saida);
+      const csv = (await lerZip(Buffer.concat(pedacos)))['indice.csv'].toString('utf8').split('\r\n');
+      expect(csv.find((l) => l.includes('Padaria Sol'))!.endsWith(';ok;ativo')).toBe(true);
+      expect(csv.find((l) => l.includes('Padaria Velha'))!.endsWith(';ok;arquivado')).toBe(true);
+    });
+
     it('pacote: arquivos originais com nome limpo e o indice.csv ligando cada um à despesa', async () => {
       const d = await despesa(casaId, admin, '2026-11-10', 'Padaria');
       const a = await enviarNota('conteudo-a', { compraId: d, nomeArquivo: 'nota 123.456.789-00.jpg', sugestao: { estabelecimento: 'Padaria Sol', valor: 45.9, moeda: 'BRL' } });
@@ -345,7 +366,7 @@ descrever('comprovantes (banco real)', () => {
       expect(csv.charCodeAt(0)).toBe(0xfeff);
       const [, primeira, segunda] = csv.split('\r\n');
       expect(primeira.startsWith(`2026-11-10_padaria-sol_${a}.jpg;10/11/2026;Padaria Sol;;45,90;BRL;${d};10/11/2026;Padaria;`)).toBe(true);
-      expect(primeira.endsWith(';ok')).toBe(true);
+      expect(primeira.endsWith(';ok;ativo')).toBe(true);
       expect(segunda).toContain(`_${b}.jpg;20/11/2026;;;;;;;;;;`); // sem despesa: colunas da despesa vazias
     });
 

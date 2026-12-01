@@ -141,7 +141,7 @@ router.get('/exportacao', async (req, res, next) => {
     const ate = String(req.query.ate ?? '');
 
     // tudo que pode falhar (membro, datas, vazio, limite) falha antes do primeiro byte
-    const linhas = await prepararExportacao(pool, pessoaId, { casaId, de, ate, categoriaId, pessoaId: pessoaFiltro });
+    const linhas = await prepararExportacao(pool, pessoaId, { casaId, de, ate, categoriaId, pessoaId: pessoaFiltro, incluirArquivados: req.query.arquivados === 'true' });
 
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="${nomeDoPacote(casaId, de, ate)}"`);

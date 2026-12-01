@@ -419,7 +419,7 @@ export async function sugerirDespesas(db: Consulta, pessoaId: number, id: number
   return { candidatas: candidatas(nota, despesas), preenchimento, motivo_sem_sugestao: null };
 }
 
-export type FiltroExportacao = { casaId: number; de: string; ate: string; categoriaId?: number; pessoaId?: number };
+export type FiltroExportacao = { casaId: number; de: string; ate: string; categoriaId?: number; pessoaId?: number; incluirArquivados?: boolean };
 
 /**
  * Comprovantes ativos da casa no período, com os dados da despesa ligada.
@@ -442,7 +442,7 @@ export async function prepararExportacao(db: Consulta, pessoaId: number, f: Filt
     `SELECT * FROM (
        SELECT cm.id, cm.chave_arquivo, cm.nome_original, cm.tipo_conteudo, cm.tamanho_bytes, cm.sha256,
               cm.valor, cm.moeda, cm.data_documento::text AS data_documento, cm.estabelecimento, cm.documento_emitente, cm.observacao,
-              (cm.created_at AT TIME ZONE 'America/Sao_Paulo')::date::text AS enviado_em, up.nome AS enviado_por,
+              (cm.created_at AT TIME ZONE 'America/Sao_Paulo')::date::text AS enviado_em, up.nome AS enviado_por, cm.ativo,
               c.id AS despesa_id, c.data::text AS despesa_data, c.descricao AS despesa_descricao, cat.nome AS categoria, pe.nome AS responsavel,
               (SELECT sum(p.valor) FROM parcelas p WHERE p.compra_id = c.id) AS despesa_valor,
               c.moeda_original, c.valor_original, c.conversao,
@@ -452,7 +452,7 @@ export async function prepararExportacao(db: Consulta, pessoaId: number, f: Filt
          LEFT JOIN categorias cat ON cat.id = c.categoria_id
          LEFT JOIN pessoas pe ON pe.id = c.pessoa_id
          LEFT JOIN pessoas up ON up.id = cm.enviado_por_id
-        WHERE cm.casa_id = $1 AND cm.ativo AND (cm.visibilidade = 'casa' OR cm.enviado_por_id = $4)${filtros}
+        WHERE cm.casa_id = $1 AND cm.descartado_em IS NULL${f.incluirArquivados ? '' : ' AND cm.ativo'} AND (cm.visibilidade = 'casa' OR cm.enviado_por_id = $4)${filtros}
      ) x
      WHERE x.data_referencia BETWEEN $2 AND $3
      ORDER BY x.data_referencia, x.id`,

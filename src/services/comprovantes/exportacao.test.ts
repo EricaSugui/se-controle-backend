@@ -52,9 +52,9 @@ describe('csvDoIndice', () => {
     const csv = csvDoIndice([{ linha: linha(), arquivo: '2026-11-24_padaria-sol_67.jpg', conferencia: 'ok' }]);
     expect(csv.charCodeAt(0)).toBe(0xfeff);
     const [cab, reg] = csv.slice(1).split('\r\n');
-    expect(cab.split(';')).toHaveLength(20);
+    expect(cab.split(';')).toHaveLength(21);
     expect(reg).toBe(
-      '2026-11-24_padaria-sol_67.jpg;24/11/2026;Padaria Sol;12345678000190;45,90;BRL;9;24/11/2026;Pão;Alimentação;Erica;45,90;;;;;Erica;26/11/2026;' + 'a'.repeat(64) + ';ok'
+      '2026-11-24_padaria-sol_67.jpg;24/11/2026;Padaria Sol;12345678000190;45,90;BRL;9;24/11/2026;Pão;Alimentação;Erica;45,90;;;;;Erica;26/11/2026;' + 'a'.repeat(64) + ';ok;ativo'
     );
     expect(csv.endsWith('\r\n')).toBe(true);
   });
