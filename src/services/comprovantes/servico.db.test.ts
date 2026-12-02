@@ -8,7 +8,7 @@ import { chaveSintetica } from '../../testes/chaveSintetica';
 import { PassThrough } from 'stream';
 import { lerZip } from '../../testes/lerZip';
 import type { Armazenamento } from './armazenamento';
-import { aplicarRetencao, atualizarSugestao, definirEtiquetas, etiquetasUsadas, definirPreferenciaDeVisibilidade, desarquivar, descartar, vencidosPelaRetencao, definirVisibilidade, desativar, enviar, ErroComprovante, escreverPacote, lerSugestao, listar, obter, preferenciaDeVisibilidade, prepararExportacao, sugerirDespesas, urlDoArquivo, vincular } from './servico';
+import { LIMITE_DE_LEITURAS_POR_HORA, lerNota, aplicarRetencao, atualizarSugestao, definirEtiquetas, etiquetasUsadas, definirPreferenciaDeVisibilidade, desarquivar, descartar, vencidosPelaRetencao, definirVisibilidade, desativar, enviar, ErroComprovante, escreverPacote, lerSugestao, listar, obter, preferenciaDeVisibilidade, prepararExportacao, sugerirDespesas, urlDoArquivo, vincular } from './servico';
 
 
 const URL = process.env.TESTE_DB_URL;
@@ -465,6 +465,47 @@ descrever('comprovantes (banco real)', () => {
       const compartilhado = (await enviar(db, armazenamento, membro, privado({ bytes: Buffer.concat([JPEG, Buffer.from('aberto')]), compraId, visibilidade: 'casa' }))).comprovante.id;
       const linhas = await prepararExportacao(db, admin, { casaId, de: '2026-11-01', ate: '2026-11-30' });
       expect(linhas.map((l) => l.id).sort()).toEqual([meu, compartilhado].sort());
+    });
+  });
+
+  describe('leitura da nota (OCR)', () => {
+    const candidatos = { estabelecimento: 'Padaria Sol', data_documento: '2026-11-25', valor: 45.9, moeda: 'BRL' };
+    let recebido: { bytes: Buffer; tipo: string; locale?: string } | null;
+    const leitor = { ler: async (bytes: Buffer, tipo: string, locale?: string) => ((recebido = { bytes, tipo, locale }), candidatos) };
+    beforeEach(() => { recebido = null; });
+
+    it('devolve os candidatos sem gravar nada; a dica de região vem do país da casa', async () => {
+      const id = (await enviar(db, armazenamento, membro, envio())).comprovante.id;
+      const antes = (await db.query('SELECT valor, estabelecimento, data_documento FROM comprovantes WHERE id = $1', [id])).rows[0];
+      expect(await lerNota(db, armazenamento, leitor, membro, id, 1_000)).toEqual(candidatos);
+      expect(recebido!.tipo).toBe('image/jpeg');
+      expect(recebido!.locale).toBe('pt-BR'); // a casa de teste é do Brasil
+      expect((await db.query('SELECT valor, estabelecimento, data_documento FROM comprovantes WHERE id = $1', [id])).rows[0]).toEqual(antes);
+      await db.query("UPDATE casas SET pais = 'JP' WHERE id = $1", [casaId]);
+      await lerNota(db, armazenamento, leitor, membro, id, 2_000);
+      expect(recebido!.locale).toBe('ja-JP');
+      await db.query("UPDATE casas SET pais = 'ZZ' WHERE id = $1", [casaId]);
+      await lerNota(db, armazenamento, leitor, membro, id, 3_000);
+      expect(recebido!.locale).toBeUndefined();
+    });
+
+    it('só quem enviou pede (a imagem vai a um terceiro); o privado de outro nem aparece; apagado dá 410', async () => {
+      const id = (await enviar(db, armazenamento, membro, envio())).comprovante.id; // compartilhado
+      await expect(lerNota(db, armazenamento, leitor, admin, id)).rejects.toMatchObject({ status: 403 });
+      const privado = (await enviar(db, armazenamento, membro, envio({ bytes: PDF, visibilidade: 'privado' }))).comprovante.id;
+      await expect(lerNota(db, armazenamento, leitor, admin, privado)).rejects.toMatchObject({ status: 404 });
+      await descartar(db, armazenamento, membro, id);
+      await expect(lerNota(db, armazenamento, leitor, membro, id)).rejects.toMatchObject({ status: 410 });
+      expect(recebido).toBeNull();
+    });
+
+    it('limita as leituras por hora, por pessoa', async () => {
+      const id = (await enviar(db, armazenamento, admin, envio({ bytes: Buffer.concat([JPEG, Buffer.from('lim')]) }))).comprovante.id;
+      const t0 = 10_000_000;
+      for (let i = 0; i < LIMITE_DE_LEITURAS_POR_HORA; i++) await lerNota(db, armazenamento, leitor, admin, id, t0 + i);
+      await expect(lerNota(db, armazenamento, leitor, admin, id, t0 + 100)).rejects.toMatchObject({ status: 429 });
+      // passada uma hora, libera
+      expect(await lerNota(db, armazenamento, leitor, admin, id, t0 + 61 * 60 * 1000)).toEqual(candidatos);
     });
   });
 

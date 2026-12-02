@@ -9,6 +9,7 @@ import { Router, type Request, type Response, type NextFunction } from 'express'
 import pool from '../db';
 import { autenticar } from '../middleware/auth';
 import { armazenamentoS3, configurado } from '../services/comprovantes/armazenamento';
+import { ErroLeitura, leitorDoAmbiente } from '../services/comprovantes/leitura/azure';
 import { TAMANHO_MAXIMO_COMPROVANTE } from '../services/comprovantes/arquivo';
 import { nomeDoPacote } from '../services/comprovantes/exportacao';
 import {
@@ -24,6 +25,7 @@ import {
   etiquetasUsadas,
   ErroComprovante,
   lerSugestao,
+  lerNota,
   listar,
   obter,
   preferenciaDeVisibilidade,
@@ -55,7 +57,7 @@ function exigirArmazenamento(_req: Request, res: Response, next: NextFunction) {
 }
 
 function tratar(err: unknown, res: Response, next: NextFunction) {
-  if (err instanceof ErroComprovante) return res.status(err.status).json({ erro: err.message });
+  if (err instanceof ErroComprovante || err instanceof ErroLeitura) return res.status(err.status).json({ erro: err.message });
   next(err);
 }
 
@@ -197,6 +199,20 @@ router.put('/:id/etiquetas', async (req, res, next) => {
     const id = lerId(req.params.id);
     if (id === null) return res.status(400).json({ erro: 'id inválido' });
     res.json(await definirEtiquetas(pool, (req as any).usuario.id, id, req.body?.etiquetas));
+  } catch (err) {
+    tratar(err, res, next);
+  }
+});
+
+// Lê a nota (OCR) e devolve candidatos para a pessoa conferir; não grava nada. Só quem enviou.
+// Sem AZURE_DI_ENDPOINT e AZURE_DI_KEY, a leitura fica indisponível (503).
+router.post('/:id/ler', async (req, res, next) => {
+  try {
+    const id = lerId(req.params.id);
+    if (id === null) return res.status(400).json({ erro: 'id inválido' });
+    const leitor = leitorDoAmbiente();
+    if (!leitor) return res.status(503).json({ erro: 'A leitura de notas não está disponível neste ambiente', codigo: 'leitura_indisponivel' });
+    res.json({ candidatos: await lerNota(pool, armazenamentoS3, leitor, (req as any).usuario.id, id) });
   } catch (err) {
     tratar(err, res, next);
   }

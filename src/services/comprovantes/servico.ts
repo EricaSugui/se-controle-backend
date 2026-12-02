@@ -7,6 +7,7 @@
 
 import { chaveDeAcessoValida, urlDeConsultaValida } from './nfce';
 import { caminhosNoZip, chaveDaEtiqueta, lerEtiquetas } from './etiquetas';
+import { localeDoPais, type CandidatosDaNota, type Leitor } from './leitura/azure';
 import { chaveDoArquivo, nomeParaDownload, sha256, tipoPelosBytes, TAMANHO_MAXIMO_COMPROVANTE } from './arquivo';
 import type { Armazenamento } from './armazenamento';
 import archiver from 'archiver';
@@ -277,6 +278,30 @@ export async function definirEtiquetas(db: Consulta, pessoaId: number, id: numbe
   const etiquetas = lida.etiquetas.map((t) => conhecidas.get(chaveDaEtiqueta(t)) ?? t);
   await db.query('UPDATE comprovantes SET etiquetas = $2 WHERE id = $1', [id, etiquetas]);
   return obter(db, pessoaId, id);
+}
+
+// Leitura da nota (OCR): no máximo N por hora por pessoa, para um toque repetido ou um erro
+// não gastar o plano gratuito (500 páginas por mês).
+export const LIMITE_DE_LEITURAS_POR_HORA = 30;
+const leituras = new Map<number, number[]>();
+
+/**
+ * Lê a nota enviada e devolve CANDIDATOS (estabelecimento, data, valor, moeda). Nada é gravado:
+ * a pessoa confere e salva no formulário "dados da nota". Só quem enviou pede (a imagem vai a um
+ * terceiro, a Microsoft). A dica de região vem do país da casa.
+ */
+export async function lerNota(db: Consulta, armazenamento: Armazenamento, leitor: Leitor, pessoaId: number, id: number, agora = Date.now()): Promise<CandidatosDaNota> {
+  const a = await acessar(db, pessoaId, id);
+  if (a.descartado_em) throw new ErroComprovante(410, 'O arquivo deste comprovante foi apagado');
+  if (a.enviado_por_id !== pessoaId) throw new ErroComprovante(403, 'Só quem enviou o comprovante pede a leitura da nota');
+
+  const recentes = (leituras.get(pessoaId) ?? []).filter((t) => agora - t < 60 * 60 * 1000);
+  if (recentes.length >= LIMITE_DE_LEITURAS_POR_HORA) throw new ErroComprovante(429, 'Muitas leituras seguidas. Tente de novo daqui a pouco.');
+  leituras.set(pessoaId, [...recentes, agora]);
+
+  const { rows } = await db.query('SELECT pais FROM casas WHERE id = $1', [a.casa_id]);
+  const bytes = await armazenamento.ler(a.chave_arquivo);
+  return leitor.ler(bytes, a.tipo_conteudo, localeDoPais(rows[0]?.pais ?? ''));
 }
 
 /** URL pré-assinada de poucos minutos, depois de checar a casa. */
