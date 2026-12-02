@@ -58,7 +58,8 @@ function exigirArmazenamento(_req: Request, res: Response, next: NextFunction) {
 }
 
 function tratar(err: unknown, res: Response, next: NextFunction) {
-  if (err instanceof ErroComprovante || err instanceof ErroLeitura) return res.status(err.status).json({ erro: err.message });
+  if (err instanceof ErroComprovante) return res.status(err.status).json({ erro: err.message, codigo: err.codigo, titulo: err.titulo });
+  if (err instanceof ErroLeitura) return res.status(err.status).json({ erro: err.message });
   next(err);
 }
 
@@ -98,6 +99,7 @@ router.post('/', async (req, res, next) => {
         bytes,
         sugestao,
         visibilidade: corpo.visibilidade,
+        perguntarRepetido: corpo.perguntar_repetido === true,
       });
       await client.query('COMMIT');
       res.status(201).json(resultado);

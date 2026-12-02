@@ -6,6 +6,7 @@
 // com o status HTTP.
 
 import { chaveDeAcessoValida, urlDeConsultaValida } from './nfce';
+import { perguntaDeRepetido, type CopiaApagada, type CopiaGuardada } from './repetido';
 import { caminhosNoZip, chaveDaEtiqueta, lerEtiquetas } from './etiquetas';
 import { localeDoPais, type CandidatosDaNota, type Leitor } from './leitura/azure';
 import { chaveDoArquivo, nomeParaDownload, sha256, tipoPelosBytes, TAMANHO_MAXIMO_COMPROVANTE } from './arquivo';
@@ -18,7 +19,7 @@ import { candidatas, DIAS_SEM_DATA, JANELA_DIAS, preenchimentoParaCriar, type De
 type Consulta = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
 
 export class ErroComprovante extends Error {
-  constructor(public status: number, mensagem: string) {
+  constructor(public status: number, mensagem: string, public codigo?: string, public titulo?: string) {
     super(mensagem);
   }
 }
@@ -157,7 +158,40 @@ export type EntradaEnvio = {
   sugestao: Sugestao;
   /** Sem valor: a preferência da pessoa na casa (padrão: privado). */
   visibilidade?: Visibilidade;
+  /** Se parecer repetido, não guarda: responde 409 com a pergunta. O app reenvia sem isto se a pessoa quiser. */
+  perguntarRepetido?: boolean;
 };
+
+/**
+ * Antes de guardar: há cópia que a pessoa pode ver (ativa ou arquivada), ou
+ * ela mesma já tinha enviado este arquivo e ele foi apagado? A apagada só é
+ * reconhecida pelo hash (a chave de acesso sai no descarte) e só para quem a
+ * enviou: aos outros da casa nada é revelado.
+ */
+async function perguntarSeRepetido(db: Consulta, pessoaId: number, casaId: number, hash: string, chaveAcesso: string | null) {
+  const dia = (coluna: string) => `to_char(${coluna} AT TIME ZONE 'America/Sao_Paulo', 'DD/MM/YYYY')`;
+  const { rows: guardadas } = await db.query(
+    `SELECT cm.sha256 = $2 AS "mesmoArquivo", NOT cm.ativo AS arquivado, ${dia('cm.created_at')} AS "enviadoEm",
+            CASE WHEN c.id IS NULL THEN NULL ELSE COALESCE(NULLIF(c.descricao, ''), cat.nome) END AS despesa
+       FROM comprovantes cm
+       LEFT JOIN compras c ON c.id = cm.compra_id
+       LEFT JOIN categorias cat ON cat.id = c.categoria_id
+      WHERE cm.casa_id = $1 AND (cm.sha256 = $2 OR cm.chave_acesso = $3) AND cm.descartado_em IS NULL
+        AND (cm.visibilidade = 'casa' OR cm.enviado_por_id = $4)
+      ORDER BY cm.id`,
+    [casaId, hash, chaveAcesso, pessoaId]
+  );
+  const { rows: apagadas } = await db.query(
+    `SELECT ${dia('descartado_em')} AS "apagadoEm", descartado_motivo = 'retencao' AS "peloPrazo",
+            COALESCE(descartado_motivo = 'usuario' AND desativado_por_id = $3, false) AS "pelaPropriaPessoa"
+       FROM comprovantes
+      WHERE casa_id = $1 AND sha256 = $2 AND descartado_em IS NOT NULL AND enviado_por_id = $3
+      ORDER BY descartado_em DESC, id DESC LIMIT 1`,
+    [casaId, hash, pessoaId]
+  );
+  const p = perguntaDeRepetido(guardadas as CopiaGuardada[], (apagadas[0] as CopiaApagada | undefined) ?? null);
+  if (p) throw new ErroComprovante(409, p.mensagem, p.codigo, p.titulo);
+}
 
 /**
  * Grava o arquivo e a linha. Chamar dentro de uma transação: se o envio ao
@@ -175,6 +209,7 @@ export async function enviar(db: Consulta, armazenamento: Armazenamento, pessoaI
   if (!tipo) throw new ErroComprovante(400, 'Formato não aceito. Envie uma foto (JPEG, PNG, WebP ou HEIC) ou um PDF.');
 
   const hash = sha256(e.bytes);
+  if (e.perguntarRepetido) await perguntarSeRepetido(db, pessoaId, e.casaId, hash, e.sugestao.chave_acesso ?? null);
   // só os que a pessoa pode ver: o aviso não pode revelar o arquivo privado de outro membro
   const { rows: repetidos } = await db.query(
     `SELECT id FROM comprovantes WHERE casa_id = $1 AND sha256 = $2 AND ativo AND (visibilidade = 'casa' OR enviado_por_id = $3) ORDER BY id`,

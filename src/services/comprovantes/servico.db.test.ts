@@ -141,6 +141,46 @@ descrever('comprovantes (banco real)', () => {
     expect(emOutraCasa.avisos).toEqual([]);
   });
 
+  describe('perguntar antes de guardar o que parece repetido', () => {
+    const perguntando = (extra: Parameters<typeof envio>[0] = {}) => envio({ perguntarRepetido: true, ...extra });
+
+    it('arquivo novo é guardado direto', async () => {
+      await expect(enviar(db, armazenamento, membro, perguntando())).resolves.toMatchObject({ avisos: [] });
+    });
+
+    it('com cópia guardada: nada é gravado e a resposta diz onde ela está; sem a pergunta, guarda como antes', async () => {
+      await enviar(db, armazenamento, membro, envio({ compraId }));
+      await expect(enviar(db, armazenamento, membro, perguntando())).rejects.toMatchObject({
+        status: 409, codigo: 'comprovante_repetido', titulo: 'Parece repetido', message: expect.stringMatching(/ligado à despesa "Cat /),
+      });
+      expect(gravados).toHaveLength(1);
+      await expect(enviar(db, armazenamento, membro, envio())).resolves.toMatchObject({ avisos: ['Este arquivo já foi enviado antes para esta casa.'] });
+    });
+
+    it('arquivada também conta', async () => {
+      const id = (await enviar(db, armazenamento, membro, envio())).comprovante.id;
+      await desativar(db, membro, id);
+      await expect(enviar(db, armazenamento, membro, perguntando())).rejects.toMatchObject({ message: expect.stringMatching(/nos Arquivados/) });
+    });
+
+    it('apagada: só quem tinha enviado fica sabendo', async () => {
+      const id = (await enviar(db, armazenamento, membro, envio())).comprovante.id;
+      await descartar(db, armazenamento, membro, id);
+      await expect(enviar(db, armazenamento, admin, perguntando())).resolves.toBeDefined();
+      // a cópia do admin (compartilhada) agora é a informação mais útil
+      await expect(enviar(db, armazenamento, membro, perguntando())).rejects.toMatchObject({ codigo: 'comprovante_repetido' });
+      await db.query('DELETE FROM comprovantes WHERE casa_id = $1 AND enviado_por_id = $2', [casaId, admin]);
+      await expect(enviar(db, armazenamento, membro, perguntando())).rejects.toMatchObject({
+        status: 409, codigo: 'comprovante_apagado', titulo: 'Você já tinha apagado este arquivo',
+      });
+    });
+
+    it('não revela o privado de outro membro', async () => {
+      await enviar(db, armazenamento, membro, envio({ visibilidade: 'privado' }));
+      await expect(enviar(db, armazenamento, admin, perguntando())).resolves.toBeDefined();
+    });
+  });
+
   it('se o S3 falha o erro sobe (a rota desfaz a transação)', async () => {
     falha = true;
     await expect(enviar(db, armazenamento, membro, envio())).rejects.toThrow('S3 fora do ar');
