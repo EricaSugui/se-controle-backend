@@ -166,6 +166,11 @@ router.get('/exportacao', async (req, res, next) => {
   }
 });
 
+// O que este ambiente oferece, para o app não mostrar o que não funciona. Precisa vir antes de GET /:id.
+router.get('/recursos', (_req, res) => {
+  res.json({ leitura: leitorDoAmbiente() !== null });
+});
+
 // Preferência da pessoa nesta casa (?casa_id=1): a visibilidade dos envios novos.
 // Precisa vir antes de GET /:id.
 router.get('/preferencia', async (req, res, next) => {
