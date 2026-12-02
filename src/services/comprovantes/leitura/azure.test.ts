@@ -1,4 +1,4 @@
-import { candidatosDoResultado, criarLeitorAzure, ErroLeitura, localeDoPais } from './azure';
+import { candidatosDoResultado, criarLeitorAzure, dataPelaOrdem, ErroLeitura, localeDoPais, TAMANHO_MAXIMO_DA_LEITURA } from './azure';
 
 const resultado = (campos: Record<string, unknown>) => ({ status: 'succeeded', analyzeResult: { documents: [{ fields: campos }] } });
 
@@ -99,6 +99,58 @@ describe('criarLeitorAzure', () => {
     await expect(leitor(202, { status: 'failed' }).ler(bytes, 'image/jpeg')).rejects.toMatchObject({ status: 422 });
     await expect(leitor(202).ler(bytes, 'image/jpeg')).rejects.toMatchObject({ status: 504 });
     await expect(leitor(202).ler(bytes, 'image/jpeg')).rejects.toBeInstanceOf(ErroLeitura);
+  });
+});
+
+describe('dataPelaOrdem (data numérica ambígua)', () => {
+  it('a moeda da nota decide: real é dia/mês, dólar é mês/dia', () => {
+    expect(dataPelaOrdem('05/12/2026', 'BRL')).toBe('2026-12-05');
+    expect(dataPelaOrdem('12/05/2026', 'USD')).toBe('2026-12-05');
+    expect(dataPelaOrdem('Data: 03-11-26 14:32', 'BRL')).toBe('2026-11-03');
+    // o que está na nota vale mais que o país da casa
+    expect(dataPelaOrdem('11/03/2026', 'USD', 'pt-BR')).toBe('2026-11-03');
+  });
+
+  it('sem moeda, vale o país da casa; sem nenhum dos dois, não decide', () => {
+    expect(dataPelaOrdem('05/12/2026', null, 'pt-BR')).toBe('2026-12-05');
+    expect(dataPelaOrdem('05/12/2026', null, 'en-US')).toBe('2026-05-12');
+    expect(dataPelaOrdem('05/12/2026', null)).toBeNull();
+    expect(dataPelaOrdem('05/12/2026', 'JPY', 'ja-JP')).toBeNull();
+  });
+
+  it('se a ordem esperada não forma data, usa a outra; texto sem data numérica não decide', () => {
+    expect(dataPelaOrdem('25/11/2026', 'USD')).toBe('2026-11-25');
+    expect(dataPelaOrdem('31/02/2026', 'BRL')).toBeNull();
+    expect(dataPelaOrdem('2026年12月5日', 'JPY', 'ja-JP')).toBeNull();
+    expect(dataPelaOrdem('May 12, 2026', 'USD')).toBeNull();
+  });
+
+  it('corrige a data que a Azure leu na ordem errada, a partir do texto da nota', () => {
+    const r = candidatosDoResultado(
+      resultado({ TransactionDate: { valueDate: '2026-05-12', content: '05/12/2026' }, Total: { valueCurrency: { amount: 45.9, currencyCode: 'BRL' } } }),
+      'pt-BR'
+    );
+    expect(r.data_documento).toBe('2026-12-05');
+  });
+});
+
+describe('limites do plano gratuito', () => {
+  it('arquivo acima de 4 MB nem é enviado', async () => {
+    let chamou = false;
+    const leitor = criarLeitorAzure({ endpoint: 'https://x', chave: 'k', buscar: (async () => { chamou = true; return {} as Response; }) as unknown as typeof fetch });
+    await expect(leitor.ler(Buffer.alloc(TAMANHO_MAXIMO_DA_LEITURA + 1), 'application/pdf')).rejects.toMatchObject({ status: 413 });
+    expect(chamou).toBe(false);
+  });
+
+  it('consulta recusada por excesso (429) não derruba a leitura: pergunta de novo', async () => {
+    const resp = (status: number, corpo: unknown = {}) =>
+      ({ status, ok: status < 300, headers: new Headers({ 'operation-location': 'https://x/r' }), json: async () => corpo }) as unknown as Response;
+    let consultas = 0;
+    const buscar = (async (_u: string, init?: RequestInit) => {
+      if (init?.method === 'POST') return resp(202);
+      return ++consultas === 1 ? resp(429) : resp(200, resultado({ MerchantName: { valueString: 'Loja' } }));
+    }) as unknown as typeof fetch;
+    expect((await criarLeitorAzure({ endpoint: 'https://x', chave: 'k', buscar, esperaMs: 0 }).ler(Buffer.from('x'), 'image/jpeg')).estabelecimento).toBe('Loja');
   });
 });
 
