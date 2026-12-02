@@ -1,3 +1,4 @@
+import { criarRitmo } from './ritmo';
 import { candidatosDoResultado, criarLeitorAzure, dataPelaOrdem, ErroLeitura, localeDoPais, TAMANHO_MAXIMO_DA_LEITURA } from './azure';
 
 const resultado = (campos: Record<string, unknown>) => ({ status: 'succeeded', analyzeResult: { documents: [{ fields: campos }] } });
@@ -49,7 +50,7 @@ describe('criarLeitorAzure', () => {
   const resp = (status: number, corpo: unknown = {}, cabecalhos: Record<string, string> = {}) =>
     ({ status, ok: status >= 200 && status < 300, headers: new Headers(cabecalhos), json: async () => corpo }) as unknown as Response;
 
-  it('envia, espera o resultado e devolve os candidatos; manda a chave, o tipo e a dica de região', async () => {
+  it('envia, espera o resultado e devolve os candidatos; manda a chave e o tipo, e NÃO manda dica de região', async () => {
     const chamadas: { url: string; init?: RequestInit }[] = [];
     let consultas = 0;
     const buscar = (async (url: string, init?: RequestInit) => {
@@ -64,13 +65,13 @@ describe('criarLeitorAzure', () => {
 
     const r = await leitor.ler(bytes, 'image/jpeg', 'en-US');
     expect(r).toEqual({ estabelecimento: 'Loja', data_documento: null, valor: 9.9, moeda: 'USD' });
-    expect(chamadas[0].url).toBe('https://x.cognitiveservices.azure.com/documentintelligence/documentModels/prebuilt-receipt:analyze?api-version=2024-11-30&locale=en-US');
+    expect(chamadas[0].url).toBe('https://x.cognitiveservices.azure.com/documentintelligence/documentModels/prebuilt-receipt:analyze?api-version=2024-11-30');
     expect((chamadas[0].init!.headers as Record<string, string>)['Content-Type']).toBe('image/jpeg');
     expect((chamadas[0].init!.headers as Record<string, string>)['Ocp-Apim-Subscription-Key']).toBe('CHAVE-SECRETA');
     expect(consultas).toBe(2);
   });
 
-  it('sem dica de região, não manda locale', async () => {
+  it('PDF sem país: também não manda locale', async () => {
     let url = '';
     const buscar = (async (u: string, init?: RequestInit) => {
       if (init?.method === 'POST') {
@@ -89,6 +90,7 @@ describe('criarLeitorAzure', () => {
         endpoint: 'https://x',
         chave: 'CHAVE-SECRETA',
         esperaMs: 0,
+        dormir: async () => {},
         tentativas: 2,
         buscar: (async (_u: string, init?: RequestInit) =>
           init?.method === 'POST' ? resp(status, {}, { 'operation-location': 'https://x/r' }) : resp(200, depois ?? { status: 'running' })) as unknown as typeof fetch,
@@ -151,6 +153,40 @@ describe('limites do plano gratuito', () => {
       return ++consultas === 1 ? resp(429) : resp(200, resultado({ MerchantName: { valueString: 'Loja' } }));
     }) as unknown as typeof fetch;
     expect((await criarLeitorAzure({ endpoint: 'https://x', chave: 'k', buscar, esperaMs: 0 }).ler(Buffer.from('x'), 'image/jpeg')).estabelecimento).toBe('Loja');
+  });
+});
+
+describe('limite de chamadas e nova tentativa', () => {
+  const resp = (status: number, corpo: unknown = {}, cabecalhos: Record<string, string> = {}) =>
+    ({ status, ok: status < 300, headers: new Headers({ 'operation-location': 'https://x/r', ...cabecalhos }), json: async () => corpo }) as unknown as Response;
+
+  it('envio recusado por excesso: espera o que a Azure pedir e tenta mais uma vez', async () => {
+    const pausas: number[] = [];
+    let envios = 0;
+    const buscar = (async (_u: string, init?: RequestInit) => {
+      if (init?.method === 'POST') return ++envios === 1 ? resp(429, {}, { 'retry-after': '7' }) : resp(202);
+      return resp(200, resultado({ MerchantName: { valueString: 'Loja' } }));
+    }) as unknown as typeof fetch;
+    const leitor = criarLeitorAzure({ endpoint: 'https://x', chave: 'k', buscar, esperaMs: 0, dormir: async (ms) => void pausas.push(ms) });
+    expect((await leitor.ler(Buffer.from('x'), 'image/jpeg')).estabelecimento).toBe('Loja');
+    expect(envios).toBe(2);
+    expect(pausas[0]).toBe(7000);
+  });
+
+  it('com a fila cheia recusa na hora, sem chamar a Azure, e o lugar volta quando a leitura termina', async () => {
+    let chamadas = 0;
+    const buscar = (async (_u: string, init?: RequestInit) => {
+      chamadas++;
+      return init?.method === 'POST' ? resp(202) : resp(200, resultado({}));
+    }) as unknown as typeof fetch;
+    const ritmo = criarRitmo({ maxNaFila: 1, intervaloMs: 0, chamadasPorMinuto: 100 });
+    const leitor = criarLeitorAzure({ endpoint: 'https://x', chave: 'k', buscar, esperaMs: 0, ritmo });
+    const primeira = leitor.ler(Buffer.from('x'), 'image/jpeg');
+    await expect(leitor.ler(Buffer.from('x'), 'image/jpeg')).rejects.toMatchObject({ status: 429, message: expect.stringMatching(/muitas leituras/) });
+    await primeira;
+    expect(chamadas).toBe(2);
+    await leitor.ler(Buffer.from('x'), 'image/jpeg'); // o lugar voltou
+    expect(chamadas).toBe(4);
   });
 });
 
