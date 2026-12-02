@@ -191,7 +191,9 @@ router.put('/preferencia', async (req, res, next) => {
 // As etiquetas que a pessoa já usou, para sugerir (só as dela). Precisa vir antes de GET /:id.
 router.get('/etiquetas', async (req, res, next) => {
   try {
-    res.json(await etiquetasUsadas(pool, (req as any).usuario.id));
+    const casaId = req.query.casa_id === undefined ? undefined : lerId(req.query.casa_id);
+    if (casaId === null) return res.status(400).json({ erro: 'casa_id inválido' });
+    res.json(await etiquetasUsadas(pool, (req as any).usuario.id, { casaId, soAtivos: req.query.ativos === 'true' }));
   } catch (err) {
     tratar(err, res, next);
   }

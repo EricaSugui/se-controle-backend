@@ -284,14 +284,18 @@ export async function listar(db: Consulta, pessoaId: number, f: FiltroLista) {
     .map((r) => (podeVer(r, pessoaId) ? { ...r, privado_de_outro: false, sou_dono: r.enviado_por_id === pessoaId, pode_editar: r.enviado_por_id === pessoaId || papel === 'admin' } : apenasExistencia(r)));
 }
 
-/** As etiquetas que a pessoa já usou (as dela, nunca as de outros), da mais usada para a menos. Alimenta as sugestões. */
-export async function etiquetasUsadas(db: Consulta, pessoaId: number): Promise<{ etiqueta: string; total: number }[]> {
+/**
+ * As etiquetas que a pessoa já usou (as dela, nunca as de outros), da mais usada para a menos. Sem filtro,
+ * de todas as casas (sugestões ao marcar); com casa, só o que há nela (a tela e a exportação).
+ */
+export async function etiquetasUsadas(db: Consulta, pessoaId: number, f: { casaId?: number; soAtivos?: boolean } = {}): Promise<{ etiqueta: string; total: number }[]> {
   const { rows } = await db.query(
     `SELECT t AS etiqueta, count(*)::int AS total, min(c.created_at) AS desde
        FROM comprovantes c, unnest(c.etiquetas) AS t
       WHERE c.enviado_por_id = $1 AND c.descartado_em IS NULL
+        AND ($2::int IS NULL OR c.casa_id = $2) AND (NOT $3::boolean OR c.ativo)
       GROUP BY t`,
-    [pessoaId]
+    [pessoaId, f.casaId ?? null, f.soAtivos ?? false]
   );
   // "médico" e "Médico" são a mesma etiqueta: soma e fica a grafia mais antiga
   const porChave = new Map<string, { etiqueta: string; total: number; desde: number }>();

@@ -639,6 +639,12 @@ descrever('comprovantes (banco real)', () => {
       await definirEtiquetas(db, admin, doAdmin, ['Só do admin']);
       expect(await etiquetasUsadas(db, membro)).toEqual([{ etiqueta: 'Médico', total: 2 }, { etiqueta: 'Doações', total: 1 }]);
       expect(await etiquetasUsadas(db, admin)).toEqual([{ etiqueta: 'Só do admin', total: 1 }]);
+      // por casa: só o que há nela; arquivado sai quando se pede só os ativos
+      expect(await etiquetasUsadas(db, membro, { casaId: outraCasaId })).toEqual([]);
+      expect(await etiquetasUsadas(db, membro, { casaId, soAtivos: true })).toHaveLength(2);
+      await db.query('UPDATE comprovantes SET ativo = false WHERE enviado_por_id = $1', [membro]);
+      expect(await etiquetasUsadas(db, membro, { casaId, soAtivos: true })).toEqual([]);
+      expect(await etiquetasUsadas(db, membro, { casaId })).toHaveLength(2);
     });
 
     it('lista por etiqueta (sem acento nem maiúscula) e o privado de outro membro não aparece', async () => {
