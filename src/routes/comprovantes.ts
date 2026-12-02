@@ -18,6 +18,7 @@ import {
   descartar,
   definirVisibilidade,
   definirEtiquetas,
+  descartarLeitura,
   desarquivar,
   desativar,
   enviar,
@@ -204,7 +205,8 @@ router.put('/:id/etiquetas', async (req, res, next) => {
   }
 });
 
-// Lê a nota (OCR) e devolve candidatos para a pessoa conferir; não grava nada. Só quem enviou.
+// Lê a nota (OCR), salva o que achou nos campos vazios e devolve o comprovante, "a conferir".
+// Uma leitura por nota. Só quem enviou.
 // Sem AZURE_DI_ENDPOINT e AZURE_DI_KEY, a leitura fica indisponível (503).
 router.post('/:id/ler', async (req, res, next) => {
   try {
@@ -212,7 +214,18 @@ router.post('/:id/ler', async (req, res, next) => {
     if (id === null) return res.status(400).json({ erro: 'id inválido' });
     const leitor = leitorDoAmbiente();
     if (!leitor) return res.status(503).json({ erro: 'A leitura de notas não está disponível neste ambiente', codigo: 'leitura_indisponivel' });
-    res.json({ candidatos: await lerNota(pool, armazenamentoS3, leitor, (req as any).usuario.id, id) });
+    res.json(await lerNota(pool, armazenamentoS3, leitor, (req as any).usuario.id, id));
+  } catch (err) {
+    tratar(err, res, next);
+  }
+});
+
+// Descartar a leitura: apaga o que ela preencheu (antes de a pessoa conferir)
+router.delete('/:id/leitura', async (req, res, next) => {
+  try {
+    const id = lerId(req.params.id);
+    if (id === null) return res.status(400).json({ erro: 'id inválido' });
+    res.json(await descartarLeitura(pool, (req as any).usuario.id, id));
   } catch (err) {
     tratar(err, res, next);
   }

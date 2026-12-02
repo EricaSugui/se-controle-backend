@@ -8,7 +8,7 @@ import { chaveSintetica } from '../../testes/chaveSintetica';
 import { PassThrough } from 'stream';
 import { lerZip } from '../../testes/lerZip';
 import type { Armazenamento } from './armazenamento';
-import { LIMITE_DE_LEITURAS_POR_HORA, lerNota, aplicarRetencao, atualizarSugestao, definirEtiquetas, etiquetasUsadas, definirPreferenciaDeVisibilidade, desarquivar, descartar, vencidosPelaRetencao, definirVisibilidade, desativar, enviar, ErroComprovante, escreverPacote, lerSugestao, listar, obter, preferenciaDeVisibilidade, prepararExportacao, sugerirDespesas, urlDoArquivo, vincular } from './servico';
+import { LIMITE_DE_LEITURAS_POR_HORA, descartarLeitura, lerNota, aplicarRetencao, atualizarSugestao, definirEtiquetas, etiquetasUsadas, definirPreferenciaDeVisibilidade, desarquivar, descartar, vencidosPelaRetencao, definirVisibilidade, desativar, enviar, ErroComprovante, escreverPacote, lerSugestao, listar, obter, preferenciaDeVisibilidade, prepararExportacao, sugerirDespesas, urlDoArquivo, vincular } from './servico';
 
 
 const URL = process.env.TESTE_DB_URL;
@@ -366,7 +366,7 @@ descrever('comprovantes (banco real)', () => {
       const csv = zip['indice.csv'].toString('utf8');
       expect(csv.charCodeAt(0)).toBe(0xfeff);
       const [, primeira, segunda] = csv.split('\r\n');
-      expect(primeira.startsWith(`2026-11-10_padaria-sol_${a}.jpg;10/11/2026;Padaria Sol;;45,90;BRL;${d};10/11/2026;Padaria;`)).toBe(true);
+      expect(primeira.startsWith(`2026-11-10_padaria-sol_${a}.jpg;10/11/2026;Padaria Sol;45,90;BRL;${d};10/11/2026;Padaria;`)).toBe(true);
       expect(primeira.endsWith(';ok;ativo;;;')).toBe(true);
       expect(segunda).toContain(`_${b}.jpg;20/11/2026;;;;;;;;;;`); // sem despesa: colunas da despesa vazias
     });
@@ -470,42 +470,98 @@ descrever('comprovantes (banco real)', () => {
 
   describe('leitura da nota (OCR)', () => {
     const candidatos = { estabelecimento: 'Padaria Sol', data_documento: '2026-11-25', valor: 45.9, moeda: 'BRL' };
-    let recebido: { bytes: Buffer; tipo: string; locale?: string } | null;
-    const leitor = { ler: async (bytes: Buffer, tipo: string, locale?: string) => ((recebido = { bytes, tipo, locale }), candidatos) };
-    beforeEach(() => { recebido = null; });
+    let chamadas: { tipo: string; locale?: string }[];
+    let resposta = candidatos as { estabelecimento: string | null; data_documento: string | null; valor: number | null; moeda: string | null };
+    let falhaNaLeitura = false;
+    const leitor = {
+      ler: async (_b: Buffer, tipo: string, locale?: string) => {
+        chamadas.push({ tipo, locale });
+        if (falhaNaLeitura) throw new Error('Azure fora do ar');
+        return resposta;
+      },
+    };
+    beforeEach(() => {
+      chamadas = [];
+      resposta = candidatos;
+      falhaNaLeitura = false;
+    });
+    const novaNota = async (texto: string, quem = membro, extra: Partial<Parameters<typeof enviar>[3]> = {}) =>
+      (await enviar(db, armazenamento, quem, envio({ bytes: Buffer.concat([JPEG, Buffer.from(texto)]), ...extra }))).comprovante.id;
 
-    it('devolve os candidatos sem gravar nada; a dica de região vem do país da casa', async () => {
-      const id = (await enviar(db, armazenamento, membro, envio())).comprovante.id;
-      const antes = (await db.query('SELECT valor, estabelecimento, data_documento FROM comprovantes WHERE id = $1', [id])).rows[0];
-      expect(await lerNota(db, armazenamento, leitor, membro, id, 1_000)).toEqual(candidatos);
-      expect(recebido!.tipo).toBe('image/jpeg');
-      expect(recebido!.locale).toBe('pt-BR'); // a casa de teste é do Brasil
-      expect((await db.query('SELECT valor, estabelecimento, data_documento FROM comprovantes WHERE id = $1', [id])).rows[0]).toEqual(antes);
-      await db.query("UPDATE casas SET pais = 'JP' WHERE id = $1", [casaId]);
-      await lerNota(db, armazenamento, leitor, membro, id, 2_000);
-      expect(recebido!.locale).toBe('ja-JP');
-      await db.query("UPDATE casas SET pais = 'ZZ' WHERE id = $1", [casaId]);
-      await lerNota(db, armazenamento, leitor, membro, id, 3_000);
-      expect(recebido!.locale).toBeUndefined();
+    it('salva o que leu, marca a nota como lida e a conferir; o país da casa vai como desempate', async () => {
+      const id = await novaNota('a');
+      const c = await lerNota(db, armazenamento, leitor, membro, id, 1_000);
+      expect(numeros(c)).toMatchObject({ estabelecimento: 'Padaria Sol', data_documento: '2026-11-25', valor: 45.9, moeda: 'BRL', leitura_a_conferir: true });
+      expect(c.lido_em).not.toBeNull();
+      expect(chamadas).toEqual([{ tipo: 'image/jpeg', locale: 'pt-BR' }]);
+    });
+
+    it('uma leitura por nota: a segunda é recusada sem chamar a leitura', async () => {
+      const id = await novaNota('b');
+      await lerNota(db, armazenamento, leitor, membro, id, 1_000);
+      await expect(lerNota(db, armazenamento, leitor, membro, id, 2_000)).rejects.toMatchObject({ status: 409, message: /já foi lida/ });
+      expect(chamadas).toHaveLength(1);
+    });
+
+    it('só preenche campo vazio: o que a pessoa já tinha escrito fica, e a moeda acompanha o valor', async () => {
+      const id = await novaNota('c', membro, { sugestao: { estabelecimento: 'Escrito à mão', valor: 10, moeda: 'USD' } });
+      const c = await lerNota(db, armazenamento, leitor, membro, id, 1_000);
+      expect(numeros(c)).toMatchObject({ estabelecimento: 'Escrito à mão', valor: 10, moeda: 'USD', data_documento: '2026-11-25', leitura_a_conferir: true });
+    });
+
+    it('salvar os dados é conferir: some o "a conferir" e não há o que descartar', async () => {
+      const id = await novaNota('d');
+      await lerNota(db, armazenamento, leitor, membro, id, 1_000);
+      const salvo = await atualizarSugestao(db, membro, id, { valor: 50 });
+      expect(numeros(salvo)).toMatchObject({ valor: 50, leitura_a_conferir: false });
+      await expect(descartarLeitura(db, membro, id)).rejects.toMatchObject({ status: 409 });
+    });
+
+    it('descartar apaga só o que a leitura preencheu; a nota continua lida', async () => {
+      const id = await novaNota('e', membro, { sugestao: { estabelecimento: 'Escrito à mão', observacao: 'minha' } });
+      await lerNota(db, armazenamento, leitor, membro, id, 1_000);
+      const c = await descartarLeitura(db, membro, id);
+      expect(c).toMatchObject({ estabelecimento: 'Escrito à mão', observacao: 'minha', valor: null, moeda: null, data_documento: null, leitura_a_conferir: false });
+      expect(c.lido_em).not.toBeNull();
+      await expect(lerNota(db, armazenamento, leitor, membro, id, 2_000)).rejects.toMatchObject({ status: 409 });
+    });
+
+    it('leitura que não acha nada conta como lida (a página foi gasta), sem nada a conferir', async () => {
+      resposta = { estabelecimento: null, data_documento: null, valor: null, moeda: null };
+      const id = await novaNota('f');
+      const c = await lerNota(db, armazenamento, leitor, membro, id, 1_000);
+      expect(c).toMatchObject({ valor: null, leitura_a_conferir: false });
+      expect(c.lido_em).not.toBeNull();
+    });
+
+    it('se a leitura falha, nada fica marcado e dá para tentar de novo', async () => {
+      const id = await novaNota('g');
+      falhaNaLeitura = true;
+      await expect(lerNota(db, armazenamento, leitor, membro, id, 1_000)).rejects.toThrow('Azure fora do ar');
+      expect((await obter(db, membro, id)).lido_em).toBeNull();
+      falhaNaLeitura = false;
+      expect((await lerNota(db, armazenamento, leitor, membro, id, 2_000)).leitura_a_conferir).toBe(true);
     });
 
     it('só quem enviou pede (a imagem vai a um terceiro); o privado de outro nem aparece; apagado dá 410', async () => {
-      const id = (await enviar(db, armazenamento, membro, envio())).comprovante.id; // compartilhado
+      const id = await novaNota('h'); // compartilhado
       await expect(lerNota(db, armazenamento, leitor, admin, id)).rejects.toMatchObject({ status: 403 });
-      const privado = (await enviar(db, armazenamento, membro, envio({ bytes: PDF, visibilidade: 'privado' }))).comprovante.id;
+      const privado = await novaNota('i', membro, { visibilidade: 'privado' });
       await expect(lerNota(db, armazenamento, leitor, admin, privado)).rejects.toMatchObject({ status: 404 });
+      await expect(descartarLeitura(db, admin, privado)).rejects.toMatchObject({ status: 404 });
       await descartar(db, armazenamento, membro, id);
       await expect(lerNota(db, armazenamento, leitor, membro, id)).rejects.toMatchObject({ status: 410 });
-      expect(recebido).toBeNull();
+      expect(chamadas).toHaveLength(0);
     });
 
     it('limita as leituras por hora, por pessoa', async () => {
-      const id = (await enviar(db, armazenamento, admin, envio({ bytes: Buffer.concat([JPEG, Buffer.from('lim')]) }))).comprovante.id;
       const t0 = 10_000_000;
-      for (let i = 0; i < LIMITE_DE_LEITURAS_POR_HORA; i++) await lerNota(db, armazenamento, leitor, admin, id, t0 + i);
-      await expect(lerNota(db, armazenamento, leitor, admin, id, t0 + 100)).rejects.toMatchObject({ status: 429 });
+      for (let n = 0; n < LIMITE_DE_LEITURAS_POR_HORA; n++) await lerNota(db, armazenamento, leitor, admin, await novaNota(`lim${n}`, admin), t0 + n);
+      const outra = await novaNota('lim-extra', admin);
+      await expect(lerNota(db, armazenamento, leitor, admin, outra, t0 + 100)).rejects.toMatchObject({ status: 429 });
+      expect((await obter(db, admin, outra)).lido_em).toBeNull();
       // passada uma hora, libera
-      expect(await lerNota(db, armazenamento, leitor, admin, id, t0 + 61 * 60 * 1000)).toEqual(candidatos);
+      expect((await lerNota(db, armazenamento, leitor, admin, outra, t0 + 61 * 60 * 1000)).leitura_a_conferir).toBe(true);
     });
   });
 

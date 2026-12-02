@@ -29,6 +29,7 @@ export const MOEDAS_DO_COMPROVANTE = ['BRL', 'USD', 'EUR', 'GBP', 'JPY'];
 const COLUNAS = `c.id, c.casa_id, c.enviado_por_id, c.compra_id, c.nome_original, c.tipo_conteudo, c.tamanho_bytes, c.sha256,
   c.valor, c.moeda, c.data_documento::text AS data_documento, c.estabelecimento, c.documento_emitente, c.observacao,
   c.chave_acesso, c.url_consulta, c.etiquetas,
+  c.lido_em, (c.lido_em IS NOT NULL AND c.leitura_conferida_em IS NULL AND cardinality(c.leitura_preencheu) > 0) AS leitura_a_conferir,
   c.ativo, c.created_at, c.visibilidade`;
 
 export const VISIBILIDADES = ['privado', 'casa'] as const;
@@ -286,22 +287,58 @@ export const LIMITE_DE_LEITURAS_POR_HORA = 30;
 const leituras = new Map<number, number[]>();
 
 /**
- * Lê a nota enviada e devolve CANDIDATOS (estabelecimento, data, valor, moeda). Nada é gravado:
- * a pessoa confere e salva no formulário "dados da nota". Só quem enviou pede (a imagem vai a um
- * terceiro, a Microsoft). A dica de região vem do país da casa.
+ * Lê a nota e SALVA o que achou (estabelecimento, data, valor, moeda), só nos campos vazios: a
+ * leitura gasta uma página da cota, então não se perde se a janela for fechada, e a nota não é lida
+ * de novo. Fica "a conferir" até a pessoa salvar ou descartar. Só quem enviou pede (a imagem vai a
+ * um terceiro, a Microsoft). Se a leitura falhar, nada fica marcado e dá para tentar de novo.
  */
-export async function lerNota(db: Consulta, armazenamento: Armazenamento, leitor: Leitor, pessoaId: number, id: number, agora = Date.now()): Promise<CandidatosDaNota> {
+export async function lerNota(db: Consulta, armazenamento: Armazenamento, leitor: Leitor, pessoaId: number, id: number, agora = Date.now()) {
   const a = await acessar(db, pessoaId, id);
   if (a.descartado_em) throw new ErroComprovante(410, 'O arquivo deste comprovante foi apagado');
   if (a.enviado_por_id !== pessoaId) throw new ErroComprovante(403, 'Só quem enviou o comprovante pede a leitura da nota');
 
   const recentes = (leituras.get(pessoaId) ?? []).filter((t) => agora - t < 60 * 60 * 1000);
   if (recentes.length >= LIMITE_DE_LEITURAS_POR_HORA) throw new ErroComprovante(429, 'Muitas leituras seguidas. Tente de novo daqui a pouco.');
+
+  // reserva a leitura antes de chamar a Azure: dois toques não gastam duas páginas
+  const { rows: reservada } = await db.query('UPDATE comprovantes SET lido_em = now() WHERE id = $1 AND lido_em IS NULL RETURNING id', [id]);
+  if (reservada.length === 0) throw new ErroComprovante(409, 'Esta nota já foi lida. Veja os dados da nota.');
   leituras.set(pessoaId, [...recentes, agora]);
 
-  const { rows } = await db.query('SELECT pais FROM casas WHERE id = $1', [a.casa_id]);
-  const bytes = await armazenamento.ler(a.chave_arquivo);
-  return leitor.ler(bytes, a.tipo_conteudo, localeDoPais(rows[0]?.pais ?? ''));
+  let lidos: CandidatosDaNota;
+  try {
+    const { rows } = await db.query('SELECT pais FROM casas WHERE id = $1', [a.casa_id]);
+    const bytes = await armazenamento.ler(a.chave_arquivo);
+    lidos = await leitor.ler(bytes, a.tipo_conteudo, localeDoPais(rows[0]?.pais ?? ''));
+  } catch (err) {
+    await db.query('UPDATE comprovantes SET lido_em = NULL WHERE id = $1', [id]);
+    throw err;
+  }
+
+  // só preenche o que está vazio; a moeda acompanha o valor
+  const { rows: atual } = await db.query('SELECT valor, data_documento, estabelecimento FROM comprovantes WHERE id = $1', [id]);
+  const preencher: [string, unknown][] = [];
+  if (atual[0].estabelecimento == null && lidos.estabelecimento != null) preencher.push(['estabelecimento', lidos.estabelecimento]);
+  if (atual[0].data_documento == null && lidos.data_documento != null) preencher.push(['data_documento', lidos.data_documento]);
+  if (atual[0].valor == null && lidos.valor != null) preencher.push(['valor', lidos.valor], ['moeda', lidos.moeda]);
+  const sets = preencher.map(([campo], i) => `${campo} = $${i + 3}`);
+  await db.query(
+    `UPDATE comprovantes SET leitura_preencheu = $2, leitura_conferida_em = NULL${sets.length ? ', ' + sets.join(', ') : ''} WHERE id = $1`,
+    [id, preencher.map(([campo]) => campo), ...preencher.map(([, v]) => v)]
+  );
+  return obter(db, pessoaId, id);
+}
+
+/** "Descartar leitura": apaga o que a leitura preencheu (e só isso). A nota continua marcada como lida. */
+export async function descartarLeitura(db: Consulta, pessoaId: number, id: number) {
+  const a = await acessar(db, pessoaId, id);
+  if (!a.podeEditar) throw new ErroComprovante(403, 'Você não tem permissão para editar este comprovante');
+  const { rows } = await db.query('SELECT lido_em, leitura_conferida_em, leitura_preencheu FROM comprovantes WHERE id = $1', [id]);
+  if (!rows[0].lido_em || rows[0].leitura_conferida_em) throw new ErroComprovante(409, 'Não há leitura a descartar');
+  const campos = (rows[0].leitura_preencheu as string[]).filter((c) => ['estabelecimento', 'data_documento', 'valor', 'moeda'].includes(c));
+  const sets = campos.map((c) => `${c} = NULL`);
+  await db.query(`UPDATE comprovantes SET leitura_preencheu = '{}', leitura_conferida_em = now()${sets.length ? ', ' + sets.join(', ') : ''} WHERE id = $1`, [id]);
+  return obter(db, pessoaId, id);
 }
 
 /** URL pré-assinada de poucos minutos, depois de checar a casa. */
@@ -321,7 +358,11 @@ export async function atualizarSugestao(db: Consulta, pessoaId: number, id: numb
   const campos = Object.keys(sugestao) as (keyof Sugestao)[];
   if (campos.length > 0) {
     const sets = campos.map((c, i) => `${c} = $${i + 2}`).join(', ');
-    await db.query(`UPDATE comprovantes SET ${sets} WHERE id = $1`, [id, ...campos.map((c) => sugestao[c])]);
+    // salvar os dados é conferir a leitura
+    await db.query(
+      `UPDATE comprovantes SET ${sets}, leitura_conferida_em = CASE WHEN lido_em IS NULL THEN NULL ELSE COALESCE(leitura_conferida_em, now()) END WHERE id = $1`,
+      [id, ...campos.map((c) => sugestao[c])]
+    );
   }
   return obter(db, pessoaId, id);
 }
@@ -364,7 +405,7 @@ async function apagarArquivoEDados(
         descartado_em = now(), descartado_motivo = $2,
         valor = NULL, moeda = NULL, data_documento = NULL, estabelecimento = NULL,
         documento_emitente = NULL, observacao = NULL, nome_original = NULL,
-        chave_acesso = NULL, url_consulta = NULL, etiquetas = '{}'
+        chave_acesso = NULL, url_consulta = NULL, etiquetas = '{}', leitura_preencheu = '{}'
       WHERE id = $1 AND descartado_em IS NULL
       RETURNING chave_arquivo`,
     [id, motivo, pessoaId]

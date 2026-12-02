@@ -83,7 +83,7 @@ export function campoCsv(valor: string | number | null | undefined): string {
 }
 
 export const CABECALHO_CSV = [
-  'Arquivo', 'Data', 'Estabelecimento', 'CPF/CNPJ do emitente', 'Valor da nota', 'Moeda da nota',
+  'Arquivo', 'Data', 'Estabelecimento', 'Valor da nota', 'Moeda da nota',
   'Despesa (id)', 'Data da despesa', 'Descrição da despesa', 'Categoria', 'Responsável', 'Valor da despesa (R$)',
   'Moeda original', 'Valor original', 'Conversão', 'Observação', 'Enviado por', 'Enviado em', 'SHA-256', 'Conferência do arquivo', 'Situação', 'Chave de acesso (NFC-e)', 'Etiquetas', 'Pasta(s)',
 ];
@@ -99,7 +99,6 @@ export function csvDoIndice(linhas: { linha: LinhaExportacao; arquivo: string; c
       arquivo,
       dataBr(l.data_referencia),
       l.estabelecimento,
-      l.documento_emitente,
       numeroBr(l.valor),
       l.moeda,
       l.despesa_id,
