@@ -9,6 +9,7 @@ import { Router, type Request, type Response, type NextFunction } from 'express'
 import pool from '../db';
 import { autenticar } from '../middleware/auth';
 import { armazenamentoS3, configurado } from '../services/comprovantes/armazenamento';
+import { ErroLeitura, leitorDoAmbiente } from '../services/comprovantes/leitura/azure';
 import { TAMANHO_MAXIMO_COMPROVANTE } from '../services/comprovantes/arquivo';
 import { nomeDoPacote } from '../services/comprovantes/exportacao';
 import {
@@ -16,12 +17,16 @@ import {
   definirPreferenciaDeVisibilidade,
   descartar,
   definirVisibilidade,
+  definirEtiquetas,
+  descartarLeitura,
   desarquivar,
   desativar,
   enviar,
   escreverPacote,
+  etiquetasUsadas,
   ErroComprovante,
   lerSugestao,
+  lerNota,
   listar,
   obter,
   preferenciaDeVisibilidade,
@@ -42,6 +47,9 @@ function decodificarBase64(valor: string): Buffer | null {
   return Buffer.from(limpo, 'base64');
 }
 
+// ?etiquetas=Médico,Doações (a etiqueta não pode ter vírgula, então a lista é segura)
+const lerEtiquetasDaConsulta = (v: unknown) => (typeof v === 'string' && v !== '' ? v.split(',').map((t) => t.trim()).filter(Boolean) : undefined);
+
 const lerId = (v: unknown) => (/^\d+$/.test(String(v)) ? Number(v) : null);
 
 function exigirArmazenamento(_req: Request, res: Response, next: NextFunction) {
@@ -50,7 +58,8 @@ function exigirArmazenamento(_req: Request, res: Response, next: NextFunction) {
 }
 
 function tratar(err: unknown, res: Response, next: NextFunction) {
-  if (err instanceof ErroComprovante) return res.status(err.status).json({ erro: err.message });
+  if (err instanceof ErroComprovante) return res.status(err.status).json({ erro: err.message, codigo: err.codigo, titulo: err.titulo });
+  if (err instanceof ErroLeitura) return res.status(err.status).json({ erro: err.message });
   next(err);
 }
 
@@ -90,6 +99,7 @@ router.post('/', async (req, res, next) => {
         bytes,
         sugestao,
         visibilidade: corpo.visibilidade,
+        perguntarRepetido: corpo.perguntar_repetido === true,
       });
       await client.query('COMMIT');
       res.status(201).json(resultado);
@@ -104,7 +114,7 @@ router.post('/', async (req, res, next) => {
   }
 });
 
-// ?casa_id=1[&compra_id=9][&caixa=true][&inativos=true]
+// ?casa_id=1[&compra_id=9][&caixa=true][&ligados=true][&inativos=true]
 router.get('/', async (req, res, next) => {
   try {
     const pessoaId = (req as any).usuario.id;
@@ -117,7 +127,9 @@ router.get('/', async (req, res, next) => {
         casaId,
         compraId,
         caixa: req.query.caixa === 'true',
+        ligados: req.query.ligados === 'true',
         incluirInativos: req.query.inativos === 'true',
+        etiqueta: typeof req.query.etiqueta === 'string' && req.query.etiqueta !== '' ? req.query.etiqueta : undefined,
       })
     );
   } catch (err) {
@@ -141,17 +153,22 @@ router.get('/exportacao', async (req, res, next) => {
     const ate = String(req.query.ate ?? '');
 
     // tudo que pode falhar (membro, datas, vazio, limite) falha antes do primeiro byte
-    const linhas = await prepararExportacao(pool, pessoaId, { casaId, de, ate, categoriaId, pessoaId: pessoaFiltro, incluirArquivados: req.query.arquivados === 'true' });
+    const linhas = await prepararExportacao(pool, pessoaId, { casaId, de, ate, categoriaId, pessoaId: pessoaFiltro, incluirArquivados: req.query.arquivados === 'true', etiquetas: lerEtiquetasDaConsulta(req.query.etiquetas) });
 
     res.setHeader('Content-Type', 'application/zip');
     res.setHeader('Content-Disposition', `attachment; filename="${nomeDoPacote(casaId, de, ate)}"`);
     res.setHeader('Cache-Control', 'no-store'); // tem CPF e dados pessoais
-    await escreverPacote(linhas, armazenamentoS3, res);
+    await escreverPacote(linhas, armazenamentoS3, res, { pastas: req.query.pastas === 'true', etiquetasPedidas: lerEtiquetasDaConsulta(req.query.etiquetas) });
   } catch (err) {
     // já começou a enviar o ZIP: não dá para trocar o status, só cortar a conexão
     if (res.headersSent) return void res.destroy(err as Error);
     tratar(err, res, next);
   }
+});
+
+// O que este ambiente oferece, para o app não mostrar o que não funciona. Precisa vir antes de GET /:id.
+router.get('/recursos', (_req, res) => {
+  res.json({ leitura: leitorDoAmbiente() !== null });
 });
 
 // Preferência da pessoa nesta casa (?casa_id=1): a visibilidade dos envios novos.
@@ -171,6 +188,54 @@ router.put('/preferencia', async (req, res, next) => {
     const casaId = lerId(req.query.casa_id);
     if (casaId === null) return res.status(400).json({ erro: 'casa_id é obrigatório' });
     res.json(await definirPreferenciaDeVisibilidade(pool, (req as any).usuario.id, casaId, req.body?.visibilidade_padrao));
+  } catch (err) {
+    tratar(err, res, next);
+  }
+});
+
+// As etiquetas que a pessoa já usou, para sugerir (só as dela). Precisa vir antes de GET /:id.
+router.get('/etiquetas', async (req, res, next) => {
+  try {
+    const casaId = req.query.casa_id === undefined ? undefined : lerId(req.query.casa_id);
+    if (casaId === null) return res.status(400).json({ erro: 'casa_id inválido' });
+    res.json(await etiquetasUsadas(pool, (req as any).usuario.id, { casaId, soAtivos: req.query.ativos === 'true' }));
+  } catch (err) {
+    tratar(err, res, next);
+  }
+});
+
+// Define as etiquetas do comprovante (a lista inteira); só quem enviou.
+router.put('/:id/etiquetas', async (req, res, next) => {
+  try {
+    const id = lerId(req.params.id);
+    if (id === null) return res.status(400).json({ erro: 'id inválido' });
+    res.json(await definirEtiquetas(pool, (req as any).usuario.id, id, req.body?.etiquetas));
+  } catch (err) {
+    tratar(err, res, next);
+  }
+});
+
+// Lê a nota (OCR), salva o que achou nos campos vazios e devolve o comprovante, "a conferir".
+// Uma leitura por nota. Só quem enviou.
+// Sem AZURE_DI_ENDPOINT e AZURE_DI_KEY, a leitura fica indisponível (503).
+router.post('/:id/ler', async (req, res, next) => {
+  try {
+    const id = lerId(req.params.id);
+    if (id === null) return res.status(400).json({ erro: 'id inválido' });
+    const leitor = leitorDoAmbiente();
+    if (!leitor) return res.status(503).json({ erro: 'A leitura de notas não está disponível neste ambiente', codigo: 'leitura_indisponivel' });
+    res.json(await lerNota(pool, armazenamentoS3, leitor, (req as any).usuario.id, id));
+  } catch (err) {
+    tratar(err, res, next);
+  }
+});
+
+// Descartar a leitura: apaga o que ela preencheu (antes de a pessoa conferir)
+router.delete('/:id/leitura', async (req, res, next) => {
+  try {
+    const id = lerId(req.params.id);
+    if (id === null) return res.status(400).json({ erro: 'id inválido' });
+    res.json(await descartarLeitura(pool, (req as any).usuario.id, id));
   } catch (err) {
     tratar(err, res, next);
   }
