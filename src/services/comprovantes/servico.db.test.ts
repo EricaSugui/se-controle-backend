@@ -151,7 +151,7 @@ descrever('comprovantes (banco real)', () => {
     it('com cópia guardada: nada é gravado e a resposta diz onde ela está; sem a pergunta, guarda como antes', async () => {
       await enviar(db, armazenamento, membro, envio({ compraId }));
       await expect(enviar(db, armazenamento, membro, perguntando())).rejects.toMatchObject({
-        status: 409, codigo: 'comprovante_repetido', titulo: 'Parece repetido', message: expect.stringMatching(/ligado à despesa "Cat /),
+        status: 409, codigo: 'comprovante_repetido', titulo: 'Parece repetido', message: expect.stringMatching(/nesta casa em .* ligado à despesa "Cat .*", de 10\/11\/2026\./),
       });
       expect(gravados).toHaveLength(1);
       await expect(enviar(db, armazenamento, membro, envio())).resolves.toMatchObject({ avisos: ['Este arquivo já foi enviado antes para esta casa.'] });
@@ -209,6 +209,19 @@ descrever('comprovantes (banco real)', () => {
     await expect(vincular(db, membro, id, compraOutraCasaId)).rejects.toMatchObject({ status: 400 });
     expect((await vincular(db, membro, id, null)).compra_id).toBeNull();
     await expect(vincular(db, fora, id, null)).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('lista dos ligados a despesas: diz qual é a despesa; sem os soltos, os arquivados e o privado de outro', async () => {
+    const ligado = (await enviar(db, armazenamento, membro, envio({ compraId }))).comprovante.id;
+    await enviar(db, armazenamento, membro, envio());
+    const arquivado = (await enviar(db, armazenamento, membro, envio({ compraId }))).comprovante.id;
+    await desativar(db, membro, arquivado);
+    await enviar(db, armazenamento, membro, envio({ compraId, visibilidade: 'privado' as const }));
+    const doAdmin = await listar(db, admin, { casaId, ligados: true });
+    expect(doAdmin.map((c) => c.id)).toEqual([ligado]);
+    expect(doAdmin[0]).toMatchObject({ despesa_data: '2026-11-10', despesa_descricao: expect.stringMatching(/^Cat /) });
+    expect(await listar(db, membro, { casaId, ligados: true })).toHaveLength(2);
+    await expect(listar(db, fora, { casaId, ligados: true })).rejects.toMatchObject({ status: 403 });
   });
 
   it('excluir a despesa devolve o comprovante para a caixa de entrada', async () => {

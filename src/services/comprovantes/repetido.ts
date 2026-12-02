@@ -7,6 +7,7 @@ export type CopiaGuardada = {
   enviadoEm: string; // DD/MM/AAAA
   /** Descrição (ou categoria) da despesa ligada; null: sem despesa. */
   despesa: string | null;
+  despesaEm?: string | null; // DD/MM/AAAA
 };
 
 export type CopiaApagada = {
@@ -27,9 +28,9 @@ function maisUtil(copias: CopiaGuardada[]): CopiaGuardada {
 export function perguntaDeRepetido(guardadas: CopiaGuardada[], apagada: CopiaApagada | null): Pergunta | null {
   if (guardadas.length > 0) {
     const c = maisUtil(guardadas);
-    const sujeito = c.mesmoArquivo ? 'Este arquivo já foi enviado' : 'Esta nota fiscal (mesma chave de acesso) já foi enviada';
+    const sujeito = c.mesmoArquivo ? 'Este arquivo já foi enviado nesta casa' : 'Esta nota fiscal (mesma chave de acesso) já foi enviada nesta casa';
     const lugar = c.despesa != null
-      ? `está ligad${c.mesmoArquivo ? 'o' : 'a'} à despesa "${c.despesa}"${c.arquivado ? ', nos Arquivados' : ''}`
+      ? `está ligad${c.mesmoArquivo ? 'o' : 'a'} à despesa "${c.despesa}"${c.despesaEm ? `, de ${c.despesaEm}` : ''}${c.arquivado ? ', nos Arquivados' : ''}`
       : c.arquivado ? 'está nos Arquivados' : 'está na caixa de entrada, sem despesa';
     const outras = guardadas.length - 1;
     const resto = outras === 0 ? '' : outras === 1 ? ' Há mais 1 cópia.' : ` Há mais ${outras} cópias.`;

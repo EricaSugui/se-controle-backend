@@ -114,7 +114,7 @@ router.post('/', async (req, res, next) => {
   }
 });
 
-// ?casa_id=1[&compra_id=9][&caixa=true][&inativos=true]
+// ?casa_id=1[&compra_id=9][&caixa=true][&ligados=true][&inativos=true]
 router.get('/', async (req, res, next) => {
   try {
     const pessoaId = (req as any).usuario.id;
@@ -127,6 +127,7 @@ router.get('/', async (req, res, next) => {
         casaId,
         compraId,
         caixa: req.query.caixa === 'true',
+        ligados: req.query.ligados === 'true',
         incluirInativos: req.query.inativos === 'true',
         etiqueta: typeof req.query.etiqueta === 'string' && req.query.etiqueta !== '' ? req.query.etiqueta : undefined,
       })

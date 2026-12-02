@@ -12,10 +12,10 @@ describe('perguntaDeRepetido', () => {
     expect(perguntaDeRepetido([copia], null)).toEqual({
       codigo: 'comprovante_repetido',
       titulo: 'Parece repetido',
-      mensagem: 'Este arquivo já foi enviado em 02/12/2026 e está na caixa de entrada, sem despesa.',
+      mensagem: 'Este arquivo já foi enviado nesta casa em 02/12/2026 e está na caixa de entrada, sem despesa.',
     });
-    expect(perguntaDeRepetido([{ ...copia, mesmoArquivo: false, despesa: 'Mercado' }], null)?.mensagem).toBe(
-      'Esta nota fiscal (mesma chave de acesso) já foi enviada em 02/12/2026 e está ligada à despesa "Mercado".'
+    expect(perguntaDeRepetido([{ ...copia, mesmoArquivo: false, despesa: 'Mercado', despesaEm: '29/11/2026' }], null)?.mensagem).toBe(
+      'Esta nota fiscal (mesma chave de acesso) já foi enviada nesta casa em 02/12/2026 e está ligada à despesa "Mercado", de 29/11/2026.'
     );
     expect(perguntaDeRepetido([{ ...copia, arquivado: true }], null)?.mensagem).toMatch(/está nos Arquivados\.$/);
   });
@@ -23,7 +23,7 @@ describe('perguntaDeRepetido', () => {
   it('com várias, mostra a ativa e ligada a uma despesa, e conta as outras', () => {
     const p = perguntaDeRepetido([{ ...copia, arquivado: true, despesa: 'Antiga' }, copia, { ...copia, despesa: 'Mercado' }], apagada);
     expect(p?.codigo).toBe('comprovante_repetido'); // a cópia guardada vem antes da apagada
-    expect(p?.mensagem).toBe('Este arquivo já foi enviado em 02/12/2026 e está ligado à despesa "Mercado". Há mais 2 cópias.');
+    expect(p?.mensagem).toBe('Este arquivo já foi enviado nesta casa em 02/12/2026 e está ligado à despesa "Mercado". Há mais 2 cópias.');
   });
 
   it('arquivo apagado: por quem, quando e por quê', () => {

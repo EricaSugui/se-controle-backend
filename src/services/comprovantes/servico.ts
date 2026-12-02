@@ -172,7 +172,8 @@ async function perguntarSeRepetido(db: Consulta, pessoaId: number, casaId: numbe
   const dia = (coluna: string) => `to_char(${coluna} AT TIME ZONE 'America/Sao_Paulo', 'DD/MM/YYYY')`;
   const { rows: guardadas } = await db.query(
     `SELECT cm.sha256 = $2 AS "mesmoArquivo", NOT cm.ativo AS arquivado, ${dia('cm.created_at')} AS "enviadoEm",
-            CASE WHEN c.id IS NULL THEN NULL ELSE COALESCE(NULLIF(c.descricao, ''), cat.nome) END AS despesa
+            CASE WHEN c.id IS NULL THEN NULL ELSE COALESCE(NULLIF(c.descricao, ''), cat.nome) END AS despesa,
+            to_char(c.data, 'DD/MM/YYYY') AS "despesaEm"
        FROM comprovantes cm
        LEFT JOIN compras c ON c.id = cm.compra_id
        LEFT JOIN categorias cat ON cat.id = c.categoria_id
@@ -250,9 +251,14 @@ export async function obter(db: Consulta, pessoaId: number, id: number) {
   return { ...rows[0], privado_de_outro: false, sou_dono: rows[0].enviado_por_id === pessoaId, pode_editar: acesso.podeEditar };
 }
 
-export type FiltroLista = { casaId: number; compraId?: number; caixa?: boolean; incluirInativos?: boolean; etiqueta?: string };
+export type FiltroLista = { casaId: number; compraId?: number; caixa?: boolean; ligados?: boolean; incluirInativos?: boolean; etiqueta?: string };
 
-/** Comprovantes de uma casa: os de uma compra, a caixa de entrada (sem compra) ou todos. */
+// só na lista dos ligados: qual despesa é, para a pessoa achar
+const COLUNAS_DA_DESPESA = `,
+  (SELECT COALESCE(NULLIF(d.descricao, ''), cat.nome) FROM compras d LEFT JOIN categorias cat ON cat.id = d.categoria_id WHERE d.id = c.compra_id) AS despesa_descricao,
+  (SELECT d.data::text FROM compras d WHERE d.id = c.compra_id) AS despesa_data`;
+
+/** Comprovantes de uma casa: os de uma compra, a caixa de entrada (sem compra), os ligados a despesas ou todos. */
 export async function listar(db: Consulta, pessoaId: number, f: FiltroLista) {
   const papel = await exigirMembro(db, pessoaId, f.casaId);
   const params: unknown[] = [f.casaId];
@@ -265,10 +271,14 @@ export async function listar(db: Consulta, pessoaId: number, f: FiltroLista) {
     onde += ` AND c.compra_id = $${params.length}`;
   }
   if (f.caixa) onde += ' AND c.compra_id IS NULL';
-  const { rows } = await db.query(`SELECT ${COLUNAS} FROM comprovantes c WHERE ${onde} ORDER BY c.created_at DESC, c.id DESC`, params);
+  if (f.ligados) onde += ' AND c.compra_id IS NOT NULL';
+  const colunas = f.ligados ? COLUNAS + COLUNAS_DA_DESPESA : COLUNAS;
+  const ordem = f.ligados ? 'despesa_data DESC, c.id DESC' : 'c.created_at DESC, c.id DESC';
+  const { rows } = await db.query(`SELECT ${colunas} FROM comprovantes c WHERE ${onde} ORDER BY ${ordem}`, params);
   return rows
     // privado de outro: some da caixa de entrada; ligado a uma despesa, aparece só como "existe"
-    .filter((r) => podeVer(r, pessoaId) || r.compra_id !== null)
+    // nos ligados, é a lista para cuidar dos arquivos: o privado de outro fica só dentro da despesa
+    .filter((r) => podeVer(r, pessoaId) || (r.compra_id !== null && !f.ligados))
     // por etiqueta: só o que a pessoa pode ver (o privado de outro não tem etiqueta para mostrar)
     .filter((r) => !f.etiqueta || (podeVer(r, pessoaId) && (r.etiquetas as string[]).some((t) => chaveDaEtiqueta(t) === chaveDaEtiqueta(f.etiqueta!))))
     .map((r) => (podeVer(r, pessoaId) ? { ...r, privado_de_outro: false, sou_dono: r.enviado_por_id === pessoaId, pode_editar: r.enviado_por_id === pessoaId || papel === 'admin' } : apenasExistencia(r)));
