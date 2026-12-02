@@ -642,7 +642,7 @@ descrever('comprovantes (banco real)', () => {
       // por casa: só o que há nela; arquivado sai quando se pede só os ativos
       expect(await etiquetasUsadas(db, membro, { casaId: outraCasaId })).toEqual([]);
       expect(await etiquetasUsadas(db, membro, { casaId, soAtivos: true })).toHaveLength(2);
-      await db.query('UPDATE comprovantes SET ativo = false WHERE enviado_por_id = $1', [membro]);
+      await db.query('UPDATE comprovantes SET ativo = false, desativado_em = now() WHERE enviado_por_id = $1', [membro]);
       expect(await etiquetasUsadas(db, membro, { casaId, soAtivos: true })).toEqual([]);
       expect(await etiquetasUsadas(db, membro, { casaId })).toHaveLength(2);
     });
