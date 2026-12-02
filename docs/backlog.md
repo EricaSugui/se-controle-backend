@@ -145,6 +145,25 @@ ponta no TCC. Procedimento: `se-controle-workspace/docs/ambiente/backup-restaura
   projeção não separa por moeda. Quando um cartão ou conta em dólar entrar (a casa
   da irmã), decidir se a conta ganha moeda própria e se a projeção sai por moeda.
   Plano da P2: workspace, `docs/planos/p1-p2-moeda-por-casa.md`.
+- **Acerto com as receitas da casa (01/12/2026)** — hoje o acerto de contas só olha
+  **despesas**; a receita não entra, com pessoa ou sem. Ideia da autora: o acerto passa
+  a considerar **só as receitas "da casa"** (quem recebeu = "A casa", sem pessoa; ex.: o
+  aluguel de um imóvel do casal), divididas pelo percentual de custeio, e quem recebeu
+  fica devendo a parte dos outros; as **receitas individuais** (salário) nunca entram.
+  A opção "A casa" em "Quem recebeu" (já existe, só como rótulo) ganha então consequência.
+  Perguntas para quando for desenhar: a divisão é sempre pelo custeio? o dinheiro cai na
+  conta de quem recebeu (hoje a conta pertence a uma pessoa), então quem "recebeu" para o
+  acerto é a pessoa da conta de destino? como aparece no relatório de acerto e no PDF?
+  É mexer no cálculo que a família usa para acertar dinheiro: desenhar com calma e testar
+  com os números reais antes.
+- **Regras de repasse entre pessoas (01/12/2026)** — caso levantado pela autora: um casal
+  em que o marido trabalha e a esposa não, e ele repassa 30% do que recebe para ela. É
+  diferente da receita da casa: é uma **receita individual** com uma **regra de repasse**
+  (percentual, possivelmente periódica) para outra pessoa. Pensar junto com o acerto,
+  sem misturar as duas ideias: o repasse é uma transferência entre pessoas (hoje
+  "Registrar pagamento", manual), e não uma divisão de despesa nem de receita da casa.
+  Outras regras possíveis a levantar com os casos reais (valor fixo em vez de percentual,
+  só sobre parte da receita, vigência por período).
 - **Pacote fiscal com arquivados (01/12/2026)** — só traz os ativos; a exportação de
   comprovantes já tem "Incluir arquivados". Alinhar quando a jornada fiscal voltar.
 - **Hash chain** — intenção antiga de adicionar uma cadeia de hash ao
