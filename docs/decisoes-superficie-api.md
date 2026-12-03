@@ -202,13 +202,13 @@ desde 2026-11-28. Plano no workspace: `docs/planos/importacao-extrato-p4a.md`.
 - **Leitura no back**, a partir dos bytes (o front manda base64; o parser
   JSON da rota aceita 2 MB). Formatos detectados pelo conteúdo: OFX, TXT do
   Itaú, Excel do BTG, CSV do Nubank, fatura do Itaú (`.xlsx`), fatura do BTG
-  (`.xlsx`/`.ods`) e fatura do Mercado Pago (PDF, via `pdfjs-dist`, que
-  exige Node >= 22.13). PDF com senha: a senha vem no POST, é usada só em
+  (`.xlsx`/`.ods`), e extrato da conta e fatura do cartão Mercado Pago
+  (PDF, via `pdfjs-dist`, que exige Node >= 22.13). PDF com senha: a senha vem no POST, é usada só em
   memória e nunca gravada (`pdf_com_senha`, `senha_incorreta`). Planilha com
   senha não é aberta: a mensagem explica como salvar sem senha.
 - **Identidade da linha (reimportar não duplica)**: `fitid` do banco quando
-  existe (OFX, CSV do Nubank, código de autorização do BTG com parcela e
-  sinal); senão chave natural (data e hora, valor, descrição normalizada em
+  existe (OFX, CSV do Nubank, ID da operação com o valor no extrato do
+  Mercado Pago, código de autorização do BTG com parcela e sinal); senão chave natural (data e hora, valor, descrição normalizada em
   25 caracteres, parcela "N/M" e ordinal). Linha já vista mantém a decisão e
   tem os campos vazios completados (o TXT do Itaú completa ação e favorecido
   do OFX).

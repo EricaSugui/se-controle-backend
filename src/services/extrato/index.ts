@@ -9,6 +9,7 @@ import { lerItauTxt, ehItauTxt } from './itauTxt';
 import { atribuirChaves, decodificar } from './normalizar';
 import { ehPlanilhaComSenha } from './planilha';
 import { ehPdf, extrairItensPdf } from './pdf';
+import { ehMercadoPagoContaPdf, lerMercadoPagoContaPdf } from './mercadoPagoContaPdf';
 import { ehMercadoPagoPdf, lerMercadoPagoPdf } from './mercadoPagoPdf';
 import { ehNubankCsv, lerNubankCsv } from './nubank';
 import { ehOfx, lerOfx } from './ofx';
@@ -50,10 +51,11 @@ export function lerExtrato(bytes: Buffer): ExtratoLido {
 export async function lerExtratoArquivo(bytes: Buffer, opcoes: { senha?: string | null } = {}): Promise<ExtratoLido> {
   if (!ehPdf(bytes)) return lerExtrato(bytes);
   const itens = await extrairItensPdf(bytes, opcoes.senha);
-  if (!ehMercadoPagoPdf(itens)) {
-    throw new FormatoNaoReconhecido('Por enquanto, o Tenência lê em PDF só a fatura do cartão Mercado Pago.');
+  const leitor = ehMercadoPagoContaPdf(itens) ? lerMercadoPagoContaPdf : ehMercadoPagoPdf(itens) ? lerMercadoPagoPdf : null;
+  if (!leitor) {
+    throw new FormatoNaoReconhecido('Por enquanto, o Tenência lê em PDF só o extrato da conta e a fatura do cartão Mercado Pago.');
   }
-  const leitura = lerMercadoPagoPdf(itens);
+  const leitura = leitor(itens);
   return { ...leitura, linhas: atribuirChaves(leitura.linhas) };
 }
 
