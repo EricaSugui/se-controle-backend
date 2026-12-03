@@ -11,7 +11,7 @@ import { autenticar } from '../middleware/auth';
 import { armazenamentoS3, configurado } from '../services/comprovantes/armazenamento';
 import { ErroLeitura, leitorDoAmbiente } from '../services/comprovantes/leitura/azure';
 import { leituraLiberada } from '../services/comprovantes/leitura/liberados';
-import { registrarUso } from '../services/painel/liberacoes';
+import { registrarUso } from '../services/painel/grupos';
 import { TAMANHO_MAXIMO_COMPROVANTE } from '../services/comprovantes/arquivo';
 import { nomeDoPacote } from '../services/comprovantes/exportacao';
 import {

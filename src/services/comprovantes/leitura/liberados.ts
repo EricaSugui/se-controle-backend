@@ -4,9 +4,9 @@
 // dos dois jeitos:
 //   - na variável AZURE_DI_LIBERADOS: lista separada por vírgula; "*" libera
 //     todos. Vazia ou ausente: ninguém (esquecer de preencher não libera);
-//   - pelo painel de administradora (tabela liberacoes).
+//   - pelo painel de administradora: num grupo com a leitura da nota ligada.
 
-import { temLiberacao } from '../../painel/liberacoes';
+import { temRecurso } from '../../painel/grupos';
 
 export function lidosDaConfiguracao(lista: string | undefined = process.env.AZURE_DI_LIBERADOS) {
   const itens = (lista ?? '').split(/[,;\s]+/).map((i) => i.trim().toLowerCase()).filter(Boolean);
@@ -20,7 +20,7 @@ export function podeLerNota(emailDoLogin: string | undefined | null, lista: stri
   return Boolean(email) && emails.includes(email as string);
 }
 
-export async function leituraLiberada(db: Parameters<typeof temLiberacao>[0], emailDoLogin: string | undefined | null): Promise<boolean> {
+export async function leituraLiberada(db: Parameters<typeof temRecurso>[0], emailDoLogin: string | undefined | null): Promise<boolean> {
   if (podeLerNota(emailDoLogin)) return true;
-  return Boolean(emailDoLogin) && temLiberacao(db, 'leitura_nota', emailDoLogin as string);
+  return Boolean(emailDoLogin) && temRecurso(db, 'leitura_nota', emailDoLogin as string);
 }

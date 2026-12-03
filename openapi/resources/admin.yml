@@ -1,67 +1,125 @@
 paths:
-  admin-leitura-da-nota:
+  admin-grupos:
     get:
       tags: [Administração]
-      summary: Quem pode usar a leitura da nota e quantas leituras houve no mês
+      summary: Grupos, seus membros e recursos, e o uso da leitura da nota no mês
       description: Só admin_sistema. Não traz lançamentos, valores nem arquivos de ninguém.
       security:
         - bearerAuth: []
       responses:
         "200":
           description: >
-            `configuracao` é o que vem da variável AZURE_DI_LIBERADOS;
-            `liberacoes` é o que foi liberado pelo painel (ativas primeiro).
+            `recursos` são os que um grupo pode ter; `leitura.configuracao` é o
+            que vem da variável AZURE_DI_LIBERADOS.
           content:
             application/json:
               schema:
                 type: object
                 properties:
-                  ambiente_le:
-                    type: boolean
-                  configuracao:
+                  recursos:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        codigo:
+                          type: string
+                        nome:
+                          type: string
+                  leitura:
                     type: object
                     properties:
-                      todos:
+                      ambiente_le:
                         type: boolean
-                      emails:
-                        type: array
-                        items:
-                          type: string
-                  liberacoes:
+                      configuracao:
+                        type: object
+                        properties:
+                          todos:
+                            type: boolean
+                          emails:
+                            type: array
+                            items:
+                              type: string
+                      leituras_no_mes:
+                        type: integer
+                  grupos:
                     type: array
                     items:
                       type: object
                       properties:
                         id:
                           type: integer
-                        email:
+                        nome:
                           type: string
-                        liberado_em:
-                          type: string
-                          format: date-time
-                        liberado_por:
-                          type: string
-                          nullable: true
-                        revogado_em:
-                          type: string
-                          format: date-time
-                          nullable: true
-                        revogado_por:
-                          type: string
-                          nullable: true
-                  leituras_no_mes:
-                    type: integer
+                        recursos:
+                          type: array
+                          items:
+                            type: string
+                        membros:
+                          type: array
+                          items:
+                            $ref: "#/schemas/Membro"
+                        removidos:
+                          type: array
+                          items:
+                            $ref: "#/schemas/Membro"
         "401":
           $ref: "../components/responses.yml#/responses/NaoAutenticado"
         "403":
           description: Não é admin do sistema
-
-  admin-leitura-da-nota-liberacoes:
     post:
       tags: [Administração]
-      summary: Liberar a leitura da nota para um e-mail de login
+      summary: Criar um grupo
       security:
         - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [nome]
+              properties:
+                nome:
+                  type: string
+                  maxLength: 60
+      responses:
+        "201":
+          description: Criado
+        "400":
+          description: Nome inválido
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          description: Não é admin do sistema
+        "409":
+          description: Já existe um grupo com esse nome
+
+  admin-grupos-id:
+    delete:
+      tags: [Administração]
+      summary: Excluir um grupo (deixa de dar acesso; o registro fica)
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/parameters/GrupoId"
+      responses:
+        "204":
+          description: Excluído
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          description: Não é admin do sistema
+        "404":
+          description: Grupo não encontrado
+
+  admin-grupos-id-membros:
+    post:
+      tags: [Administração]
+      summary: Incluir um e-mail de login no grupo
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/parameters/GrupoId"
       requestBody:
         required: true
         content:
@@ -74,34 +132,103 @@ paths:
                   type: string
       responses:
         "201":
-          description: Liberado
+          description: Incluído
         "400":
           description: E-mail inválido
         "401":
           $ref: "../components/responses.yml#/responses/NaoAutenticado"
         "403":
           description: Não é admin do sistema
+        "404":
+          description: Grupo não encontrado
         "409":
-          description: Este e-mail já está liberado
+          description: Este e-mail já está no grupo
 
-  admin-leitura-da-nota-liberacoes-id:
+  admin-grupos-id-membros-membroId:
     delete:
       tags: [Administração]
-      summary: Revogar uma liberação (a linha fica como registro)
+      summary: Tirar uma pessoa do grupo (o registro fica)
       security:
         - bearerAuth: []
       parameters:
+        - $ref: "#/parameters/GrupoId"
         - in: path
-          name: id
+          name: membroId
           required: true
           schema:
             type: integer
       responses:
         "204":
-          description: Revogada
+          description: Removida
         "401":
           $ref: "../components/responses.yml#/responses/NaoAutenticado"
         "403":
           description: Não é admin do sistema
         "404":
-          description: Liberação não encontrada
+          description: Pessoa não encontrada neste grupo
+
+  admin-grupos-id-recursos-recurso:
+    put:
+      tags: [Administração]
+      summary: Ligar ou desligar um recurso no grupo
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/parameters/GrupoId"
+        - in: path
+          name: recurso
+          required: true
+          schema:
+            type: string
+            enum: [leitura_nota]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ligado]
+              properties:
+                ligado:
+                  type: boolean
+      responses:
+        "204":
+          description: Feito
+        "400":
+          description: Recurso desconhecido ou valor inválido
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          description: Não é admin do sistema
+        "404":
+          description: Grupo não encontrado
+
+parameters:
+  GrupoId:
+    in: path
+    name: id
+    required: true
+    schema:
+      type: integer
+
+schemas:
+  Membro:
+    type: object
+    properties:
+      id:
+        type: integer
+      email:
+        type: string
+      adicionado_em:
+        type: string
+        format: date-time
+      adicionado_por:
+        type: string
+        nullable: true
+      removido_em:
+        type: string
+        format: date-time
+        nullable: true
+      removido_por:
+        type: string
+        nullable: true

@@ -24,7 +24,7 @@ describe('leitura da nota só para quem foi liberado', () => {
     process.env.AZURE_DI_KEY = 'chave-de-teste';
     process.env.AZURE_DI_LIBERADOS = 'fulana@exemplo.test';
     (lerNota as jest.Mock).mockReset().mockResolvedValue({ id: 1 });
-    // sem liberação pelo painel, salvo quando o teste disser
+    // fora de qualquer grupo, salvo quando o teste disser
     (pool.query as jest.Mock).mockReset().mockResolvedValue({ rows: [] });
   });
   afterAll(() => {
@@ -54,7 +54,7 @@ describe('leitura da nota só para quem foi liberado', () => {
     expect(lerNota).not.toHaveBeenCalled();
   });
 
-  it('quem foi liberado pelo painel também lê, e o uso é contado sem pessoa nem arquivo', async () => {
+  it('quem está num grupo com a leitura também lê, e o uso é contado sem pessoa nem arquivo', async () => {
     (pool.query as jest.Mock).mockResolvedValue({ rows: [{}] });
     const res = criarRes();
     await handler('/:id/ler', 'post')({ params: { id: '1' }, usuario: { id: 7 }, emailDoLogin: 'cicrana@exemplo.test' }, res, jest.fn());

@@ -50,12 +50,16 @@ paths:
     $ref: './openapi/resources/auth.yml#/paths/auth-vincular'
   /cotacoes/sugerida:
     $ref: './openapi/resources/cotacoes.yml#/paths/cotacoes-sugerida'
-  /admin/leitura-da-nota:
-    $ref: './openapi/resources/admin.yml#/paths/admin-leitura-da-nota'
-  /admin/leitura-da-nota/liberacoes:
-    $ref: './openapi/resources/admin.yml#/paths/admin-leitura-da-nota-liberacoes'
-  /admin/leitura-da-nota/liberacoes/{id}:
-    $ref: './openapi/resources/admin.yml#/paths/admin-leitura-da-nota-liberacoes-id'
+  /admin/grupos:
+    $ref: './openapi/resources/admin.yml#/paths/admin-grupos'
+  /admin/grupos/{id}:
+    $ref: './openapi/resources/admin.yml#/paths/admin-grupos-id'
+  /admin/grupos/{id}/membros:
+    $ref: './openapi/resources/admin.yml#/paths/admin-grupos-id-membros'
+  /admin/grupos/{id}/membros/{membroId}:
+    $ref: './openapi/resources/admin.yml#/paths/admin-grupos-id-membros-membroId'
+  /admin/grupos/{id}/recursos/{recurso}:
+    $ref: './openapi/resources/admin.yml#/paths/admin-grupos-id-recursos-recurso'
   /comprovantes:
     $ref: './openapi/resources/comprovantes.yml#/paths/comprovantes'
   /comprovantes/recursos:
