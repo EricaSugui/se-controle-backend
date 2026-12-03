@@ -358,7 +358,7 @@ paths:
         "200":
           description: >
             `leitura` é true quando o ambiente lê notas e o e-mail do login está
-            liberado (AZURE_DI_LIBERADOS).
+            liberado (AZURE_DI_LIBERADOS ou painel de administradora).
           content:
             application/json:
               schema:

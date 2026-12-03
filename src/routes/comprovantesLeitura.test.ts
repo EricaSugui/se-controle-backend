@@ -3,6 +3,7 @@ jest.mock('../middleware/auth', () => ({ autenticar: (_req: unknown, _res: unkno
 jest.mock('../services/comprovantes/servico', () => ({ ...jest.requireActual('../services/comprovantes/servico'), lerNota: jest.fn() }));
 
 import router from './comprovantes';
+import pool from '../db';
 import { lerNota } from '../services/comprovantes/servico';
 
 function handler(path: string, metodo: 'get' | 'post') {
@@ -23,6 +24,8 @@ describe('leitura da nota só para quem foi liberado', () => {
     process.env.AZURE_DI_KEY = 'chave-de-teste';
     process.env.AZURE_DI_LIBERADOS = 'fulana@exemplo.test';
     (lerNota as jest.Mock).mockReset().mockResolvedValue({ id: 1 });
+    // sem liberação pelo painel, salvo quando o teste disser
+    (pool.query as jest.Mock).mockReset().mockResolvedValue({ rows: [] });
   });
   afterAll(() => {
     process.env = antes;
@@ -31,15 +34,15 @@ describe('leitura da nota só para quem foi liberado', () => {
   it.each([
     ['fulana@exemplo.test', true],
     ['cicrana@exemplo.test', false],
-  ])('GET /recursos para %s: %s', (emailDoLogin, esperado) => {
+  ])('GET /recursos para %s: %s', async (emailDoLogin, esperado) => {
     const res = criarRes();
-    handler('/recursos', 'get')({ emailDoLogin }, res, jest.fn());
+    await handler('/recursos', 'get')({ emailDoLogin }, res, jest.fn());
     expect(res.json).toHaveBeenCalledWith({ leitura: esperado });
   });
 
-  it('o e-mail do cadastro não vale: só o do login', () => {
+  it('o e-mail do cadastro não vale: só o do login', async () => {
     const res = criarRes();
-    handler('/recursos', 'get')({ usuario: { id: 7, email: 'fulana@exemplo.test' }, emailDoLogin: 'cicrana@exemplo.test' }, res, jest.fn());
+    await handler('/recursos', 'get')({ usuario: { id: 7, email: 'fulana@exemplo.test' }, emailDoLogin: 'cicrana@exemplo.test' }, res, jest.fn());
     expect(res.json).toHaveBeenCalledWith({ leitura: false });
   });
 
@@ -49,6 +52,14 @@ describe('leitura da nota só para quem foi liberado', () => {
     expect(res.status).toHaveBeenCalledWith(403);
     expect(res.json.mock.calls[0][0]).toMatchObject({ codigo: 'leitura_nao_liberada' });
     expect(lerNota).not.toHaveBeenCalled();
+  });
+
+  it('quem foi liberado pelo painel também lê, e o uso é contado sem pessoa nem arquivo', async () => {
+    (pool.query as jest.Mock).mockResolvedValue({ rows: [{}] });
+    const res = criarRes();
+    await handler('/:id/ler', 'post')({ params: { id: '1' }, usuario: { id: 7 }, emailDoLogin: 'cicrana@exemplo.test' }, res, jest.fn());
+    expect(res.json).toHaveBeenCalledWith({ id: 1 });
+    expect((pool.query as jest.Mock).mock.calls.slice(-1)[0]).toEqual(['INSERT INTO usos_de_recurso (recurso) VALUES ($1)', ['leitura_nota']]);
   });
 
   it('quem foi liberado lê', async () => {

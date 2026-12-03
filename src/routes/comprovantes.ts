@@ -10,7 +10,8 @@ import pool from '../db';
 import { autenticar } from '../middleware/auth';
 import { armazenamentoS3, configurado } from '../services/comprovantes/armazenamento';
 import { ErroLeitura, leitorDoAmbiente } from '../services/comprovantes/leitura/azure';
-import { podeLerNota } from '../services/comprovantes/leitura/liberados';
+import { leituraLiberada } from '../services/comprovantes/leitura/liberados';
+import { registrarUso } from '../services/painel/liberacoes';
 import { TAMANHO_MAXIMO_COMPROVANTE } from '../services/comprovantes/arquivo';
 import { nomeDoPacote } from '../services/comprovantes/exportacao';
 import {
@@ -168,8 +169,12 @@ router.get('/exportacao', async (req, res, next) => {
 });
 
 // O que este ambiente oferece, para o app não mostrar o que não funciona. Precisa vir antes de GET /:id.
-router.get('/recursos', (req, res) => {
-  res.json({ leitura: leitorDoAmbiente() !== null && podeLerNota((req as any).emailDoLogin) });
+router.get('/recursos', async (req, res, next) => {
+  try {
+    res.json({ leitura: leitorDoAmbiente() !== null && (await leituraLiberada(pool, (req as any).emailDoLogin)) });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // Preferência da pessoa nesta casa (?casa_id=1): a visibilidade dos envios novos.
@@ -226,8 +231,11 @@ router.post('/:id/ler', async (req, res, next) => {
     if (id === null) return res.status(400).json({ erro: 'id inválido' });
     const leitor = leitorDoAmbiente();
     if (!leitor) return res.status(503).json({ erro: 'A leitura de notas não está disponível neste ambiente', codigo: 'leitura_indisponivel' });
-    if (!podeLerNota((req as any).emailDoLogin)) return res.status(403).json({ erro: 'A leitura de notas ainda não está liberada para a sua conta', codigo: 'leitura_nao_liberada' });
-    res.json(await lerNota(pool, armazenamentoS3, leitor, (req as any).usuario.id, id));
+    if (!(await leituraLiberada(pool, (req as any).emailDoLogin))) return res.status(403).json({ erro: 'A leitura de notas ainda não está liberada para a sua conta', codigo: 'leitura_nao_liberada' });
+    const comprovante = await lerNota(pool, armazenamentoS3, leitor, (req as any).usuario.id, id);
+    // só a contagem do painel: se falhar, a leitura já feita não se perde
+    await registrarUso(pool, 'leitura_nota').catch((err) => console.error('uso da leitura não registrado', err.message));
+    res.json(comprovante);
   } catch (err) {
     tratar(err, res, next);
   }
