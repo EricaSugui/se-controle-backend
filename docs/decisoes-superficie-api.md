@@ -202,8 +202,8 @@ desde 2026-11-28. Plano no workspace: `docs/planos/importacao-extrato-p4a.md`.
 - **Leitura no back**, a partir dos bytes (o front manda base64; o parser
   JSON da rota aceita 2 MB). Formatos detectados pelo conteúdo: OFX, TXT do
   Itaú, Excel do BTG, CSV do Nubank, fatura do Itaú (`.xlsx`), fatura do BTG
-  (`.xlsx`/`.ods`), e extrato da conta e fatura do cartão Mercado Pago
-  (PDF, via `pdfjs-dist`, que exige Node >= 22.13). PDF com senha: a senha vem no POST, é usada só em
+  (`.xlsx`/`.ods`), extrato da conta do Itaú e do Mercado Pago e fatura do
+  cartão Mercado Pago (PDF, via `pdfjs-dist`, que exige Node >= 22.13). PDF com senha: a senha vem no POST, é usada só em
   memória e nunca gravada (`pdf_com_senha`, `senha_incorreta`). Planilha com
   senha não é aberta: a mensagem explica como salvar sem senha.
 - **Identidade da linha (reimportar não duplica)**: `fitid` do banco quando
@@ -212,6 +212,10 @@ desde 2026-11-28. Plano no workspace: `docs/planos/importacao-extrato-p4a.md`.
   25 caracteres, parcela "N/M" e ordinal). Linha já vista mantém a decisão e
   tem os campos vazios completados (o TXT do Itaú completa ação e favorecido
   do OFX).
+- **PDF do Itaú × TXT/OFX:** o PDF não tem a descrição curta nem
+  identificador; entre esses formatos a linha é reconhecida por conta, data e
+  valor, com o nome como desempate, e cada movimento serve a uma linha só
+  (`entreFormatos.ts`).
 - **Vínculo por compra + número da parcela** (`compra_parcela`), não pelo id
   da parcela: `PUT /compras` apaga e recria as parcelas. Unicidade por
   (compra, parcela); compra à vista continua com uma linha só.
