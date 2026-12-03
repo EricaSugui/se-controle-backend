@@ -14,6 +14,7 @@ import { ehPdf, extrairItensPdf } from './pdf';
 import { ehMercadoPagoContaPdf, lerMercadoPagoContaPdf } from './mercadoPagoContaPdf';
 import { ehMercadoPagoPdf, lerMercadoPagoPdf } from './mercadoPagoPdf';
 import { ehNubankCsv, lerNubankCsv } from './nubank';
+import { ehNubankCartaoCsv, lerNubankCartaoCsv } from './nubankCartao';
 import { ehOfx, lerOfx } from './ofx';
 import { FormatoNaoReconhecido, type ExtratoLido, type LeituraExtrato } from './tipos';
 
@@ -30,6 +31,7 @@ const LEITORES: Leitor[] = [
   { reconhece: ehOfx, ler: lerOfx },
   { reconhece: ehItauTxt, ler: lerItauTxt },
   { reconhece: ehNubankCsv, ler: lerNubankCsv },
+  { reconhece: ehNubankCartaoCsv, ler: lerNubankCartaoCsv },
 ];
 
 export function lerExtrato(bytes: Buffer): ExtratoLido {
