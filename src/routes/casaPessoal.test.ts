@@ -13,6 +13,7 @@ jest.mock('../config/supabase', () => ({
   findSupabaseUserByEmail: jest.fn(),
 }));
 
+import { getSupabaseUser } from '../config/supabase';
 import pool from '../db';
 import { garantirCasaPessoal } from '../services/casaPessoal';
 import authRouter from './auth';
@@ -145,5 +146,19 @@ describe('/auth/me', () => {
     await handler(authRouter, '/me', 'get')({ usuario: { id: 1, nome: 'Erica' } }, res, jest.fn());
     expect(query.mock.calls[0][0]).toContain('INSERT INTO casas');
     expect(res.json).toHaveBeenCalledWith({ id: 1, nome: 'Erica' });
+  });
+});
+
+describe('POST /auth/vincular', () => {
+  beforeEach(() => query.mockReset());
+
+  it('só assume o cadastro com o e-mail do próprio login', async () => {
+    (getSupabaseUser as jest.Mock).mockResolvedValueOnce({ id: 'uid-novo', email: 'nova@exemplo.test' });
+    query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [] });
+    const res = criarRes();
+    await handler(authRouter, '/vincular', 'post')({ headers: { authorization: 'Bearer t' }, body: { pessoa_id: 99 } }, res, jest.fn());
+    expect(query.mock.calls[1][0]).toContain('lower(email) = lower($3)');
+    expect(query.mock.calls[1][1]).toEqual(['uid-novo', 99, 'nova@exemplo.test']);
+    expect(res.status).toHaveBeenCalledWith(404);
   });
 });
