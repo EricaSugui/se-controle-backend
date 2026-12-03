@@ -10,6 +10,7 @@
 // Linha já vista mantém a decisão; os campos que estavam vazios são
 // completados (ex.: TXT do Itaú depois do OFX traz ação e favorecido).
 
+import { formatosParceiros, parearEntreFormatos } from './entreFormatos';
 import { chaveMemoria } from './normalizar';
 import { descricaoParaGravar } from './nubank';
 import type { ExtratoLido, LinhaComChave } from './tipos';
@@ -93,6 +94,52 @@ async function buscarExistente(db: Consulta, cartaoContaId: number, linha: Linha
   return { existente: encontrada, chave: linha.chaveNatural };
 }
 
+/**
+ * Linhas que já vieram por um formato parceiro (PDF × TXT/OFX do Itaú) e que
+ * o identificador e a chave não reconhecem. Só concorrem movimentos que
+ * nenhuma outra linha deste arquivo reconhece.
+ */
+async function parearComOutroFormato(db: Consulta, cartaoContaId: number, lido: ExtratoLido): Promise<Map<number, Existente>> {
+  const parceiros = formatosParceiros(lido.formato, lido.conta.banco);
+  if (parceiros.length === 0 || lido.linhas.length === 0) return new Map();
+
+  const reconhecidos = new Set<number>();
+  const semPar: number[] = [];
+  for (const [indice, linha] of lido.linhas.entries()) {
+    const { existente } = await buscarExistente(db, cartaoContaId, linha);
+    if (existente) reconhecidos.add(existente.id);
+    else semPar.push(indice);
+  }
+
+  const { rows } = await db.query(
+    `SELECT m.id, m.fitid, (m.compra_id IS NOT NULL OR m.receita_id IS NOT NULL OR m.motivo_sem_lancamento IS NOT NULL) AS resolvido,
+            m.data_lancamento::text AS data, round(m.valor * 100)::int AS centavos,
+            concat_ws(' ', m.contraparte, m.descricao) AS texto
+       FROM movimentos_bancarios m
+      WHERE m.cartao_conta_id = $1 AND m.data_lancamento = ANY($2::date[])
+        AND EXISTS (SELECT 1 FROM importacao_movimentos im JOIN importacoes_extrato i ON i.id = im.importacao_id
+                     WHERE im.movimento_id = m.id AND i.formato = ANY($3::text[]))`,
+    [cartaoContaId, [...new Set(semPar.map((i) => lido.linhas[i].dataLancamento))], parceiros]
+  );
+  const candidatos = rows.filter((r) => !reconhecidos.has(r.id));
+  const porId = new Map<number, Existente>(candidatos.map((r) => [r.id, r]));
+  const pares = parearEntreFormatos(
+    semPar.map((indice) => {
+      const l = lido.linhas[indice];
+      return { indice, data: l.dataLancamento, centavos: l.valorCentavos, texto: l.contraparte ?? l.descricao };
+    }),
+    candidatos
+  );
+  const resultado = new Map<number, Existente>();
+  for (const [indice, id] of pares) {
+    const existente = porId.get(id)!;
+    // dois identificadores diferentes: são movimentos distintos
+    const fitid = lido.linhas[indice].fitid;
+    if (!(fitid && existente.fitid && fitid !== existente.fitid)) resultado.set(indice, existente);
+  }
+  return resultado;
+}
+
 export async function importarExtrato(
   db: Consulta,
   params: { pessoaId: number; cartaoContaId: number; lido: ExtratoLido }
@@ -103,6 +150,7 @@ export async function importarExtrato(
 
   const avisos = await avisosDaConta(db, cartaoContaId, lido);
   const periodo = periodoDoArquivo(lido);
+  const doOutroFormato = await parearComOutroFormato(db, cartaoContaId, lido);
 
   const { rows: loteRows } = await db.query(
     `INSERT INTO importacoes_extrato
@@ -127,8 +175,10 @@ export async function importarExtrato(
   let jaVistas = 0;
   let jaResolvidas = 0;
 
-  for (const linha of lido.linhas) {
-    const { existente, chave } = await buscarExistente(db, cartaoContaId, linha);
+  for (const [indice, linha] of lido.linhas.entries()) {
+    const busca = await buscarExistente(db, cartaoContaId, linha);
+    const existente = busca.existente ?? doOutroFormato.get(indice) ?? null;
+    const chave = busca.chave;
     let movimentoId: number;
 
     if (existente) {
