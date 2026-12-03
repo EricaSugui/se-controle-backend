@@ -10,6 +10,7 @@ import { ehNumeroValido } from '../utils/numero';
 import { erroMoedaIgualACasa } from '../services/moedaDaCasa';
 import { lerMoedaOriginal } from '../utils/moedaOriginal';
 import { cancelarCompra } from '../services/relatorioAcerto';
+import { descartarPagadoresDeFora, erroNosPagadores, gravarPagadores, lerPagadores, pagadoresDaCompra } from '../services/rateioDaCompra';
 
 const router = Router();
 function orNull<T>(value: T | undefined): T | null {
@@ -279,7 +280,7 @@ router.get('/:id', autenticar, async (req, res, next) => {
       [req.params.id, pessoaId]
     );
     if (rows.length === 0) return res.status(404).json({ erro: 'Compra não encontrada' });
-    res.json(rows[0]);
+    res.json({ ...rows[0], pagadores: await pagadoresDaCompra(pool, rows[0].id) });
   } catch (err) {
     next(err);
   }
@@ -352,6 +353,13 @@ router.post('/', autenticar, async (req, res, next) => {
     );
     if (membroRows.length === 0) return res.status(403).json({ erro: 'Você não é membro desta casa' });
 
+    const pagadores = lerPagadores(req.body);
+    if (typeof pagadores === 'object' && 'erro' in pagadores) return res.status(400).json({ erro: pagadores.erro });
+    if (pagadores !== 'manter') {
+      const erroPagadores = await erroNosPagadores(pool, casa_id, pagadores);
+      if (erroPagadores) return res.status(400).json({ erro: erroPagadores });
+    }
+
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
@@ -382,6 +390,7 @@ router.post('/', autenticar, async (req, res, next) => {
       const compra = compraRows[0];
 
       const parcelas = await criarParcelas(client, compra.id, data, cartaoContaEfetivo, totalParcelas, valor_parcela);
+      if (pagadores !== 'manter' && pagadores.length > 0) await gravarPagadores(client, compra.id, pagadores);
 
       await client.query('COMMIT');
       res.status(201).json({ ...compra, valor_parcela, parcelas });
@@ -470,6 +479,13 @@ router.put('/:id', autenticar, async (req, res, next) => {
       if (atual[0]?.moeda_original) return res.status(400).json({ erro: 'Compra em outra moeda é só à vista, por enquanto' });
     }
 
+    const pagadores = lerPagadores(req.body);
+    if (typeof pagadores === 'object' && 'erro' in pagadores) return res.status(400).json({ erro: pagadores.erro });
+    if (pagadores !== 'manter') {
+      const erroPagadores = await erroNosPagadores(pool, casa_id, pagadores);
+      if (erroPagadores) return res.status(400).json({ erro: erroPagadores });
+    }
+
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
@@ -516,6 +532,8 @@ router.put('/:id', autenticar, async (req, res, next) => {
 
       await client.query('DELETE FROM parcelas WHERE compra_id = $1', [compra.id]);
       const parcelas = await criarParcelas(client, compra.id, data, cartaoContaEfetivo, totalParcelas, valor_parcela);
+      if (pagadores === 'manter') await descartarPagadoresDeFora(client, compra.id, casa_id);
+      else await gravarPagadores(client, compra.id, pagadores);
 
       await client.query('COMMIT');
       res.json({ ...compra, valor_parcela, parcelas });

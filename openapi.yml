@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: SeControle - Controle Financeiro Familiar API
   description: API para gerenciar transações, receitas, metas e cadastros de apoio do controle financeiro familiar.
-  version: "3.21.0"
+  version: "3.22.0"
 
 servers:
   - url: http://localhost:3000
@@ -114,6 +114,8 @@ paths:
     $ref: './openapi/resources/casas.yml#/paths/casas-id-desativar'
   /casas/{casaId}/pessoas:
     $ref: './openapi/resources/casas.yml#/paths/casas-casaId-pessoas'
+  /casas/{casaId}/pessoas/sem-login:
+    $ref: './openapi/resources/casas.yml#/paths/casas-casaId-pessoas-sem-login'
   /casas/{casaId}/pessoas/{pessoaId}/papel:
     $ref: './openapi/resources/casas.yml#/paths/casas-casaId-pessoas-pessoaId-papel'
   /casas/{casaId}/pessoas/{pessoaId}:
