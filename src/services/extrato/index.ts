@@ -5,6 +5,7 @@
 import { ehBtgXls, lerBtgXls } from './btgXls';
 import { ehItauFatura, lerItauFatura } from './itauFatura';
 import { ehBtgFatura, lerBtgFatura } from './btgFatura';
+import { ehItauFaturaPdf, lerItauFaturaPdf } from './itauFaturaPdf';
 import { ehItauPdf, lerItauPdf } from './itauPdf';
 import { lerItauTxt, ehItauTxt } from './itauTxt';
 import { atribuirChaves, decodificar } from './normalizar';
@@ -54,11 +55,12 @@ export async function lerExtratoArquivo(bytes: Buffer, opcoes: { senha?: string 
   const itens = await extrairItensPdf(bytes, opcoes.senha);
   const leitor = [
     { reconhece: ehItauPdf, ler: lerItauPdf },
+    { reconhece: ehItauFaturaPdf, ler: lerItauFaturaPdf },
     { reconhece: ehMercadoPagoContaPdf, ler: lerMercadoPagoContaPdf },
     { reconhece: ehMercadoPagoPdf, ler: lerMercadoPagoPdf },
   ].find((l) => l.reconhece(itens))?.ler;
   if (!leitor) {
-    throw new FormatoNaoReconhecido('Por enquanto, o Tenência lê em PDF o extrato da conta do Itaú e do Mercado Pago e a fatura do cartão Mercado Pago.');
+    throw new FormatoNaoReconhecido('Por enquanto, o Tenência lê em PDF o extrato da conta e a fatura do cartão do Itaú e do Mercado Pago.');
   }
   const leitura = leitor(itens);
   return { ...leitura, linhas: atribuirChaves(leitura.linhas) };

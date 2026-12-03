@@ -10,7 +10,7 @@
 // Linha já vista mantém a decisão; os campos que estavam vazios são
 // completados (ex.: TXT do Itaú depois do OFX traz ação e favorecido).
 
-import { formatosParceiros, parearEntreFormatos } from './entreFormatos';
+import { chaveParaParear, formatosParceiros, parearEntreFormatos } from './entreFormatos';
 import { chaveMemoria } from './normalizar';
 import { descricaoParaGravar } from './nubank';
 import type { ExtratoLido, LinhaComChave } from './tipos';
@@ -113,7 +113,7 @@ async function parearComOutroFormato(db: Consulta, cartaoContaId: number, lido: 
 
   const { rows } = await db.query(
     `SELECT m.id, m.fitid, (m.compra_id IS NOT NULL OR m.receita_id IS NOT NULL OR m.motivo_sem_lancamento IS NOT NULL) AS resolvido,
-            m.data_lancamento::text AS data, round(m.valor * 100)::int AS centavos,
+            m.data_lancamento::text AS data, m.parcela_numero, round(m.valor * 100)::int AS centavos,
             concat_ws(' ', m.contraparte, m.descricao) AS texto
        FROM movimentos_bancarios m
       WHERE m.cartao_conta_id = $1 AND m.data_lancamento = ANY($2::date[])
@@ -121,12 +121,14 @@ async function parearComOutroFormato(db: Consulta, cartaoContaId: number, lido: 
                      WHERE im.movimento_id = m.id AND i.formato = ANY($3::text[]))`,
     [cartaoContaId, [...new Set(semPar.map((i) => lido.linhas[i].dataLancamento))], parceiros]
   );
-  const candidatos = rows.filter((r) => !reconhecidos.has(r.id));
-  const porId = new Map<number, Existente>(candidatos.map((r) => [r.id, r]));
+  const candidatos = rows
+    .filter((r) => !reconhecidos.has(r.id))
+    .map((r) => ({ ...r, data: chaveParaParear(r.data, r.parcela_numero) }));
+  const porId = new Map<number, Existente>(candidatos.map((r) => [r.id as number, r as Existente]));
   const pares = parearEntreFormatos(
     semPar.map((indice) => {
       const l = lido.linhas[indice];
-      return { indice, data: l.dataLancamento, centavos: l.valorCentavos, texto: l.contraparte ?? l.descricao };
+      return { indice, data: chaveParaParear(l.dataLancamento, l.parcelaNumero), centavos: l.valorCentavos, texto: l.contraparte ?? l.descricao };
     }),
     candidatos
   );

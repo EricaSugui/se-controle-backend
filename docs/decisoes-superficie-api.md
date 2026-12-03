@@ -215,7 +215,8 @@ desde 2026-11-28. Plano no workspace: `docs/planos/importacao-extrato-p4a.md`.
 - **PDF do Itaú × TXT/OFX:** o PDF não tem a descrição curta nem
   identificador; entre esses formatos a linha é reconhecida por conta, data e
   valor, com o nome como desempate, e cada movimento serve a uma linha só
-  (`entreFormatos.ts`).
+  (`entreFormatos.ts`). O mesmo vale entre a fatura do Itaú em PDF e em
+  planilha, considerando também o número da parcela.
 - **Vínculo por compra + número da parcela** (`compra_parcela`), não pelo id
   da parcela: `PUT /compras` apaga e recria as parcelas. Unicidade por
   (compra, parcela); compra à vista continua com uma linha só.
