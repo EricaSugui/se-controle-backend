@@ -397,9 +397,20 @@ Um par A e B, semente 1, mesmo código e ambiente do piloto (commit
 - Com 37.894 operações, o custo de B na latência (cerca de +14%) aparece
   de forma estável dentro da rodada; a variação **entre** repetições
   segue a ser medida na coleta principal.
-- Verificação linear no volume: cerca de 6,3 µs por evento (contra 10 µs
-  em 10.000, onde o custo fixo por Casa pesa mais).
-- Armazenamento: o acréscimo de B converge para cerca de 30% (42% em
-  1.000, 32% em 10.000, 30% em 100.000).
+- Verificação por evento: cerca de 6,3 µs em 100.000 e 10 µs em 10.000
+  (onde o custo fixo por Casa pesa mais). *Revisto em 02/12:* com três
+  volumes, um deles com uma única execução, **não se afirma que o tempo
+  cresce linearmente** com o volume.
+- Armazenamento: o acréscimo de B foi de 39% a 42% em 1.000, cerca de 32%
+  em 10.000 e 30% em 100.000 (uma execução). *Revisto em 02/12:* não se
+  afirma para que valor ele tende.
 - Viabilidade: uma rodada de 100.000 leva cerca de 2 minutos de carga
   (mais os ataques), o que permite várias repetições na coleta principal.
+
+## Cópia dos dados brutos (02/12/2026)
+
+A pasta `resultados/` (104 arquivos, 3,5 MB: ambiente, parâmetros,
+checkpoint, operações, cenários e resumo de cada rodada) está fora do git.
+Foi copiada para a pasta `tcc-hashchain-dados-brutos/copia-2026-12-02` do
+OneDrive pessoal da autora, com `SHA256SUMS.txt` conferido na cópia.
+Repetir depois de cada nova série de rodadas.
