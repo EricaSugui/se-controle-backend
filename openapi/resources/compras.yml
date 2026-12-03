@@ -276,6 +276,7 @@ paths:
               schema:
                 $ref: "../components/common-schemas.yml#/schemas/Erro"
 
+  # escrita: só quem lançou a compra ou administra a casa; nunca depois de um acerto confirmado
   compras-compraId-pagadores-pessoaId:
     patch:
       tags: [Compra Pagadores]
@@ -390,6 +391,20 @@ schemas:
           parcela). null/omitido = segue o padrão da casa
           (casas.acerto_eixo).
         example: null
+      pagadores:
+        type: array
+        nullable: true
+        description: >
+          Quem paga esta despesa no acerto, acima do combinado da casa. Uma
+          pessoa (100%) ou várias com percentuais somando 100, todas membros da
+          casa. Omitido no PUT mantém o que existe; null ou lista vazia volta
+          ao padrão da casa. GET /compras/{id} devolve a lista, com o nome.
+        items:
+          type: object
+          required: [pessoa_id]
+          properties:
+            pessoa_id: { type: integer, example: 7 }
+            percentual: { type: number, nullable: true, example: 100 }
       despesa_fixa_id:
         type: integer
         nullable: true

@@ -4,6 +4,23 @@ import { autenticar } from '../middleware/auth';
 
 const router = Router({ mergeParams: true });
 
+// Mudar quem paga muda o acerto: só quem lançou a compra ou administra a casa,
+// e nunca depois que ela entrou num acerto confirmado (como no PUT da compra).
+async function impedimento(pessoaId: number, compraId: string): Promise<{ status: number; erro: string } | null> {
+  const { rows } = await pool.query(
+    `SELECT c.casa_id,
+            (c.lancado_por_id = $2 OR cp.papel = 'admin') AS pode,
+            EXISTS (SELECT 1 FROM acerto_despesas a WHERE a.origem_id = c.id) AS em_acerto
+       FROM compras c JOIN casa_pessoas cp ON cp.casa_id = c.casa_id AND cp.pessoa_id = $2
+      WHERE c.id = $1`,
+    [compraId, pessoaId]
+  );
+  if (rows.length === 0) return { status: 404, erro: 'Compra não encontrada' };
+  if (!rows[0].pode) return { status: 403, erro: 'Você não tem permissão para mudar quem paga esta compra' };
+  if (rows[0].em_acerto) return { status: 409, erro: 'Compra já incluída em acerto confirmado; cancele-a para gerar um estorno' };
+  return null;
+}
+
 async function compraVisivel(pessoaId: number, compraId: string): Promise<boolean> {
   const { rows } = await pool.query(
     `SELECT 1 FROM compras WHERE id = $1 AND casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $2)`,
@@ -42,9 +59,14 @@ router.post('/', autenticar, async (req, res, next) => {
     const { pessoa_id, percentual } = req.body;
 
     if (!pessoa_id) return res.status(400).json({ erro: 'pessoa_id é obrigatório' });
-    if (!(await compraVisivel(pessoaId, compraId))) {
-      return res.status(404).json({ erro: 'Compra não encontrada' });
-    }
+    const barrado = await impedimento(pessoaId, compraId);
+    if (barrado) return res.status(barrado.status).json({ erro: barrado.erro });
+
+    const { rows: membro } = await pool.query(
+      'SELECT 1 FROM casa_pessoas WHERE pessoa_id = $1 AND casa_id = (SELECT casa_id FROM compras WHERE id = $2)',
+      [pessoa_id, compraId]
+    );
+    if (membro.length === 0) return res.status(400).json({ erro: 'Quem paga precisa ser membro desta casa' });
 
     const { rows } = await pool.query(
       `INSERT INTO compra_pagadores (compra_id, pessoa_id, percentual) VALUES ($1, $2, $3) RETURNING *`,
@@ -64,9 +86,8 @@ router.patch('/:pessoaId', autenticar, async (req, res, next) => {
     const compraId = (req.params as any).compraId;
     const { percentual } = req.body;
 
-    if (!(await compraVisivel(pessoaIdAutenticado, compraId))) {
-      return res.status(404).json({ erro: 'Compra não encontrada' });
-    }
+    const barrado = await impedimento(pessoaIdAutenticado, compraId);
+    if (barrado) return res.status(barrado.status).json({ erro: barrado.erro });
 
     const { rows } = await pool.query(
       `UPDATE compra_pagadores SET percentual = $1 WHERE compra_id = $2 AND pessoa_id = $3 RETURNING *`,
@@ -85,9 +106,8 @@ router.delete('/:pessoaId', autenticar, async (req, res, next) => {
     const pessoaIdAutenticado = (req as any).usuario.id;
     const compraId = (req.params as any).compraId;
 
-    if (!(await compraVisivel(pessoaIdAutenticado, compraId))) {
-      return res.status(404).json({ erro: 'Compra não encontrada' });
-    }
+    const barrado = await impedimento(pessoaIdAutenticado, compraId);
+    if (barrado) return res.status(barrado.status).json({ erro: barrado.erro });
 
     const { rows } = await pool.query(
       `DELETE FROM compra_pagadores WHERE compra_id = $1 AND pessoa_id = $2 RETURNING id`,
