@@ -27,7 +27,8 @@ paths:
       description: >
         Chamado uma única vez no primeiro acesso. Associa o supabase_user_id
         (extraído do Bearer token) à pessoa informada. Falha se o usuário ou a
-        pessoa já estiver vinculado.
+        pessoa já estiver vinculado, ou se o e-mail do cadastro não for o do
+        login (pessoa sem e-mail não pode ser assumida).
       security:
         - bearerAuth: []
       requestBody:

@@ -2,10 +2,10 @@
 // CSV do Nubank e Excel do BTG). A linha é evidência bancária, não um
 // lançamento: quem decide o que ela vira é a pessoa, na revisão.
 
-export type FormatoExtrato = 'ofx' | 'itau_txt' | 'btg_xls' | 'nubank_csv' | 'itau_fatura' | 'btg_fatura' | 'mercadopago_pdf';
+export type FormatoExtrato = 'ofx' | 'itau_txt' | 'btg_xls' | 'nubank_csv' | 'itau_fatura' | 'btg_fatura' | 'mercadopago_pdf' | 'mp_conta_pdf' | 'itau_pdf' | 'itau_fatura_pdf' | 'nubank_cartao_csv' | 'nubank_cartao_pdf';
 
 /** Formatos de fatura de cartão de crédito (os outros são extrato de conta). */
-export const FORMATOS_FATURA: FormatoExtrato[] = ['itau_fatura', 'btg_fatura', 'mercadopago_pdf'];
+export const FORMATOS_FATURA: FormatoExtrato[] = ['itau_fatura', 'btg_fatura', 'mercadopago_pdf', 'itau_fatura_pdf', 'nubank_cartao_csv', 'nubank_cartao_pdf'];
 
 export type LinhaExtrato = {
   /** Data em que o banco lançou o movimento (AAAA-MM-DD). */
@@ -49,6 +49,8 @@ export type LeituraExtrato = {
   /** Código do banco e final da conta, para conferir a conta escolhida. */
   conta: { banco: string | null; finalConta: string | null };
   linhas: LinhaExtrato[];
+  /** Nome no cabeçalho do arquivo, quando há. Só para a conferência (titular.ts): nunca é gravado. */
+  titular?: string | null;
   /** Linhas de saldo descartadas (não são movimentos). */
   totalSaldos: number;
   ilegiveis: LinhaIlegivel[];
@@ -68,7 +70,7 @@ export class FormatoNaoReconhecido extends Error {
   constructor(mensagem?: string) {
     super(
       mensagem ??
-      'Não conseguimos interpretar este arquivo. Por enquanto, o Tenência lê extratos em OFX, o TXT do Itaú, o Excel do BTG, o CSV do Nubank e as faturas dos cartões Itaú e BTG em planilha e a do Mercado Pago em PDF.'
+      'Não conseguimos interpretar este arquivo. Por enquanto, o Tenência lê extratos em OFX, o TXT do Itaú, o Excel do BTG, o extrato do Itaú em PDF, o CSV do Nubank (conta e cartão), a fatura do cartão Nubank em PDF, as faturas dos cartões Itaú e BTG em planilha e, em PDF, o extrato e a fatura do Mercado Pago e a fatura do Itaú.'
     );
     this.name = 'FormatoNaoReconhecido';
   }

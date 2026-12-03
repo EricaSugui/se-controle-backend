@@ -4,6 +4,7 @@
 // descartados e nunca saem daqui.
 
 import { dataIso, ehLinhaDeSaldo, extrairDataOriginal, finalDaConta, valorEmCentavos } from './normalizar';
+import { nomeProvavel } from './titular';
 import type { LeituraExtrato, LinhaExtrato, LinhaIlegivel } from './tipos';
 
 const SECAO_LANCAMENTOS = /^\[LAN[CÇ]AMENTOS RECENTES\]$/i;
@@ -23,6 +24,7 @@ export function lerItauTxt(texto: string): LeituraExtrato {
   let totalSaldos = 0;
   let periodo: LeituraExtrato['periodo'] = null;
   let finalConta: string | null = null;
+  let titular: string | null = null;
 
   let naSecao = false;
   let colunas: Record<string, number> | null = null;
@@ -45,6 +47,8 @@ export function lerItauTxt(texto: string): LeituraExtrato {
         const inicio = dataIso(campos[1] ?? '');
         const fim = dataIso(campos[2] ?? '');
         if (inicio && fim) periodo = { inicio, fim };
+      } else if (rotulo === 'CLIENTE') {
+        titular = nomeProvavel(campos[1]);
       } else if (rotulo === 'CONTA') {
         finalConta = finalDaConta(campos[1]);
       }
@@ -93,6 +97,7 @@ export function lerItauTxt(texto: string): LeituraExtrato {
 
   return {
     formato: 'itau_txt',
+    titular,
     periodo,
     conta: { banco: '0341', finalConta },
     linhas,

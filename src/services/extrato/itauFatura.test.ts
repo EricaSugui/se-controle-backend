@@ -29,7 +29,9 @@ describe('lerExtrato: fatura do cartão Itaú (.xlsx)', () => {
   it('lê os lançamentos e ignora o rodapé, sem marcar como ilegível', () => {
     expect(lido.linhas).toHaveLength(6);
     expect(lido.ilegiveis).toHaveLength(0);
-    expect(JSON.stringify(lido)).not.toContain('FULANA DE TAL');
+    const { titular, ...semTitular } = lido;
+    expect(titular).toBe('FULANA DE TAL');
+    expect(JSON.stringify(semTitular)).not.toContain('FULANA DE TAL');
   });
 
   it('compra é saída (negativa) e crédito é entrada (positivo)', () => {

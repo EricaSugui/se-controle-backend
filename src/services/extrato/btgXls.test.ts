@@ -61,7 +61,9 @@ describe('lerExtrato: Excel do BTG', () => {
   it('ignora cabeçalho repetido, saldos diários e rodapé', () => {
     expect(lido.totalSaldos).toBe(3);
     expect(lido.linhas).toHaveLength(6);
-    const tudo = JSON.stringify(lido);
+    const { titular, ...semTitular } = lido;
+    expect(titular).toBe('FULANA DE TAL');
+    const tudo = JSON.stringify(semTitular);
     expect(tudo).not.toContain('FULANA DE TAL');
     expect(tudo).not.toContain('000.000.000-00');
     expect(tudo).not.toContain('Ouvidoria');

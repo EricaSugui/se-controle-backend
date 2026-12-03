@@ -26,6 +26,8 @@ export async function autenticar(req: Request, res: Response, next: NextFunction
   }
 
   (req as any).usuario = rows[0];
+  // o e-mail confirmado do login (o de pessoas é um dado do cadastro, editável)
+  (req as any).emailDoLogin = user.email;
   next();
 }
 

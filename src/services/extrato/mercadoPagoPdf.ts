@@ -14,6 +14,7 @@
 
 import { valorEmCentavos } from './normalizar';
 import type { ItemPdf } from './pdf';
+import { nomeAcimaDe } from './titular';
 import type { LeituraExtrato, LinhaExtrato, LinhaIlegivel } from './tipos';
 
 const DATA_CURTA = /^(\d{2})\/(\d{2})$/;
@@ -175,6 +176,7 @@ export function lerMercadoPagoPdf(itens: ItemPdf[]): LeituraExtrato {
   const finalMaisComum = [...finais.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
   return {
     formato: 'mercadopago_pdf',
+    titular: nomeAcimaDe(itens, /^Emitida em:/),
     periodo: datas.length ? { inicio: datas[0], fim: datas[datas.length - 1] } : null,
     conta: { banco: '323', finalConta: finalMaisComum },
     linhas,

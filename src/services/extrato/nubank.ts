@@ -35,7 +35,7 @@ export function ehNubankCsv(texto: string): boolean {
 }
 
 /** Separa uma linha de CSV com vírgula, respeitando aspas ("a, b" e ""). */
-function camposCsv(linha: string): string[] {
+export function camposCsv(linha: string): string[] {
   const campos: string[] = [];
   let atual = '';
   let entreAspas = false;
