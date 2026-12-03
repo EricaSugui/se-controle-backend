@@ -10,6 +10,7 @@ import { autenticar } from '../middleware/auth';
 import { lerExtratoArquivo, FormatoNaoReconhecido, FORMATOS_FATURA, PdfComSenha } from '../services/extrato';
 import { acessoConta } from '../services/extrato/acessoConta';
 import { importarExtrato } from '../services/extrato/importar';
+import { nomeConfere } from '../services/extrato/titular';
 import { listarMovimentos, type Filtro } from '../services/extrato/revisao';
 
 const router = Router();
@@ -27,7 +28,7 @@ router.post('/', autenticar, async (req, res, next) => {
     const pessoaId = (req as any).usuario.id;
     // senha: só para abrir PDF protegido, em memória; nunca gravada nem logada
     // nome_arquivo ainda pode vir (app antigo), mas não é lido nem gravado
-    const { cartao_conta_id, nome_arquivo, conteudo_base64, senha } = req.body ?? {};
+    const { cartao_conta_id, nome_arquivo, conteudo_base64, senha, confirmar_titular } = req.body ?? {};
     if (senha !== undefined && senha !== null && (typeof senha !== 'string' || senha.length > 200)) {
       return res.status(400).json({ erro: 'senha inválida' });
     }
@@ -71,6 +72,19 @@ router.post('/', autenticar, async (req, res, next) => {
       return res.status(400).json({ erro: 'Este arquivo é um extrato de conta. Escolha a conta corrente correspondente.', codigo: 'conta_incompativel' });
     }
 
+    // arquivo trocado? pergunta antes de gravar (hoje não dá para excluir uma importação)
+    if (lido.titular && confirmar_titular !== true && acesso.conta.titular_id) {
+      const { rows } = await pool.query('SELECT nome FROM pessoas WHERE id = $1', [acesso.conta.titular_id]);
+      const nome: string = rows[0]?.nome ?? '';
+      if (!nomeConfere(lido.titular, nome)) {
+        return res.status(409).json({
+          erro: `O nome no arquivo não parece ser o de ${nome.trim().split(/\s+/)[0]}, titular desta conta. Confira se escolheu a conta e o arquivo certos.`,
+          codigo: 'titular_diferente',
+          titulo: 'O arquivo é desta conta?',
+        });
+      }
+    }
+
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
@@ -103,10 +117,11 @@ router.get('/', autenticar, async (req, res, next) => {
               ie.total_lidas, ie.total_novas, ie.total_ja_vistas, ie.total_ja_resolvidas,
               ie.total_saldos, ie.total_ilegiveis, ie.created_at,
               ie.fatura_vencimento::text AS fatura_vencimento, ie.fatura_total, cc.tipo AS conta_tipo,
+              -- cada pendente conta só no lote que o trouxe: reenvios e arquivos que se
+              -- sobrepõem não inflam a soma
               (SELECT count(*)::int
-                 FROM importacao_movimentos im
-                 JOIN movimentos_bancarios mb ON mb.id = im.movimento_id
-                WHERE im.importacao_id = ie.id
+                 FROM movimentos_bancarios mb
+                WHERE mb.primeira_importacao_id = ie.id
                   AND mb.compra_id IS NULL AND mb.receita_id IS NULL AND mb.motivo_sem_lancamento IS NULL
               ) AS pendentes
          FROM importacoes_extrato ie

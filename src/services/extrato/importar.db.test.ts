@@ -8,6 +8,8 @@
 import { Client } from 'pg';
 import { lerExtrato } from './index';
 import { importarExtrato } from './importar';
+import { atribuirChaves } from './normalizar';
+import type { ExtratoLido } from './tipos';
 
 const URL = process.env.TESTE_DB_URL;
 const descrever = URL ? describe : describe.skip;
@@ -74,6 +76,49 @@ descrever('importarExtrato (banco real)', () => {
     ]);
     // o texto bruto da linha não é gravado (minimização)
     expect(linhas[0].linha_original).toBeNull();
+  });
+
+  // o que o leitor do PDF do Itaú entrega: favorecido por extenso, sem a descrição curta do OFX
+  const pdfItau = (linhas: { data: string; centavos: number; nome: string }[]): ExtratoLido => ({
+    formato: 'itau_pdf', periodo: null, conta: { banco: '0341', finalConta: '1234' }, totalSaldos: 0, ilegiveis: [],
+    linhas: atribuirChaves(linhas.map((l) => ({
+      dataLancamento: l.data, dataOriginal: null, valorCentavos: l.centavos, descricao: l.nome,
+      acao: 'Pix enviado', contraparte: l.nome, tipoBanco: null, fitid: null, linhaOriginal: l.nome,
+    }))),
+  });
+  const PIX = ofx([
+    { data: '20260820', valor: '-35.00', fitid: 'f-maria', memo: 'PIX TRANSF MARIA S20/08' },
+    { data: '20260820', valor: '-35.00', fitid: 'f-joao', memo: 'PIX TRANSF JOAO PE20/08' },
+  ]);
+  const PIX_PDF = pdfItau([
+    { data: '2026-08-20', centavos: -3500, nome: 'JOAO PEREIRA' },
+    { data: '2026-08-20', centavos: -3500, nome: 'MARIA SOUZA' },
+    { data: '2026-08-20', centavos: -3500, nome: 'ANA LIMA' },
+  ]);
+  const importarPdf = () => importarExtrato(db, { pessoaId, cartaoContaId: contaId, lido: PIX_PDF });
+
+  it('Itaú: OFX e depois o PDF do mesmo dia não duplica, nem ao reimportar o PDF', async () => {
+    await importar(PIX);
+    expect((await importarPdf()).importacao).toMatchObject({ total_novas: 1, total_ja_vistas: 2 });
+    expect((await importarPdf()).importacao).toMatchObject({ total_novas: 0, total_ja_vistas: 3 });
+    const porFitid = Object.fromEntries((await movimentos()).map((m) => [m.fitid, m.contraparte]));
+    expect(porFitid['f-joao']).toBe('JOAO PEREIRA');
+    expect(porFitid['f-maria']).toBe('MARIA SOUZA');
+    expect(await movimentos()).toHaveLength(3);
+  });
+
+  it('Itaú: PDF e depois o OFX não duplica, e o OFX completa o identificador', async () => {
+    await importarPdf();
+    expect((await importar(PIX)).importacao).toMatchObject({ total_novas: 0, total_ja_vistas: 2 });
+    expect((await importar(PIX)).importacao).toMatchObject({ total_novas: 0, total_ja_vistas: 2 });
+    expect(await movimentos()).toHaveLength(3);
+  });
+
+  it('o nome do cabeçalho do arquivo não é gravado', async () => {
+    const lido = { ...lerExtrato(ofx([PADARIA])), titular: 'NOME SECRETO DO ARQUIVO' };
+    const resumo = await importarExtrato(db, { pessoaId, cartaoContaId: contaId, lido });
+    const lote = (await db.query('SELECT * FROM importacoes_extrato WHERE id = $1', [resumo.importacao.id])).rows;
+    expect(JSON.stringify([resumo, lote, await movimentos()])).not.toContain('SECRETO');
   });
 
   it('mesmo arquivo de novo: nada novo, a linha aparece nos dois lotes', async () => {

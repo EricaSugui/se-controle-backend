@@ -133,7 +133,8 @@ export function chaveMemoria(
   linha: { descricao: string; acao: string | null; contraparte: string | null },
   banco: string | null
 ): string {
-  if (banco === '0260' && linha.contraparte) {
+  // Nubank e Mercado Pago: o tipo é longo e cortaria o nome de quem recebeu ou pagou
+  if ((banco === '0260' || banco === '323') && linha.contraparte) {
     return `${linha.acao ?? ''} ${linha.contraparte}`
       .normalize('NFD')
       .replace(/[̀-ͯ]/g, '')

@@ -2,6 +2,7 @@ import express from 'express';
 import cors from 'cors';
 
 import healthRouter from './routes/health';
+import adminRouter from './routes/admin';
 import pessoasRouter from './routes/pessoas';
 import casasRouter from './routes/casas';
 import casaPessoasRouter from './routes/casaPessoas';
@@ -76,6 +77,7 @@ app.use('/comprovantes', comprovantesRouter);
 app.use('/fiscal', fiscalRouter);
 app.use('/movimentos-bancarios', movimentosBancariosRouter);
 app.use('/cotacoes', cotacoesRouter);
+app.use('/admin', adminRouter);
 
 app.use((err: Error & { status?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
   console.error(err);

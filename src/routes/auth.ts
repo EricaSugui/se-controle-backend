@@ -39,8 +39,11 @@ router.post('/vincular', async (req, res, next) => {
     if (existente.length > 0) return res.status(409).json({ erro: 'Este usuário já está vinculado a uma pessoa' });
 
     const { rows } = await pool.query(
-      `UPDATE pessoas SET supabase_user_id = $1 WHERE id = $2 AND supabase_user_id IS NULL RETURNING *`,
-      [user.id, pessoa_id]
+      // só o cadastro com o e-mail do próprio login: sem isso, uma conta nova
+      // assumiria qualquer pessoa sem login informando o número dela
+      `UPDATE pessoas SET supabase_user_id = $1
+        WHERE id = $2 AND supabase_user_id IS NULL AND lower(email) = lower($3) RETURNING *`,
+      [user.id, pessoa_id, user.email ?? null]
     );
 
     if (rows.length === 0) return res.status(404).json({ erro: 'Pessoa não encontrada ou já vinculada a outro usuário' });
