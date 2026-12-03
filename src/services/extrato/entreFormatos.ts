@@ -1,7 +1,8 @@
 // O PDF do Itaú não traz a descrição curta do TXT e do OFX ("PIX TRANSF Erica
 // A27/11"), nem identificador. Entre ele e os outros dois, a mesma linha é
 // reconhecida por conta, data e valor; o nome decide quando há mais de uma.
-// O mesmo vale entre a fatura em PDF e a em planilha (aqui, também a parcela).
+// O mesmo vale entre a fatura em PDF e a em planilha (aqui, também a parcela),
+// e entre a fatura do Nubank em PDF e em CSV.
 
 import type { FormatoExtrato } from './tipos';
 
@@ -10,6 +11,10 @@ export type Candidato = { id: number; data: string; centavos: number; texto: str
 
 /** Com que formatos já importados a linha deste formato pode se encontrar. */
 export function formatosParceiros(formato: FormatoExtrato, banco: string | null): FormatoExtrato[] {
+  if (banco === '0260') {
+    if (formato === 'nubank_cartao_pdf') return ['nubank_cartao_csv'];
+    return formato === 'nubank_cartao_csv' ? ['nubank_cartao_pdf'] : [];
+  }
   if (banco !== '0341') return [];
   if (formato === 'itau_fatura_pdf') return ['itau_fatura'];
   if (formato === 'itau_fatura') return ['itau_fatura_pdf'];

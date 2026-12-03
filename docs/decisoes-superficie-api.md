@@ -201,7 +201,7 @@ desde 2026-11-28. Plano no workspace: `docs/planos/importacao-extrato-p4a.md`.
   leitura; do nome do arquivo saem as sequências de 11+ dígitos (CPF).
 - **Leitura no back**, a partir dos bytes (o front manda base64; o parser
   JSON da rota aceita 2 MB). Formatos detectados pelo conteúdo: OFX, TXT do
-  Itaú, Excel do BTG, CSV do Nubank (conta e cartão), fatura do Itaú (`.xlsx`), fatura do BTG
+  Itaú, Excel do BTG, CSV do Nubank (conta e cartão), fatura do cartão Nubank (PDF), fatura do Itaú (`.xlsx`), fatura do BTG
   (`.xlsx`/`.ods`), extrato da conta do Itaú e do Mercado Pago e fatura do
   cartão Mercado Pago (PDF, via `pdfjs-dist`, que exige Node >= 22.13). PDF com senha: a senha vem no POST, é usada só em
   memória e nunca gravada (`pdf_com_senha`, `senha_incorreta`). Planilha com

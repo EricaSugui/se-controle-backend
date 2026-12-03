@@ -430,7 +430,7 @@ schemas:
         example: 3
       formato:
         type: string
-        enum: [ofx, itau_txt, btg_xls, nubank_csv, itau_fatura, btg_fatura, mercadopago_pdf]
+        enum: [ofx, itau_txt, btg_xls, nubank_csv, itau_fatura, btg_fatura, mercadopago_pdf, mp_conta_pdf, itau_pdf, itau_fatura_pdf, nubank_cartao_csv, nubank_cartao_pdf]
         example: itau_txt
       nome_arquivo:
         type: string

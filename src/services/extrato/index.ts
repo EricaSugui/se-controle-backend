@@ -15,6 +15,7 @@ import { ehMercadoPagoContaPdf, lerMercadoPagoContaPdf } from './mercadoPagoCont
 import { ehMercadoPagoPdf, lerMercadoPagoPdf } from './mercadoPagoPdf';
 import { ehNubankCsv, lerNubankCsv } from './nubank';
 import { ehNubankCartaoCsv, lerNubankCartaoCsv } from './nubankCartao';
+import { ehNubankFaturaPdf, lerNubankFaturaPdf } from './nubankFaturaPdf';
 import { ehOfx, lerOfx } from './ofx';
 import { FormatoNaoReconhecido, type ExtratoLido, type LeituraExtrato } from './tipos';
 
@@ -60,9 +61,10 @@ export async function lerExtratoArquivo(bytes: Buffer, opcoes: { senha?: string 
     { reconhece: ehItauFaturaPdf, ler: lerItauFaturaPdf },
     { reconhece: ehMercadoPagoContaPdf, ler: lerMercadoPagoContaPdf },
     { reconhece: ehMercadoPagoPdf, ler: lerMercadoPagoPdf },
+    { reconhece: ehNubankFaturaPdf, ler: lerNubankFaturaPdf },
   ].find((l) => l.reconhece(itens))?.ler;
   if (!leitor) {
-    throw new FormatoNaoReconhecido('Por enquanto, o Tenência lê em PDF o extrato da conta e a fatura do cartão do Itaú e do Mercado Pago.');
+    throw new FormatoNaoReconhecido('Por enquanto, o Tenência lê em PDF o extrato da conta e a fatura do cartão do Itaú e do Mercado Pago, além da fatura do cartão Nubank.');
   }
   const leitura = leitor(itens);
   return { ...leitura, linhas: atribuirChaves(leitura.linhas) };
