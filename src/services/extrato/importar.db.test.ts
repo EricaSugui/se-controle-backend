@@ -114,6 +114,13 @@ descrever('importarExtrato (banco real)', () => {
     expect(await movimentos()).toHaveLength(3);
   });
 
+  it('o nome do cabeçalho do arquivo não é gravado', async () => {
+    const lido = { ...lerExtrato(ofx([PADARIA])), titular: 'NOME SECRETO DO ARQUIVO' };
+    const resumo = await importarExtrato(db, { pessoaId, cartaoContaId: contaId, lido });
+    const lote = (await db.query('SELECT * FROM importacoes_extrato WHERE id = $1', [resumo.importacao.id])).rows;
+    expect(JSON.stringify([resumo, lote, await movimentos()])).not.toContain('SECRETO');
+  });
+
   it('mesmo arquivo de novo: nada novo, a linha aparece nos dois lotes', async () => {
     await importar(ofx([PADARIA, AGUA]));
     const { importacao } = await importar(ofx([PADARIA, AGUA]));

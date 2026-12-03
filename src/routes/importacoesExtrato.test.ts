@@ -57,6 +57,7 @@ describe('POST /importacoes-extrato', () => {
   beforeEach(() => {
     query.mockReset();
     importar.mockReset();
+    connect.mockReset();
     client = { query: jest.fn().mockResolvedValue({}), release: jest.fn() };
     connect.mockResolvedValue(client);
   });
@@ -67,6 +68,27 @@ describe('POST /importacoes-extrato', () => {
     await post({ body, usuario }, res, next);
     return { res, next };
   }
+
+  // TXT do Itaú com o nome no cabeçalho
+  const TXT = 'CLIENTE;FULANA SOUZA\nCONTA;0001234-5\n\n[LANÇAMENTOS RECENTES]\nDATA;AÇÃO;IMPACTO;DESCRIÇÃO;TIPO;VALOR ASSINADO;SALDO\n2026-08-05;Pix enviado;CAFE;PIX CAFE05/08;PIX;-7,00;\n';
+
+  it('nome do arquivo diferente do titular: pergunta antes de gravar', async () => {
+    query.mockResolvedValueOnce(conta()).mockResolvedValueOnce({ rows: [{ nome: 'Beltrano Lima' }] });
+    const { res } = await enviar({ cartao_conta_id: 3, conteudo_base64: base64(TXT) });
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ codigo: 'titular_diferente', erro: expect.stringContaining('Beltrano') }));
+    expect(JSON.stringify(res.json.mock.calls)).not.toContain('FULANA');
+    expect(importar).not.toHaveBeenCalled();
+  });
+
+  it('nome que confere, ou confirmado pela pessoa, importa', async () => {
+    importar.mockResolvedValue({ importacao: {}, avisos: [] });
+    query.mockResolvedValueOnce(conta()).mockResolvedValueOnce({ rows: [{ nome: 'Fulana' }] });
+    expect((await enviar({ cartao_conta_id: 3, conteudo_base64: base64(TXT) })).res.status).toHaveBeenCalledWith(201);
+    query.mockResolvedValueOnce(conta());
+    expect((await enviar({ cartao_conta_id: 3, conteudo_base64: base64(TXT), confirmar_titular: true })).res.status).toHaveBeenCalledWith(201);
+    expect(importar).toHaveBeenCalledTimes(2);
+  });
 
   it('exige conta e conteúdo', async () => {
     const { res } = await enviar({ cartao_conta_id: 3 });

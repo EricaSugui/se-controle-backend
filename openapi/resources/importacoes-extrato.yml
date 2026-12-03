@@ -5,7 +5,10 @@ paths:
       summary: Importa um extrato de conta corrente ou uma fatura de cartão
       description: >
         Lê o arquivo no back (OFX, TXT do Itaú, Excel .xls do BTG, CSV do
-        Nubank, fatura dos cartões Itaú ou BTG em .xlsx ou .ods, ou fatura do Mercado Pago em PDF; detectado pelo conteúdo) e
+        Nubank, fatura dos cartões Itaú ou BTG em .xlsx ou .ods, fatura do
+        cartão Nubank em CSV, fatura do Itaú ou do Mercado Pago em PDF, ou
+        extrato da conta do Itaú ou do Mercado Pago em PDF; detectado pelo
+        conteúdo) e
         grava cada movimento uma vez por conta. Reimportar um período
         sobreposto não duplica: a linha já vista mantém a decisão e tem os
         campos vazios completados (ex.: o TXT do Itaú traz ação e favorecido
@@ -53,6 +56,16 @@ paths:
             application/json:
               schema:
                 $ref: "../components/common-schemas.yml#/schemas/Erro"
+        "409":
+          description: >
+            O nome no cabeçalho do arquivo não confere com o do titular da conta
+            (`codigo: titular_diferente`, com `titulo`). Nada é gravado;
+            repetir o envio com `confirmar_titular: true` importa. O nome do
+            arquivo não é gravado nem devolvido.
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
         "413":
           description: Arquivo acima de 1 MB
           content:
@@ -85,7 +98,9 @@ paths:
                           example: Itaú
                         pendentes:
                           type: integer
-                          description: Linhas do lote sem decisão.
+                          description: >
+                            Linhas sem decisão que este lote trouxe pela primeira vez
+                            (a soma dos lotes é o total, sem contar reenvios).
                           example: 12
         "401":
           $ref: "../components/responses.yml#/responses/NaoAutenticado"
@@ -400,6 +415,9 @@ schemas:
         description: >
           Só para PDF protegido (fatura do Mercado Pago). Usada para abrir o
           arquivo em memória; nunca é gravada nem registrada.
+      confirmar_titular:
+        type: boolean
+        description: Importa mesmo com o nome do arquivo diferente do titular da conta.
 
   ImportacaoExtrato:
     type: object

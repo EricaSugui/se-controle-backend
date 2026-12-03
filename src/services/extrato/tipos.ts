@@ -49,6 +49,8 @@ export type LeituraExtrato = {
   /** Código do banco e final da conta, para conferir a conta escolhida. */
   conta: { banco: string | null; finalConta: string | null };
   linhas: LinhaExtrato[];
+  /** Nome no cabeçalho do arquivo, quando há. Só para a conferência (titular.ts): nunca é gravado. */
+  titular?: string | null;
   /** Linhas de saldo descartadas (não são movimentos). */
   totalSaldos: number;
   ilegiveis: LinhaIlegivel[];

@@ -11,6 +11,7 @@
 import { anoDaData } from './mercadoPagoPdf';
 import { valorEmCentavos } from './normalizar';
 import type { ItemPdf } from './pdf';
+import { nomeAoLado } from './titular';
 import type { LeituraExtrato, LinhaExtrato, LinhaIlegivel } from './tipos';
 
 const DATA_CURTA = /^(\d{2})\/(\d{2})$/;
@@ -127,6 +128,7 @@ export function lerItauFaturaPdf(itens: ItemPdf[]): LeituraExtrato {
   const datas = linhas.map((l) => l.dataLancamento).sort();
   return {
     formato: 'itau_fatura_pdf',
+    titular: nomeAoLado(itens, /^Titular$/),
     periodo: datas.length ? { inicio: datas[0], fim: datas[datas.length - 1] } : null,
     conta: { banco: '0341', finalConta: finalCartao },
     linhas,

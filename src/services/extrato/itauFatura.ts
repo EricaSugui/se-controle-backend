@@ -7,6 +7,7 @@
 // Parcela: a data é a da compra original, e "Parcela 5 de 12" entra na chave.
 
 import { valorEmCentavos } from './normalizar';
+import { nomeNaPlanilha } from './titular';
 import { dataDaCelula, lerAba, rotulo, type Celula } from './planilha';
 import type { LeituraExtrato, LinhaExtrato, LinhaIlegivel } from './tipos';
 
@@ -113,6 +114,7 @@ export function lerItauFatura(_texto: string, bytes: Buffer): LeituraExtrato {
   const datas = linhas.map((l) => l.dataLancamento).sort();
   return {
     formato: 'itau_fatura',
+    titular: nomeNaPlanilha(planilha, 'NOME'),
     // período = das compras listadas (as parcelas trazem a data original)
     periodo: datas.length ? { inicio: datas[0], fim: datas[datas.length - 1] } : null,
     conta: { banco: '0341', finalConta: finalCartao },

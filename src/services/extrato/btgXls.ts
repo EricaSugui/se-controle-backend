@@ -4,6 +4,7 @@
 // por posição fixa; só as linhas com data e hora viram movimento.
 
 import { dataIso, ehLinhaDeSaldo, finalDaConta, valorEmCentavos } from './normalizar';
+import { nomeNaPlanilha } from './titular';
 import { lerAba, rotulo, type Celula } from './planilha';
 import type { LeituraExtrato, LinhaExtrato, LinhaIlegivel } from './tipos';
 
@@ -101,6 +102,7 @@ export function lerBtgXls(_texto: string, bytes: Buffer): LeituraExtrato {
 
   return {
     formato: 'btg_xls',
+    titular: nomeNaPlanilha(planilha, 'CLIENTE'),
     periodo,
     conta: { banco: '208', finalConta },
     linhas,

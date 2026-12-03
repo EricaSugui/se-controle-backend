@@ -262,7 +262,9 @@ describe('lerExtrato: TXT do Itaú', () => {
   });
 
   it('não guarda nada do cabeçalho pessoal', () => {
-    const tudo = JSON.stringify(lido);
+    const { titular, ...semTitular } = lido;
+    expect(titular).toBe('FULANA DE TAL');
+    const tudo = JSON.stringify(semTitular);
     expect(tudo).not.toContain('FULANA DE TAL');
     expect(tudo).not.toContain('00000000000000');
     expect(lido.conta).toEqual({ banco: '0341', finalConta: '2345' });

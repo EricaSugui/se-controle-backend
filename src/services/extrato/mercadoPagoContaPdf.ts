@@ -9,6 +9,7 @@
 
 import { dataIso, finalDaConta, valorEmCentavos } from './normalizar';
 import type { ItemPdf } from './pdf';
+import { nomeAcimaDe } from './titular';
 import type { LeituraExtrato, LinhaExtrato, LinhaIlegivel } from './tipos';
 
 export const BANCO_MERCADO_PAGO = '323';
@@ -124,6 +125,7 @@ export function lerMercadoPagoContaPdf(itens: ItemPdf[]): LeituraExtrato {
 
   return {
     formato: 'mp_conta_pdf',
+    titular: nomeAcimaDe(itens, /^CPF/),
     periodo,
     conta: { banco: BANCO_MERCADO_PAGO, finalConta: finalDaConta(aoLado(itens, /^Conta:$/)?.texto) },
     linhas,

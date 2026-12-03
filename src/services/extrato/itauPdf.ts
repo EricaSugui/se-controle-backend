@@ -9,6 +9,7 @@
 // e o OFX trazem não está no PDF: ver entreFormatos.ts.
 
 import { finalDaConta, valorEmCentavos } from './normalizar';
+import { nomeAcimaDe } from './titular';
 import type { ItemPdf } from './pdf';
 import type { LeituraExtrato, LinhaExtrato, LinhaIlegivel } from './tipos';
 
@@ -113,6 +114,7 @@ export function lerItauPdf(itens: ItemPdf[]): LeituraExtrato {
   const conta = itens.map((i) => i.texto.match(/^conta:\s*([\d.-]+)/i)).find(Boolean);
   return {
     formato: 'itau_pdf',
+    titular: nomeAcimaDe(itens, /^CPF:/),
     periodo: m ? { inicio: `${m[3]}-${m[2]}-${m[1]}`, fim: `${m[6]}-${m[5]}-${m[4]}` } : null,
     conta: { banco: '0341', finalConta: finalDaConta(conta?.[1]) },
     linhas,
