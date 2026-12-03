@@ -24,6 +24,30 @@ interface Dashboard {
   casas: DashboardCasa[];
 }
 
+type LinhaDeRateio = { casa_id: number; compra_id: number; valor: string | number; pessoa_id: number; percentual: string | number | null };
+
+/** Por casa: quanto está em despesas com rateio próprio e quanto disso é meu. */
+export function partesDoRateioProprio(linhas: LinhaDeRateio[], pessoaId: number) {
+  const compras = new Map<number, LinhaDeRateio[]>();
+  for (const l of linhas) compras.set(l.compra_id, [...(compras.get(l.compra_id) ?? []), l]);
+
+  const porCasa = new Map<number, { total: number; minha: number }>();
+  for (const pagadores of compras.values()) {
+    // mesma regra do acerto: sem percentual, divide o que falta até 100
+    const explicito = pagadores.reduce((s, p) => s + Number(p.percentual ?? 0), 0);
+    const semPercentual = pagadores.filter((p) => p.percentual === null).length;
+    const cada = semPercentual > 0 ? Math.max(0, 100 - explicito) / semPercentual : 0;
+    const soma = explicito + cada * semPercentual;
+    if (soma <= 0) continue;
+    const eu = pagadores.find((p) => p.pessoa_id === pessoaId);
+    const meu = eu ? Number(eu.percentual ?? cada) / soma : 0;
+    const valor = Number(pagadores[0].valor);
+    const atual = porCasa.get(pagadores[0].casa_id) ?? { total: 0, minha: 0 };
+    porCasa.set(pagadores[0].casa_id, { total: atual.total + valor, minha: atual.minha + valor * meu });
+  }
+  return porCasa;
+}
+
 export async function calcularResumo(
   competencia: string,
   pessoaId: number,
@@ -67,6 +91,22 @@ export async function calcularResumo(
   const receitasPorCasa: Record<number, number> = {};
   receitasRows.forEach((row: any) => { receitasPorCasa[row.casa_id] = Number(row.total); });
 
+  // despesas com rateio próprio: a minha parte nelas é a da compra, não o
+  // percentual da casa
+  const { rows: rateioRows } = await db.query(
+    eixo === 'competencia'
+      ? `SELECT c.casa_id, c.id AS compra_id, sum(p.valor) AS valor, cp.pessoa_id, cp.percentual
+           FROM compras c JOIN parcelas p ON p.compra_id = c.id JOIN compra_pagadores cp ON cp.compra_id = c.id
+          WHERE c.competencia = $1 AND c.casa_id = ANY($2::int[])
+          GROUP BY c.casa_id, c.id, cp.pessoa_id, cp.percentual`
+      : `SELECT x.casa_id, x.compra_id, sum(x.valor) AS valor, cp.pessoa_id, cp.percentual
+           FROM parcelas_com_caixa x JOIN compra_pagadores cp ON cp.compra_id = x.compra_id
+          WHERE x.data_caixa >= $1 AND x.data_caixa < $2 AND x.casa_id = ANY($3::int[])
+          GROUP BY x.casa_id, x.compra_id, cp.pessoa_id, cp.percentual`,
+    [...gastosParams, casasRows.map((c: any) => c.id)]
+  );
+  const rateios = partesDoRateioProprio(rateioRows, pessoaId);
+
   const casas: DashboardCasa[] = [];
   let minhaParteTotal = 0;
   const minhaPartePorMoeda: Record<string, number> = {};
@@ -83,7 +123,8 @@ export async function calcularResumo(
       [casa.id, competencia, pessoaId]
     );
     const percentual = percentualRows.length > 0 ? Number(percentualRows[0].percentual) : 100;
-    const minhaParte = gastosCasa * (percentual / 100);
+    const rateio = rateios.get(casa.id) ?? { total: 0, minha: 0 };
+    const minhaParte = (gastosCasa - rateio.total) * (percentual / 100) + rateio.minha;
 
     casas.push({
       id: casa.id,

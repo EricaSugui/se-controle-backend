@@ -10,9 +10,15 @@ const orNull = (value: unknown) => (value === undefined ? null : value);
 
 const SELECT_SEM_TOKEN = 'id, email, convidado_por_id, casa_id, papel, status, expires_at, created_at, tipo';
 
-async function nomePessoaDisponivel(client: any, nomePreferido: string, usuarioId: string): Promise<string> {
+// O nome só precisa ser único dentro da casa: se já houver alguém com ele lá,
+// ganha um sufixo, para as duas pessoas não se confundirem nas listas.
+async function nomePessoaDisponivel(client: any, nomePreferido: string, usuarioId: string, casaId: number | null): Promise<string> {
   const nome = (nomePreferido.trim() || usuarioId).slice(0, 100);
-  const { rows } = await client.query('SELECT 1 FROM pessoas WHERE nome = $1 LIMIT 1', [nome]);
+  const { rows } = await client.query(
+    `SELECT 1 FROM casa_pessoas cp JOIN pessoas p ON p.id = cp.pessoa_id
+      WHERE cp.casa_id = $1 AND lower(p.nome) = lower($2) LIMIT 1`,
+    [casaId, nome]
+  );
   if (rows.length === 0) return nome;
 
   const sufixo = ' (' + usuarioId.slice(0, 8) + ')';
@@ -255,7 +261,7 @@ router.patch('/token/:token/aceitar', async (req, res, next) => {
         pessoa = rows[0];
       } else {
         const nomeInformado = typeof req.body.nome === 'string' ? req.body.nome.trim() : '';
-        const nome = await nomePessoaDisponivel(client, nomeInformado || supabaseUser.email, supabaseUser.id);
+        const nome = await nomePessoaDisponivel(client, nomeInformado || supabaseUser.email, supabaseUser.id, convite.casa_id ?? null);
         const { rows } = await client.query(
           `INSERT INTO pessoas (nome, email, supabase_user_id)
            VALUES ($1, $2, $3)
@@ -443,7 +449,7 @@ router.post('/', autenticar, async (req, res, next) => {
             `INSERT INTO pessoas (nome, email, supabase_user_id)
              VALUES ($1, $2, $3)
              RETURNING id`,
-            [await nomePessoaDisponivel(client, usuarioAuth.nome || email, usuarioAuth.id), email, usuarioAuth.id]
+            [await nomePessoaDisponivel(client, usuarioAuth.nome || email, usuarioAuth.id, casa_id ?? null), email, usuarioAuth.id]
           );
           destinatarioPessoaId = rows[0].id;
         }

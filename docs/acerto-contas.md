@@ -114,3 +114,16 @@ cancelamento gera ajuste de estorno para o próximo acerto.
   acerto.
 - `compra_pagadores` com percentuais que não somam 100; os percentuais são
   normalizados e o acerto registra um aviso.
+
+## Quem paga por despesa e pessoa sem login (contrato 3.22.0)
+
+A despesa aceita `pagadores` no POST e no PUT: o rateio dela vale acima do
+combinado da casa, no acerto e na "minha parte" do resumo. Caso de uso: uma
+compra feita para alguém que vai pagar de volta; o pagamento entra em
+"Registrar pagamento". Quem não usa o app entra na casa só com o nome
+(`POST /casas/{casaId}/pessoas/sem-login`) e fica fora do combinado de
+custeio. `/auth/vincular` só associa um login ao cadastro com o mesmo e-mail.
+
+A escrita em `/compras/{id}/pagadores` segue a regra do PUT da compra: só quem lançou ou administra a
+casa, nunca depois de um acerto confirmado. O nome da pessoa não precisa mais ser único no sistema
+(migration 020), só dentro da casa.
