@@ -348,6 +348,51 @@ paths:
         "503":
           $ref: "#/responses/ComprovantesIndisponiveis"
 
+  comprovantes-recursos:
+    get:
+      tags: [Comprovantes]
+      summary: O que este ambiente oferece a quem pergunta
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: >
+            `leitura` é true quando o ambiente lê notas e o e-mail do login está
+            liberado (AZURE_DI_LIBERADOS).
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  leitura:
+                    type: boolean
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+
+  comprovantes-ler:
+    post:
+      tags: [Comprovantes]
+      summary: Ler a nota (OCR) e salvar o que for achado nos campos vazios
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/parameters/ComprovanteId"
+      responses:
+        "200":
+          description: O comprovante, com a leitura a conferir
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/Comprovante"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          description: Conta não liberada (leitura_nao_liberada) ou comprovante enviado por outra pessoa
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "503":
+          description: Leitura indisponível neste ambiente
+
 parameters:
   ComprovanteId:
     name: id
