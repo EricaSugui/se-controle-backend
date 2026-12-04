@@ -27,7 +27,7 @@ O app deriva tudo client-side:
 
 - **Por categoria da casa**: soma das linhas do mês agrupando por
   categoria.
-- **Por pessoa**: soma agrupando por pessoa ("gastos da Malu").
+- **Por pessoa**: soma agrupando por pessoa ("gastos da filha do meio casada").
 - **Drill-down categoria × pessoa**: as linhas cruas de uma categoria
   ("dentro de Educação, quem gasta o quê").
 - **Evolução mensal**: mesma agregação, série pelos `mes` do intervalo.
