@@ -71,6 +71,10 @@ interface Share {
 // de arredondamento pelo método do maior resto — a soma das partes é sempre
 // exatamente o valor rateado.
 function ratear(valorCents: number, shares: Share[]): Map<number, number> {
+  // estorno: rateia como a despesa e inverte o sinal, para o centavo que
+  // sobrou ir para a mesma pessoa e o estorno total zerar
+  if (valorCents < 0) return new Map([...ratear(-valorCents, shares)].map(([id, cents]) => [id, -cents]));
+
   const brutos = shares.map((s) => (valorCents * s.percentual) / 100);
   const pisos = brutos.map((b) => Math.floor(b));
   let sobra = valorCents - pisos.reduce((soma, p) => soma + p, 0);

@@ -117,7 +117,9 @@ paths:
         (o que o usuário decidiu para a mesma descrição, com alternativas
         quando as decisões diferem), pagamento de fatura, transferência para a
         própria titular ou vinda de investimento, candidato único, e juros e
-        IOF em "Impostos e taxas". Nada é decidido sem a pessoa.
+        IOF em "Impostos e taxas". Nada é decidido sem a pessoa. Nas entradas, os
+        estornos já registrados só vêm em `candidatos` para o app que envia
+        `estorno` no cabeçalho `X-App-Suporta`.
       security:
         - bearerAuth: []
       parameters:
@@ -146,13 +148,79 @@ paths:
         "404":
           $ref: "../components/responses.yml#/responses/NaoEncontrado"
 
+  movimentos-bancarios-id-compras-para-estorno:
+    get:
+      tags: [Importação de Extrato]
+      summary: "De qual compra?: despesas que comportam o valor que voltou"
+      description: >
+        Só para linha de entrada. Até 20 despesas em reais dos últimos 400 dias,
+        que a pessoa lançou ou administra, com saldo a estornar suficiente ou com
+        um estorno desse valor ainda sem linha do banco (`estornos_iguais`, para a
+        tela perguntar se é aquele em vez de criar outro). Essas vêm primeiro;
+        depois as de nome parecido, mesmo valor e mesmo meio.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+        - name: busca
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Trecho da descrição.
+      responses:
+        "200":
+          description: Despesas candidatas
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id: { type: integer }
+                    data: { type: string, format: date }
+                    descricao: { type: string, nullable: true }
+                    casa_nome: { type: string }
+                    categoria_nome: { type: string, nullable: true }
+                    total_parcelas: { type: integer }
+                    valor: { type: number }
+                    estornado: { type: number }
+                    mesmo_valor: { type: boolean }
+                    cabe_outro: { type: boolean, description: "Ainda comporta um novo estorno desse valor." }
+                    estornos_iguais:
+                      type: array
+                      description: Estornos desta despesa com o valor da linha e sem linha do banco; liga-se por compra_id.
+                      items:
+                        type: object
+                        properties:
+                          id: { type: integer }
+                          data: { type: string, format: date }
+                          cartao_conta_nome: { type: string, nullable: true }
+                    mesmo_meio: { type: boolean }
+                    nome_parecido: { type: boolean }
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+
   movimentos-bancarios-id-decisao:
     put:
       tags: [Importação de Extrato]
       summary: Decide o que uma linha do extrato é
       description: >
-        Exatamente um entre `compra_id` (saída), `receita_id` (entrada) ou
-        `motivo` (não é gasto nem receita). Substitui a decisão anterior.
+        Exatamente um entre `compra_id` (saída; numa entrada, só um estorno já
+        registrado), `receita_id` (entrada), `estorno_de` (entrada: cria o
+        estorno daquela compra, no mês e na fatura da linha),
+        `estorno_a_identificar` (entrada: abate na casa e categoria escolhidas,
+        sem compra) ou `motivo` (não é gasto nem receita). Substitui a decisão
+        anterior; as duas de estorno exigem a linha pendente.
         "Criar despesa" é POST /compras seguido deste PUT. Valor diferente do
         extrato não bloqueia e volta em `avisos`. 409 se a compra ou receita
         já estiver vinculada a outra linha. Titular da conta ou quem a
@@ -232,6 +300,16 @@ schemas:
           compra não tiver essa parcela.
       receita_id:
         type: integer
+      estorno_de:
+        type: integer
+        description: Compra estornada; só em entrada pendente.
+      estorno_a_identificar:
+        type: object
+        description: Estorno de compra ainda não identificada; só em entrada pendente.
+        required: [casa_id, categoria_id]
+        properties:
+          casa_id: { type: integer }
+          categoria_id: { type: integer }
       motivo:
         type: string
         enum: [fatura, transferencia, estorno, outro]

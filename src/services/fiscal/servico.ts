@@ -157,6 +157,7 @@ export async function revisao(db: Consulta, pessoaId: number, f: FiltroRevisao) 
        LEFT JOIN pessoas pe ON pe.id = c.pessoa_id
        LEFT JOIN pessoas be ON be.id = c.beneficiario_id
       WHERE c.casa_id = $1 AND c.data BETWEEN $3 AND $4${filtro}
+        AND c.estorno_de_id IS NULL AND NOT c.estorno_a_identificar
         AND (c.fiscal_status IS NOT NULL OR EXISTS (
               SELECT 1 FROM categorias_naturezas_fiscais l JOIN naturezas_fiscais n ON n.id = l.natureza_fiscal_id
                WHERE l.categoria_id = c.categoria_id AND n.pais = $2 AND n.ativo))

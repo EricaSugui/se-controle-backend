@@ -19,10 +19,17 @@ export class ErroMoeda extends Error {
  * `X-App-Suporta: moeda-por-casa`. Quem não diz (versão antiga) não vê as casas
  * que não são em reais, para não mostrar "R$" num valor em dólar.
  */
-export function clienteSuportaMoedaPorCasa(req: { header: (nome: string) => string | string[] | undefined }): boolean {
+export function clienteSuportaMoedaPorCasa(req: PedidoComCabecalho): boolean {
+  return clienteSuporta(req, 'moeda-por-casa');
+}
+
+type PedidoComCabecalho = { header: (nome: string) => string | string[] | undefined };
+
+/** O app lista no cabeçalho `X-App-Suporta` (separado por vírgula) o que ele sabe tratar. */
+export function clienteSuporta(req: PedidoComCabecalho, recurso: string): boolean {
   const valor = req.header('x-app-suporta') ?? '';
   const cabecalho = Array.isArray(valor) ? valor.join(',') : valor;
-  return cabecalho.split(',').map((t) => t.trim()).includes('moeda-por-casa');
+  return cabecalho.split(',').map((t) => t.trim()).includes(recurso);
 }
 
 /** Moeda da casa, ou null se a casa não existe. */

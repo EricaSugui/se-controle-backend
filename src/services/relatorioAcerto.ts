@@ -2,6 +2,7 @@ import { PoolClient } from 'pg';
 import PDFDocument from 'pdfkit';
 import pool from '../db';
 import { calcularAcerto, AcertoContas } from './acertoContas';
+import { temEstornoAtivo } from './estorno';
 
 export type ParticipanteTotal = {
   pessoa_id?: number;
@@ -437,6 +438,9 @@ export async function cancelarCompra(
       const compra = rows[0];
       if (compra.status === 'cancelada') {
         throw Object.assign(new Error('Compra já está cancelada'), { status: 409 });
+      }
+      if (await temEstornoAtivo(client, compraId)) {
+        throw Object.assign(new Error('A despesa tem estorno: exclua o estorno antes'), { status: 409 });
       }
 
       if (!compra.participou) {
