@@ -109,7 +109,15 @@ const COLUNAS_MOVIMENTO = `
   CASE WHEN mb.compra_id IS NOT NULL OR mb.receita_id IS NOT NULL OR mb.motivo_sem_lancamento IS NOT NULL
        THEN 'resolvido' ELSE 'pendente' END AS status`;
 
-export async function listarMovimentos(db: Consulta, pessoaId: number, importacaoId: number, filtro: Filtro) {
+export async function listarMovimentos(
+  db: Consulta,
+  pessoaId: number,
+  importacaoId: number,
+  filtro: Filtro,
+  // false para o app anterior ao estorno: ele trata todo candidato de entrada
+  // como receita e mandaria o id da compra em receita_id
+  { estornoNasEntradas = true }: { estornoNasEntradas?: boolean } = {}
+) {
   const lote = await lerLote(db, pessoaId, importacaoId);
   if (!lote) return null;
   const { titular_nome, ...importacao } = lote;
@@ -201,7 +209,7 @@ export async function listarMovimentos(db: Consulta, pessoaId: number, importaca
       ...base,
       decisao: null,
       sugestoes: sugerir(m, meus, memorias.get(m.chave_memoria) ?? [], titular_nome, categoriaTaxas, ehCartao, valoresParcelados),
-      candidatos: meus,
+      candidatos: estornoNasEntradas || Number(m.valor) < 0 ? meus : meus.filter((c) => c.tipo !== 'compra'),
     };
   });
 

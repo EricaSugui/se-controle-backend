@@ -117,7 +117,9 @@ paths:
         (o que o usuário decidiu para a mesma descrição, com alternativas
         quando as decisões diferem), pagamento de fatura, transferência para a
         própria titular ou vinda de investimento, candidato único, e juros e
-        IOF em "Impostos e taxas". Nada é decidido sem a pessoa.
+        IOF em "Impostos e taxas". Nada é decidido sem a pessoa. Nas entradas, os
+        estornos já registrados só vêm em `candidatos` para o app que envia
+        `estorno` no cabeçalho `X-App-Suporta`.
       security:
         - bearerAuth: []
       parameters:

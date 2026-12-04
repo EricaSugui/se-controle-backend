@@ -105,6 +105,9 @@ importada, quando vem dela) e copia quem paga; sem rateio próprio, grava nela o
 combinado do mês da compra original. Totais, fatura, projeção e acerto já somam
 parcelas; o rateio de valor negativo espelha o positivo, para o estorno total
 zerar. Enquanto houver estorno ativo, a compra não se edita nem se exclui.
+Nas entradas do extrato, o estorno já registrado só aparece como candidato para
+o app que envia `estorno` em `X-App-Suporta` (o anterior mandaria o id da compra
+como receita).
 Ainda não: compra em outra moeda, estorno sem compra identificada e
 cancelamento de parcelas restantes.
 

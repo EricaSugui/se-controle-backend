@@ -143,6 +143,8 @@ descrever('estorno (banco real)', () => {
     const linha = await linhaDo(lote.id);
     expect(linha.candidatos).toEqual([expect.objectContaining({ tipo: 'compra', id: estorno.id })]);
     expect(linha.sugestoes[0]).toMatchObject({ origem: 'candidato', id: estorno.id });
+    const antigo = await listarMovimentos(db, ana, lote.id, 'todos', { estornoNasEntradas: false });
+    expect(antigo!.movimentos[0].candidatos).toEqual([]);
     await expect(registrarDecisao(db, ana, linha.id, { compra_id: alvo })).rejects.toMatchObject({ status: 400 });
     await registrarDecisao(db, ana, linha.id, { compra_id: estorno.id });
     await desfazerDecisao(db, ana, linha.id);

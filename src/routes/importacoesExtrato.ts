@@ -12,6 +12,7 @@ import { acessoConta } from '../services/extrato/acessoConta';
 import { importarExtrato } from '../services/extrato/importar';
 import { nomeConfere } from '../services/extrato/titular';
 import { listarMovimentos, type Filtro } from '../services/extrato/revisao';
+import { clienteSuporta } from '../services/moedaDaCasa';
 
 const router = Router();
 
@@ -149,7 +150,9 @@ router.get('/:id/movimentos', autenticar, async (req, res, next) => {
       return res.status(400).json({ erro: "filtro deve ser 'todos', 'pendentes' ou 'resolvidos'" });
     }
 
-    const revisao = await listarMovimentos(pool, pessoaId, importacaoId, filtro);
+    const revisao = await listarMovimentos(pool, pessoaId, importacaoId, filtro, {
+      estornoNasEntradas: clienteSuporta(req, 'estorno'),
+    });
     if (!revisao) return res.status(404).json({ erro: 'Importação não encontrada' });
     res.json(revisao);
   } catch (err) {
