@@ -2,7 +2,7 @@
 // Testado com o Itaú; deve servir ao Nubank, que também exporta OFX, mas só
 // conta como suportado depois de testado com um arquivo real.
 
-import { dataIso, ehLinhaDeSaldo, extrairDataOriginal, finalDaConta, valorEmCentavos } from './normalizar';
+import { dataIso, ehLinhaDeSaldo, extrairDataOriginal, finalDaConta, saldosPorDia, valorEmCentavos } from './normalizar';
 import { BANCO_NUBANK, separarDescricaoNubank } from './nubank';
 import type { LeituraExtrato, LinhaExtrato, LinhaIlegivel } from './tipos';
 
@@ -31,6 +31,7 @@ export function lerOfx(texto: string): LeituraExtrato {
   const linhas: LinhaExtrato[] = [];
   const ilegiveis: LinhaIlegivel[] = [];
   let totalSaldos = 0;
+  const saldos: Parameters<typeof saldosPorDia>[0] = [];
 
   const banco = tag(texto, 'BANKID');
   const blocos = texto.match(/<STMTTRN>[\s\S]*?(?=<\/STMTTRN>|<STMTTRN>|<\/BANKTRANLIST>)/gi) ?? [];
@@ -44,6 +45,11 @@ export function lerOfx(texto: string): LeituraExtrato {
 
     if (ehLinhaDeSaldo(descricao)) {
       totalSaldos++;
+      saldos.push({
+        data: dataTexto ? dataIso(dataTexto) : null,
+        centavos: valorTexto ? valorEmCentavos(valorTexto) : null,
+        anterior: /ANTERIOR/i.test(descricao),
+      });
       return;
     }
 
@@ -75,6 +81,15 @@ export function lerOfx(texto: string): LeituraExtrato {
     });
   });
 
+  // No Itaú o LEDGERBAL é o saldo do momento da exportação, não o do fim do
+  // período: só as linhas de saldo valem. No Nubank, o LEDGERBAL fecha.
+  if (banco === BANCO_NUBANK) {
+    const final = texto.match(/<LEDGERBAL>[\s\S]*?(?=<\/LEDGERBAL>|<AVAILBAL>|<\/STMTRS>|$)/i)?.[0] ?? '';
+    const data = tag(final, 'DTASOF');
+    const valor = tag(final, 'BALAMT');
+    saldos.push({ data: data ? dataIso(data) : null, centavos: valor ? valorEmCentavos(valor) : null });
+  }
+
   const inicio = tag(texto, 'DTSTART');
   const fim = tag(texto, 'DTEND');
   const periodoInicio = inicio ? dataIso(inicio) : null;
@@ -86,6 +101,7 @@ export function lerOfx(texto: string): LeituraExtrato {
     conta: { banco, finalConta: finalDaConta(tag(texto, 'ACCTID')) },
     linhas,
     totalSaldos,
+    saldos: saldosPorDia(saldos),
     ilegiveis,
   };
 }

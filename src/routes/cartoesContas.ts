@@ -2,6 +2,10 @@ import { Router } from 'express';
 import pool from '../db';
 import { autenticar } from '../middleware/auth';
 import { ehNumeroValido } from '../utils/numero';
+import { hojeNoFuso } from '../utils/fuso';
+import { conferirSaldo } from '../services/conferenciaSaldo';
+import { acessoConta } from '../services/extrato/acessoConta';
+import { valorEmCentavos } from '../services/extrato/normalizar';
 
 const router = Router();
 const orNull = (value: unknown) => (value === undefined ? null : value);
@@ -321,5 +325,28 @@ async function setAtivo(req: any, res: any, next: any, ativo: boolean) {
 
 router.patch('/:id/ativar', autenticar, (req, res, next) => setAtivo(req, res, next, true));
 router.patch('/:id/desativar', autenticar, (req, res, next) => setAtivo(req, res, next, false));
+
+// Conferência com o saldo do banco, digitado pela pessoa. Só o titular e quem
+// gerencia a conta, mesmo que o saldo seja compartilhado com a casa.
+router.get('/:id/conferencia-saldo', autenticar, async (req, res, next) => {
+  try {
+    const usuario = (req as any).usuario;
+    const contaId = Number(req.params.id);
+    if (!Number.isInteger(contaId)) return res.status(400).json({ erro: 'id inválido' });
+    const acesso = await acessoConta(pool, usuario.id, contaId);
+    if (!acesso) return res.status(404).json({ erro: 'Conta não encontrada' });
+    if (acesso.conta.tipo === 'credito') return res.status(400).json({ erro: 'Cartão de crédito não tem saldo para conferir.' });
+
+    const { data, saldo } = req.query;
+    const hoje = hojeNoFuso(usuario.fuso_horario);
+    if (!ehDataValida(data) || data > hoje) return res.status(400).json({ erro: 'data deve estar no formato AAAA-MM-DD e não pode ser futura' });
+    const centavos = typeof saldo === 'string' ? valorEmCentavos(saldo) : null;
+    if (centavos === null) return res.status(400).json({ erro: 'saldo deve ser um número' });
+
+    res.json(await conferirSaldo(pool, contaId, { data, centavos }, hoje));
+  } catch (err) {
+    next(err);
+  }
+});
 
 export default router;

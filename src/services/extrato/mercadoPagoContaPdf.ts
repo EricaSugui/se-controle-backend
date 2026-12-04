@@ -7,7 +7,7 @@
 // da linha da data. O cabeçalho tem nome, CPF e conta: nada disso sai daqui,
 // só os 4 últimos dígitos da conta.
 
-import { dataIso, finalDaConta, valorEmCentavos } from './normalizar';
+import { dataIso, finalDaConta, saldosPorDia, valorEmCentavos } from './normalizar';
 import type { ItemPdf } from './pdf';
 import { nomeAcimaDe } from './titular';
 import type { LeituraExtrato, LinhaExtrato, LinhaIlegivel } from './tipos';
@@ -53,6 +53,7 @@ export function lerMercadoPagoContaPdf(itens: ItemPdf[]): LeituraExtrato {
 
   const paginas = [...new Set(itens.map((i) => i.pagina))].sort((a, b) => a - b);
   let posicao = 0;
+  const saldos: Parameters<typeof saldosPorDia>[0] = [];
 
   for (const pagina of paginas) {
     const daPagina = itens.filter((i) => i.pagina === pagina);
@@ -93,6 +94,9 @@ export function lerMercadoPagoContaPdf(itens: ItemPdf[]): LeituraExtrato {
         continue;
       }
 
+      // o saldo à direita; em ordem de data, o último do dia é o do fim do dia
+      saldos.push({ data: dataLancamento, centavos: centavosDe(valores[1].texto) });
+
       linhas.push({
         dataLancamento,
         dataOriginal: null,
@@ -130,6 +134,7 @@ export function lerMercadoPagoContaPdf(itens: ItemPdf[]): LeituraExtrato {
     conta: { banco: BANCO_MERCADO_PAGO, finalConta: finalDaConta(aoLado(itens, /^Conta:$/)?.texto) },
     linhas,
     totalSaldos: 0,
+    saldos: saldosPorDia(saldos),
     ilegiveis,
   };
 }

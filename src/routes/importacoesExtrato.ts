@@ -11,7 +11,9 @@ import { lerExtratoArquivo, FormatoNaoReconhecido, FORMATOS_FATURA, PdfComSenha 
 import { acessoConta } from '../services/extrato/acessoConta';
 import { importarExtrato } from '../services/extrato/importar';
 import { nomeConfere } from '../services/extrato/titular';
-import { listarMovimentos, type Filtro } from '../services/extrato/revisao';
+import { lerLote, listarMovimentos, type Filtro } from '../services/extrato/revisao';
+import { conferirSaldo } from '../services/conferenciaSaldo';
+import { hojeNoFuso } from '../utils/fuso';
 import { clienteSuporta } from '../services/moedaDaCasa';
 
 const router = Router();
@@ -155,6 +157,36 @@ router.get('/:id/movimentos', autenticar, async (req, res, next) => {
     });
     if (!revisao) return res.status(404).json({ erro: 'Importação não encontrada' });
     res.json(revisao);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Conferência no último dia com saldo que o arquivo deste lote informou.
+router.get('/:id/conferencia-saldo', autenticar, async (req, res, next) => {
+  try {
+    const usuario = (req as any).usuario;
+    const importacaoId = Number(req.params.id);
+    if (!Number.isInteger(importacaoId)) return res.status(400).json({ erro: 'id inválido' });
+    const lote = await lerLote(pool, usuario.id, importacaoId);
+    if (!lote) return res.status(404).json({ erro: 'Importação não encontrada' });
+
+    const semConferencia = (motivo: 'fatura' | 'arquivo_sem_saldo') =>
+      res.json({ cartao_conta_id: lote.cartao_conta_id, conferencia: null, motivo });
+    if (lote.conta_tipo === 'credito') return semConferencia('fatura');
+
+    const { rows } = await pool.query(
+      `SELECT s->>'data' AS data, (s->>'centavos')::bigint AS centavos
+         FROM importacoes_extrato i, jsonb_array_elements(i.saldos) s
+        WHERE i.id = $1 ORDER BY s->>'data' DESC LIMIT 1`,
+      [importacaoId]
+    );
+    if (rows.length === 0) return semConferencia('arquivo_sem_saldo');
+
+    const conferencia = await conferirSaldo(
+      pool, lote.cartao_conta_id, { data: rows[0].data, centavos: Number(rows[0].centavos) }, hojeNoFuso(usuario.fuso_horario)
+    );
+    res.json({ cartao_conta_id: lote.cartao_conta_id, conferencia, motivo: null });
   } catch (err) {
     next(err);
   }

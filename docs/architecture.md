@@ -122,6 +122,20 @@ original.
 
 Ainda não: compra em outra moeda.
 
+## Conferência com o saldo do banco
+
+`services/conferenciaSaldo.ts`, só leitura. Os leitores de extrato devolvem o
+saldo no fim de cada dia (`saldos`), guardado no lote
+(`importacoes_extrato.saldos`). Itaú usa as linhas de saldo (o `LEDGERBAL` é o
+do momento da exportação); Nubank OFX usa o `LEDGERBAL`; Nubank CSV não traz;
+OFX de outros bancos não foi conferido e é ignorado.
+
+Saldo do Tenência = saldo-base + receitas, débitos diretos e faturas (no
+vencimento) posteriores à data do saldo-base. A diferença (banco − Tenência) se
+divide em linhas sem efeito, faturas, lançamentos sem linha, linha e lançamento
+que não se anulam no período, e o resto sem explicação. Só o titular e quem
+gerencia a conta.
+
 ## Testes e desenvolvimento
 
 - **TDD é a prática preferencial para código novo e mudanças relevantes**:
