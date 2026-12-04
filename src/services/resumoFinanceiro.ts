@@ -72,7 +72,7 @@ export async function calcularResumo(
   const gastosQuery = eixo === 'competencia'
     ? `SELECT c.casa_id, COALESCE(SUM(p.valor), 0) AS total
        FROM compras c JOIN parcelas p ON p.compra_id = c.id
-       WHERE c.competencia = $1 GROUP BY c.casa_id`
+       WHERE c.competencia = $1 AND c.status = 'ativa' GROUP BY c.casa_id`
     : `SELECT casa_id, COALESCE(SUM(valor), 0) AS total
        FROM parcelas_com_caixa WHERE data_caixa >= $1 AND data_caixa < $2 GROUP BY casa_id`;
   const gastosParams = eixo === 'competencia'
@@ -97,7 +97,7 @@ export async function calcularResumo(
     eixo === 'competencia'
       ? `SELECT c.casa_id, c.id AS compra_id, sum(p.valor) AS valor, cp.pessoa_id, cp.percentual
            FROM compras c JOIN parcelas p ON p.compra_id = c.id JOIN compra_pagadores cp ON cp.compra_id = c.id
-          WHERE c.competencia = $1 AND c.casa_id = ANY($2::int[])
+          WHERE c.competencia = $1 AND c.status = 'ativa' AND c.casa_id = ANY($2::int[])
           GROUP BY c.casa_id, c.id, cp.pessoa_id, cp.percentual`
       : `SELECT x.casa_id, x.compra_id, sum(x.valor) AS valor, cp.pessoa_id, cp.percentual
            FROM parcelas_com_caixa x JOIN compra_pagadores cp ON cp.compra_id = x.compra_id

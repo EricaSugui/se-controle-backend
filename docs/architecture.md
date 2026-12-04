@@ -62,6 +62,12 @@ relatório confirmado.
 Se uma compra já incluída em um relatório for cancelada, o backend registra um
 estorno para o próximo acerto em vez de alterar o snapshot histórico.
 
+A compra cancelada assim continua no banco (status cancelada), mas não existe
+para listas, totais, projeções, conferência e extrato: a view
+`parcelas_com_caixa` só traz compras ativas, e toda consulta direta a
+`compras` que lista ou soma precisa filtrar `status = 'ativa'`. Ao cancelar, a
+linha do extrato e o comprovante ligados a ela são soltos, como na exclusão.
+
 ## Convites
 
 `POST /convites` decide o tipo do convite consultando o Supabase Auth. Se o

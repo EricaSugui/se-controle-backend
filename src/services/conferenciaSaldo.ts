@@ -136,7 +136,7 @@ async function lancamentosDaConta(db: Consulta, contaId: number, de: string, ate
             'Fatura ' || cc.nome || ' (' || f.mes_referencia || ')'
        FROM faturas f
        JOIN cartoes_contas cc ON cc.id = f.cartao_conta_id
-       JOIN parcelas p ON p.fatura_id = f.id
+       JOIN parcelas_com_caixa p ON p.fatura_id = f.id
       WHERE cc.conta_debito_id = $1 AND f.data_vencimento > $2 AND f.data_vencimento <= $3
       GROUP BY f.id, f.data_vencimento, f.mes_referencia, cc.nome
      HAVING SUM(p.valor) <> 0

@@ -50,7 +50,7 @@ export async function calcularRelatorioGastos(
        JOIN parcelas par ON par.compra_id = c.id
        JOIN categorias cat ON cat.id = c.categoria_id
        JOIN pessoas p ON p.id = c.pessoa_id
-       WHERE c.casa_id = $1 AND c.competencia = ANY($2)
+       WHERE c.casa_id = $1 AND c.status = 'ativa' AND c.competencia = ANY($2)
        GROUP BY c.competencia, c.categoria_id, cat.nome, cat.icone, cat.cor, c.pessoa_id, p.nome`,
       [casaId, competencias]
     ));
