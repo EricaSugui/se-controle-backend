@@ -136,6 +136,25 @@ descrever('estorno (banco real)', () => {
     await expect(registrarDecisao(db, ana, linha.id, { estorno_de: outra })).rejects.toMatchObject({ status: 409 });
   });
 
+  it('de qual compra: aponta o estorno igual já registrado, mesmo fora da janela de dias', async () => {
+    const parcial = await compra(100);
+    const antes = await registrarEstorno(db, ana, { compraId: parcial, centavos: 4000, data: '2026-08-01' });
+    const total = await compra(40, '2026-07-06', 'Outra loja');
+    const inteiro = await registrarEstorno(db, ana, { compraId: total, centavos: 4000, data: '2026-08-02' });
+    const lote = await importarFatura();
+    const linha = await linhaDo(lote.id);
+    expect(linha.candidatos).toEqual([]);
+    const opcoes = await comprasParaEstorno(db, ana, linha.id, null);
+    expect(opcoes.find((o) => o.id === parcial)).toMatchObject({ cabe_outro: true, estornos_iguais: [expect.objectContaining({ id: antes.id, data: '2026-08-01' })] });
+    // estornada por inteiro: continua na lista, só para ligar ao que existe
+    expect(opcoes.find((o) => o.id === total)).toMatchObject({ cabe_outro: false, estornos_iguais: [expect.objectContaining({ id: inteiro.id })] });
+
+    await registrarDecisao(db, ana, linha.id, { compra_id: antes.id });
+    await desfazerDecisao(db, ana, linha.id);
+    await registrarDecisao(db, ana, linha.id, { compra_id: inteiro.id });
+    expect((await linhaDo(lote.id)).decisao.compra_id).toBe(inteiro.id);
+  });
+
   it('estorno já registrado aparece como candidato da linha; despesa comum não liga a entrada', async () => {
     const alvo = await compra(100);
     const estorno = await registrarEstorno(db, ana, { compraId: alvo, centavos: 4000, data: '2026-09-10' });

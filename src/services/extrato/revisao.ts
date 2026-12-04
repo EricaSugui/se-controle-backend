@@ -865,8 +865,10 @@ async function criarEstornoDaLinha(db: Consulta, pessoaId: number, movimentoId: 
 const JANELA_ESTORNO_DIAS = 400;
 
 /**
- * "De qual compra?": despesas que ainda comportam o valor que voltou. As do
- * mesmo valor, do mesmo meio e com nome parecido vêm primeiro.
+ * "De qual compra?": despesas que ainda comportam o valor que voltou, ou que já
+ * têm um estorno desse valor esperando a linha do banco (`estornos_iguais`: sem
+ * perguntar, um segundo estorno igual seria criado). Essas vêm primeiro; depois
+ * as de nome parecido, mesmo valor e mesmo meio.
  */
 export async function comprasParaEstorno(db: Consulta, pessoaId: number, movimentoId: number, busca: string | null) {
   const movimento = await lerMovimento(db, pessoaId, movimentoId);
@@ -883,7 +885,14 @@ export async function comprasParaEstorno(db: Consulta, pessoaId: number, movimen
               ca.nome AS casa_nome, cat.nome AS categoria_nome,
               (SELECT sum(p.valor) FROM parcelas p WHERE p.compra_id = c.id) AS valor,
               (SELECT p.valor FROM parcelas p WHERE p.compra_id = c.id ORDER BY p.numero_parcela LIMIT 1) AS valor_parcela,
-              ${ESTORNADO_EXPR} AS estornado
+              ${ESTORNADO_EXPR} AS estornado,
+              (SELECT coalesce(json_agg(json_build_object('id', e.id, 'data', e.data::text, 'cartao_conta_nome', ec.nome)
+                                        ORDER BY e.data, e.id), '[]')
+                 FROM compras e
+                 LEFT JOIN cartoes_contas ec ON ec.id = e.cartao_conta_id
+                WHERE e.estorno_de_id = c.id AND e.status = 'ativa'
+                  AND (SELECT round(sum(p.valor) * 100) FROM parcelas p WHERE p.compra_id = e.id) = -$5::int
+                  AND NOT EXISTS (SELECT 1 FROM movimentos_bancarios mb WHERE mb.compra_id = e.id)) AS estornos_iguais
          FROM compras c
          JOIN casas ca ON ca.id = c.casa_id
          JOIN casa_pessoas cp ON cp.casa_id = c.casa_id AND cp.pessoa_id = $1
@@ -892,7 +901,7 @@ export async function comprasParaEstorno(db: Consulta, pessoaId: number, movimen
           AND (c.lancado_por_id = $1 OR cp.papel = 'admin')
           AND c.data <= $2::date AND c.data >= $2::date - $3::int
           AND ($4::text IS NULL OR c.descricao ILIKE '%' || $4 || '%')
-     ) x WHERE round((x.valor - x.estornado) * 100) >= $5`,
+     ) x WHERE round((x.valor - x.estornado) * 100) >= $5::int OR json_array_length(x.estornos_iguais) > 0`,
     [pessoaId, linha[0].data, JANELA_ESTORNO_DIAS, busca, alvo]
   );
 
@@ -917,7 +926,9 @@ export async function comprasParaEstorno(db: Consulta, pessoaId: number, movimen
         mesmo_valor: mesmoValor,
         mesmo_meio: mesmoMeio,
         nome_parecido: nomeParecido,
-        pontos: (nomeParecido ? 4 : 0) + (mesmoValor ? 2 : 0) + (mesmoMeio ? 1 : 0),
+        estornos_iguais: r.estornos_iguais as { id: number; data: string; cartao_conta_nome: string | null }[],
+        cabe_outro: centavos(r.valor) - centavos(r.estornado) >= alvo,
+        pontos: (r.estornos_iguais.length > 0 ? 8 : 0) + (nomeParecido ? 4 : 0) + (mesmoValor ? 2 : 0) + (mesmoMeio ? 1 : 0),
       };
     })
     .sort((a, b) => b.pontos - a.pontos || b.data.localeCompare(a.data) || b.id - a.id)

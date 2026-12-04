@@ -154,8 +154,10 @@ paths:
       summary: "De qual compra?: despesas que comportam o valor que voltou"
       description: >
         Só para linha de entrada. Até 20 despesas em reais dos últimos 400 dias,
-        que a pessoa lançou ou administra, com saldo a estornar suficiente. Vêm
-        primeiro as de nome parecido, mesmo valor e mesmo meio.
+        que a pessoa lançou ou administra, com saldo a estornar suficiente ou com
+        um estorno desse valor ainda sem linha do banco (`estornos_iguais`, para a
+        tela perguntar se é aquele em vez de criar outro). Essas vêm primeiro;
+        depois as de nome parecido, mesmo valor e mesmo meio.
       security:
         - bearerAuth: []
       parameters:
@@ -189,6 +191,16 @@ paths:
                     valor: { type: number }
                     estornado: { type: number }
                     mesmo_valor: { type: boolean }
+                    cabe_outro: { type: boolean, description: "Ainda comporta um novo estorno desse valor." }
+                    estornos_iguais:
+                      type: array
+                      description: Estornos desta despesa com o valor da linha e sem linha do banco; liga-se por compra_id.
+                      items:
+                        type: object
+                        properties:
+                          id: { type: integer }
+                          data: { type: string, format: date }
+                          cartao_conta_nome: { type: string, nullable: true }
                     mesmo_meio: { type: boolean }
                     nome_parecido: { type: boolean }
         "400":
