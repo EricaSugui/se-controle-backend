@@ -108,8 +108,19 @@ zerar. Enquanto houver estorno ativo, a compra não se edita nem se exclui.
 Nas entradas do extrato, o estorno já registrado só aparece como candidato para
 o app que envia `estorno` em `X-App-Suporta` (o anterior mandaria o id da compra
 como receita).
-Ainda não: compra em outra moeda, estorno sem compra identificada e
-cancelamento de parcelas restantes.
+**A identificar** (`estorno_a_identificar`): o dinheiro voltou e não se sabe de
+qual compra; abate na casa e categoria escolhidas, pelo combinado do mês, e ao
+ser ligado herda os dados da compra (já acertado, só dentro da mesma casa e sem
+mudar a divisão). Todo teste de "é estorno?" usa `ehEstornoSql`.
+
+**Parcelas canceladas** (a loja parou de cobrar): fora de acerto, saem da compra
+e ficam em `parcelas_canceladas_detalhe` para o desfazer. O acerto é um saldo
+corrente sobre todas as compras, então a que já entrou num confirmado não muda:
+nasce um estorno (`estorno_de_parcelas`) com um valor negativo na fatura ou data
+de cada parcela. Na importação da fatura, a parcela continua casando pelo total
+original.
+
+Ainda não: compra em outra moeda.
 
 ## Testes e desenvolvimento
 

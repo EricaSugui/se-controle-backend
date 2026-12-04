@@ -11,7 +11,7 @@ async function impedimento(pessoaId: number, compraId: string): Promise<{ status
     `SELECT c.casa_id,
             (c.lancado_por_id = $2 OR cp.papel = 'admin') AS pode,
             EXISTS (SELECT 1 FROM acerto_despesas a WHERE a.origem_id = c.id) AS em_acerto,
-            (c.estorno_de_id IS NOT NULL
+            (c.estorno_de_id IS NOT NULL OR c.estorno_a_identificar
              OR EXISTS (SELECT 1 FROM compras e WHERE e.estorno_de_id = c.id AND e.status = 'ativa')) AS com_estorno
        FROM compras c JOIN casa_pessoas cp ON cp.casa_id = c.casa_id AND cp.pessoa_id = $2
       WHERE c.id = $1`,

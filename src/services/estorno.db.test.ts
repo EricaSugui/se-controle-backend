@@ -7,8 +7,10 @@ import { Client } from 'pg';
 import { faturaItauSintetica, type LinhaFaturaSintetica } from './extrato/faturaSintetica';
 import { lerExtrato } from './extrato';
 import { importarExtrato } from './extrato/importar';
-import { comprasParaEstorno, desfazerDecisao, listarMovimentos, registrarDecisao } from './extrato/revisao';
-import { estornosDaCompra, registrarEstorno, temEstornoAtivo } from './estorno';
+import { comprasParaEstorno, comprasParaIdentificar, desfazerDecisao, listarMovimentos, registrarDecisao } from './extrato/revisao';
+import {
+  cancelarParcelas, desfazerCancelamentoDeParcelas, estornosDaCompra, identificarEstorno, registrarEstorno, temEstornoAtivo,
+} from './estorno';
 
 const URL = process.env.TESTE_DB_URL;
 const descrever = URL ? describe : describe.skip;
@@ -168,5 +170,109 @@ descrever('estorno (banco real)', () => {
     await registrarDecisao(db, ana, linha.id, { compra_id: estorno.id });
     await desfazerDecisao(db, ana, linha.id);
     expect((await linhaDo(lote.id)).candidatos).toHaveLength(1);
+  });
+
+  const linhaDe = (id: number) => um('SELECT * FROM compras WHERE id = $1', [id]);
+  const parcelasDe = async (id: number) =>
+    (await db.query(
+      'SELECT numero_parcela AS n, valor, data_propria::text AS data FROM parcelas WHERE compra_id = $1 ORDER BY numero_parcela',
+      [id]
+    )).rows.map((p) => [p.n, Number(p.valor), p.data]);
+  const parcelada = async (quantidade = 4) => {
+    const id = await compra(25);
+    for (let n = 2; n <= quantidade; n++) {
+      await db.query('INSERT INTO parcelas (compra_id, numero_parcela, valor, data_propria) VALUES ($1, $2, 25, $3)', [
+        id, n, `2026-${String(6 + n).padStart(2, '0')}-05`,
+      ]);
+    }
+    await db.query('UPDATE compras SET total_parcelas = $2 WHERE id = $1', [id, quantidade]);
+    return id;
+  };
+  const acertar = async (compraId: number, daCasa = casaId) => {
+    const { id } = await um(
+      `INSERT INTO acertos (casa_id, confirmado_por_id, confirmado_em, moeda, precisao_moeda, nome_casa_snapshot, nome_arquivo_base, idempotency_key)
+       VALUES ($1, $2, now(), 'BRL', 2, 'Casa', 'casa', $3) RETURNING id`,
+      [daCasa, ana, `chave-${compraId}`]
+    );
+    await db.query(
+      `INSERT INTO acerto_despesas (acerto_id, origem_id, descricao_snapshot, data, competencia, valor, pessoa_id, nome_pessoa_snapshot, modo_acerto)
+       VALUES ($1, $2, 'x', '2026-07-05', 'JUL-26', 1, $3, 'Ana', 'competencia')`,
+      [id, compraId, ana]
+    );
+  };
+
+  it('a identificar: abate na casa e categoria escolhidas e, ao ligar, herda a compra', async () => {
+    const outraCasa = (await um('INSERT INTO casas (nome) VALUES ($1) RETURNING id', [`Outra ${Date.now()}`])).id;
+    await db.query(`INSERT INTO casa_pessoas (casa_id, pessoa_id, papel) VALUES ($1, $2, 'admin')`, [outraCasa, ana]);
+    const outraCategoria = (await um('INSERT INTO categorias (nome) VALUES ($1) RETURNING id', [`Outra ${Date.now()}`])).id;
+    const alvo = await compra(100);
+    await db.query('INSERT INTO compra_pagadores (compra_id, pessoa_id, percentual) VALUES ($1, $2, 100)', [alvo, bia]);
+
+    const lote = await importarFatura();
+    const linha = await linhaDo(lote.id);
+    await registrarDecisao(db, ana, linha.id, { estorno_a_identificar: { casa_id: outraCasa, categoria_id: outraCategoria } });
+    const decidida = (await linhaDo(lote.id)).decisao;
+    expect(decidida.registro).toMatchObject({ estorno_a_identificar: true, valor: -40, descricao: expect.stringContaining('a identificar') });
+    const estorno = decidida.compra_id;
+    expect(await pagadores(estorno)).toEqual([]);
+    await expect(registrarEstorno(db, ana, { compraId: estorno, centavos: 1, data: '2026-09-10' })).rejects.toMatchObject({ status: 400 });
+
+    const opcoes = await comprasParaIdentificar(db, ana, estorno, null);
+    expect(opcoes.map((o) => o.id)).toEqual([alvo]);
+    await identificarEstorno(db, ana, estorno, alvo);
+    expect(await linhaDe(estorno)).toMatchObject({ estorno_de_id: alvo, estorno_a_identificar: false, casa_id: casaId, categoria_id: categoriaId });
+    expect(await pagadores(estorno)).toEqual([[bia, 100]]);
+    expect((await linhaDo(lote.id)).decisao.compra_id).toBe(estorno);
+    await expect(identificarEstorno(db, ana, estorno, alvo)).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('a identificar já acertado não muda de casa', async () => {
+    const outraCasa = (await um('INSERT INTO casas (nome) VALUES ($1) RETURNING id', [`Outra ${Date.now()}`])).id;
+    await db.query(`INSERT INTO casa_pessoas (casa_id, pessoa_id, papel) VALUES ($1, $2, 'admin')`, [outraCasa, ana]);
+    const lote = await importarFatura();
+    const linha = await linhaDo(lote.id);
+    await registrarDecisao(db, ana, linha.id, { estorno_a_identificar: { casa_id: outraCasa, categoria_id: categoriaId } });
+    const estorno = (await linhaDo(lote.id)).decisao.compra_id;
+    await acertar(estorno, outraCasa);
+    await expect(identificarEstorno(db, ana, estorno, await compra(100))).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('cancela as parcelas que a loja deixou de cobrar e desfaz', async () => {
+    const id = await parcelada();
+    const antes = await parcelasDe(id);
+    await expect(cancelarParcelas(db, ana, { compraId: id, aPartirDe: 1, data: '2026-08-01' })).rejects.toMatchObject({ status: 400 });
+    await expect(cancelarParcelas(db, bia, { compraId: id, aPartirDe: 3, data: '2026-08-01' })).rejects.toMatchObject({ status: 403 });
+
+    expect(await cancelarParcelas(db, ana, { compraId: id, aPartirDe: 3, data: '2026-08-01' })).toMatchObject({ modo: 'removidas', quantidade: 2 });
+    expect(await parcelasDe(id)).toEqual(antes.slice(0, 2));
+    expect((await linhaDe(id)).total_parcelas).toBe(2);
+    await expect(cancelarParcelas(db, ana, { compraId: id, aPartirDe: 2, data: '2026-08-01' })).rejects.toMatchObject({ status: 409 });
+
+    await desfazerCancelamentoDeParcelas(db, ana, id);
+    expect(await parcelasDe(id)).toEqual(antes);
+    expect(await linhaDe(id)).toMatchObject({ total_parcelas: 4, parcelas_canceladas_detalhe: null });
+  });
+
+  it('não cancela mais do que ainda não foi estornado, nem parcela que já veio no banco', async () => {
+    const id = await parcelada();
+    await registrarEstorno(db, ana, { compraId: id, centavos: 6000, data: '2026-08-01' });
+    await expect(cancelarParcelas(db, ana, { compraId: id, aPartirDe: 3, data: '2026-08-01' })).rejects.toMatchObject({ status: 409 });
+
+    const lote = await importarFatura();
+    const linha = await linhaDo(lote.id);
+    await db.query('UPDATE movimentos_bancarios SET compra_id = $2, compra_parcela = 4 WHERE id = $1', [linha.id, id]);
+    await expect(cancelarParcelas(db, ana, { compraId: id, aPartirDe: 4, data: '2026-08-01' })).rejects.toThrow('já veio no extrato');
+  });
+
+  it('compra já acertada não muda: o cancelamento vira estorno, um valor negativo na data de cada parcela', async () => {
+    const id = await parcelada();
+    await acertar(id);
+    const antes = await parcelasDe(id);
+    const feito = await cancelarParcelas(db, ana, { compraId: id, aPartirDe: 3, data: '2026-08-01' });
+    expect(feito).toMatchObject({ modo: 'estorno', quantidade: 2 });
+    expect(await parcelasDe(id)).toEqual(antes);
+    expect(await parcelasDe(feito.estorno_id!)).toEqual([[1, -25, antes[2][2]], [2, -25, antes[3][2]]]);
+    expect(await linhaDe(feito.estorno_id!)).toMatchObject({ estorno_de_id: id, estorno_de_parcelas: true, competencia: 'AGO-26' });
+    await expect(cancelarParcelas(db, ana, { compraId: id, aPartirDe: 4, data: '2026-08-01' })).rejects.toThrow('já foram canceladas');
   });
 });
