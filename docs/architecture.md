@@ -124,7 +124,9 @@ Ainda não: compra em outra moeda.
 
 ## Conferência com o saldo do banco
 
-`services/conferenciaSaldo.ts`, só leitura. Os leitores de extrato devolvem o
+`services/conferenciaSaldo.ts`. A conferência é só leitura; a única escrita é a
+correção do saldo de partida pedida pela pessoa (`ajustes_saldo_base`, com o
+anterior, para desfazer a última). Os leitores de extrato devolvem o
 saldo no fim de cada dia (`saldos`), guardado no lote
 (`importacoes_extrato.saldos`). Itaú usa as linhas de saldo (o `LEDGERBAL` é o
 do momento da exportação); Nubank OFX usa o `LEDGERBAL`; Nubank CSV não traz;

@@ -178,14 +178,14 @@ router.get('/:id/conferencia-saldo', autenticar, async (req, res, next) => {
     const { rows } = await pool.query(
       `SELECT s->>'data' AS data, (s->>'centavos')::bigint AS centavos
          FROM importacoes_extrato i, jsonb_array_elements(i.saldos) s
-        WHERE i.id = $1 ORDER BY s->>'data' DESC LIMIT 1`,
+        WHERE i.id = $1 ORDER BY s->>'data'`,
       [importacaoId]
     );
     if (rows.length === 0) return semConferencia('arquivo_sem_saldo');
 
-    const conferencia = await conferirSaldo(
-      pool, lote.cartao_conta_id, { data: rows[0].data, centavos: Number(rows[0].centavos) }, hojeNoFuso(usuario.fuso_horario)
-    );
+    // confere o último saldo do arquivo; o primeiro serve de ponto de partida
+    const [primeiro, ultimo] = [rows[0], rows[rows.length - 1]].map((s) => ({ data: s.data as string, centavos: Number(s.centavos) }));
+    const conferencia = await conferirSaldo(pool, lote.cartao_conta_id, ultimo, hojeNoFuso(usuario.fuso_horario), primeiro);
     res.json({ cartao_conta_id: lote.cartao_conta_id, conferencia, motivo: null });
   } catch (err) {
     next(err);

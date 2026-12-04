@@ -1,6 +1,7 @@
 // Conferência com o saldo do banco: quanto o Tenência diz que a conta tinha no
-// fim de um dia, quanto o banco diz, e de onde vem a diferença. Só mostra:
-// não altera saldo nem cria lançamento.
+// fim de um dia, quanto o banco diz, e de onde vem a diferença. A conferência só
+// mostra; o que a pessoa pode pedir é corrigir o saldo de partida (com registro
+// e desfazer). Nunca cria nem altera lançamento.
 // Plano: se-controle-workspace, docs/planos/estorno-e-transferencias.md, seção 3.
 //
 // "Saldo do Tenência" conta só o que está lançado: saldo-base + receitas,
@@ -39,6 +40,23 @@ export type Grupo = { total: number; itens: ItemConferencia[] };
 
 export type DiaConferido = { data: string; banco: number; tenencia: number; diferenca: number };
 
+export type Opcao = 'inicio_extrato' | 'dia_conferido';
+
+/** Correção possível do saldo de partida, com o que sobraria de diferença no dia conferido. */
+export type OpcaoDeAcerto = { opcao: Opcao; data: string; saldo: number; diferenca_depois: number };
+
+export type Ajuste = {
+  id: number;
+  saldo_anterior: number | null;
+  data_anterior: string | null;
+  saldo_novo: number;
+  data_nova: string;
+  feito_por_nome: string | null;
+  criado_em: string;
+  /** Falso se o saldo de partida foi mudado depois, por outro caminho. */
+  pode_desfazer: boolean;
+};
+
 export type Conferencia = {
   conta: { id: number; nome: string; saldo_base: number | null; saldo_base_data: string | null };
   data: string;
@@ -59,6 +77,10 @@ export type Conferencia = {
   sem_extrato: { de: string; ate: string }[];
   /** O dia conferido ainda não acabou: o saldo pode mudar. */
   dia_em_aberto: boolean;
+  /** No primeiro saldo do extrato: se já há diferença ali, ela vem de antes dele. */
+  no_inicio: DiaConferido | null;
+  opcoes_de_acerto: OpcaoDeAcerto[];
+  ultimo_ajuste: Ajuste | null;
 };
 
 const centavos = (v: unknown) => Math.round(Number(v) * 100);
@@ -174,11 +196,60 @@ export async function saldosGuardados(db: Consulta, contaId: number): Promise<Sa
   return rows.map((r) => ({ data: r.data, centavos: Number(r.centavos) }));
 }
 
+async function ultimoAjuste(db: Consulta, contaId: number): Promise<Ajuste | null> {
+  const { rows } = await db.query(
+    `SELECT a.id, a.saldo_anterior, a.data_anterior::text AS data_anterior, a.saldo_novo, a.data_nova::text AS data_nova,
+            p.nome AS feito_por_nome, a.created_at,
+            (cc.saldo_base = a.saldo_novo AND cc.saldo_base_data = a.data_nova) AS vigente
+       FROM ajustes_saldo_base a
+       JOIN cartoes_contas cc ON cc.id = a.cartao_conta_id
+       LEFT JOIN pessoas p ON p.id = a.feito_por_id
+      WHERE a.cartao_conta_id = $1 AND a.desfeito_em IS NULL
+      ORDER BY a.id DESC LIMIT 1`,
+    [contaId]
+  );
+  const a = rows[0];
+  if (!a) return null;
+  return {
+    id: a.id,
+    saldo_anterior: a.saldo_anterior === null ? null : Number(a.saldo_anterior),
+    data_anterior: a.data_anterior,
+    saldo_novo: Number(a.saldo_novo),
+    data_nova: a.data_nova,
+    feito_por_nome: a.feito_por_nome,
+    criado_em: new Date(a.created_at).toISOString(),
+    pode_desfazer: a.vigente === true,
+  };
+}
+
+/** As correções que fazem sentido: começar no primeiro saldo do extrato, ou acertar no dia conferido. */
+async function opcoesDeAcerto(
+  db: Consulta,
+  contaId: number,
+  base: { data: string; centavos: number } | null,
+  informado: SaldoInformado,
+  inicio: SaldoInformado | null
+): Promise<OpcaoDeAcerto[]> {
+  const candidatas: [Opcao, SaldoInformado][] = [];
+  if (inicio && inicio.data < informado.data) candidatas.push(['inicio_extrato', inicio]);
+  candidatas.push(['dia_conferido', informado]);
+
+  const opcoes: OpcaoDeAcerto[] = [];
+  for (const [opcao, s] of candidatas) {
+    if (base && base.data === s.data && base.centavos === s.centavos) continue;
+    const depois = s.data < informado.data ? soma(await lancamentosDaConta(db, contaId, s.data, informado.data)) : 0;
+    opcoes.push({ opcao, data: s.data, saldo: reais(s.centavos), diferenca_depois: reais(informado.centavos - s.centavos - depois) });
+  }
+  return opcoes;
+}
+
 export async function conferirSaldo(
   db: Consulta,
   contaId: number,
   informado: { data: string; centavos: number },
-  hoje: string
+  hoje: string,
+  // o primeiro saldo do extrato que está sendo revisado, quando há
+  inicio: SaldoInformado | null = null
 ): Promise<Conferencia | null> {
   const { rows } = await db.query(
     'SELECT id, nome, saldo_base, saldo_base_data::text AS saldo_base_data FROM cartoes_contas WHERE id = $1',
@@ -209,10 +280,19 @@ export async function conferirSaldo(
     dias_sao_pista: false,
     sem_extrato: [],
     dia_em_aberto: informado.data >= hoje,
+    no_inicio: null,
+    opcoes_de_acerto: [],
+    ultimo_ajuste: await ultimoAjuste(db, contaId),
   };
-  if (base === null) return { ...vazia, situacao: 'sem_saldo_base' };
+  const partida = base === null ? null : { data: base, centavos: centavos(conta.saldo_base) };
+  const semComparar = async (situacao: Conferencia['situacao']) => ({
+    ...vazia,
+    situacao,
+    opcoes_de_acerto: await opcoesDeAcerto(db, contaId, partida, informado, inicio),
+  });
+  if (base === null) return semComparar('sem_saldo_base');
   // o saldo-base vale no fim do dia dele: antes disso não há o que comparar
-  if (informado.data < base) return { ...vazia, situacao: 'antes_do_saldo_base' };
+  if (informado.data < base) return semComparar('antes_do_saldo_base');
 
   const saldoBase = centavos(conta.saldo_base);
   const lancamentos = await lancamentosDaConta(db, contaId, base, informado.data);
@@ -276,8 +356,14 @@ export async function conferirSaldo(
     .filter((s) => s.data >= base && s.data <= informado.data)
     .map((s) => ({ data: s.data, banco: reais(s.centavos), tenencia: reais(tenenciaEm(s.data)), diferenca: reais(s.centavos - tenenciaEm(s.data)) }));
 
+  const noInicio = inicio && inicio.data >= base && inicio.data < informado.data
+    ? { data: inicio.data, banco: reais(inicio.centavos), tenencia: reais(tenenciaEm(inicio.data)), diferenca: reais(inicio.centavos - tenenciaEm(inicio.data)) }
+    : null;
+
   return {
     ...vazia,
+    no_inicio: noInicio,
+    opcoes_de_acerto: diferenca === 0 ? [] : await opcoesDeAcerto(db, contaId, partida, informado, inicio),
     saldo_tenencia: reais(tenenciaEm(informado.data)),
     diferenca: reais(diferenca),
     linhas_sem_efeito: { total: reais(totalSemEfeito), itens: semEfeito.map((l) => item(l, l.c, l.motivo ?? 'pendente')) },
@@ -290,4 +376,50 @@ export async function conferirSaldo(
     dias_sao_pista: lotes[0]?.banco === BANCO_ITAU,
     sem_extrato: informado.data > base ? trechosSemCobertura(lotes, diaSeguinte(base), informado.data) : [],
   };
+}
+
+export class ErroAjuste extends Error {
+  constructor(public status: number, mensagem: string) {
+    super(mensagem);
+  }
+}
+
+/** Troca o saldo de partida pelo saldo do banco numa data, guardando o anterior. Quem chama abre a transação. */
+export async function corrigirSaldoBase(
+  db: Consulta,
+  pessoaId: number,
+  contaId: number,
+  novo: { opcao: Opcao; data: string; centavos: number }
+): Promise<void> {
+  const { rows } = await db.query(
+    'SELECT saldo_base, saldo_base_data::text AS saldo_base_data FROM cartoes_contas WHERE id = $1 FOR UPDATE',
+    [contaId]
+  );
+  const antes = rows[0];
+  if (!antes) throw new ErroAjuste(404, 'Conta não encontrada');
+  const base: string | null = antes.saldo_base === null ? null : antes.saldo_base_data;
+  if (base === novo.data && centavos(antes.saldo_base) === novo.centavos) {
+    throw new ErroAjuste(409, 'O saldo de partida já é esse.');
+  }
+  const calculado = base !== null && novo.data >= base
+    ? centavos(antes.saldo_base) + soma(await lancamentosDaConta(db, contaId, base, novo.data))
+    : null;
+
+  await db.query(
+    `INSERT INTO ajustes_saldo_base
+       (cartao_conta_id, opcao, saldo_anterior, data_anterior, saldo_novo, data_nova, saldo_calculado, feito_por_id)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+    [contaId, novo.opcao, antes.saldo_base, antes.saldo_base_data, reais(novo.centavos), novo.data, calculado === null ? null : reais(calculado), pessoaId]
+  );
+  await db.query('UPDATE cartoes_contas SET saldo_base = $2, saldo_base_data = $3 WHERE id = $1', [contaId, reais(novo.centavos), novo.data]);
+}
+
+/** Volta ao saldo de partida anterior à última correção ainda vigente. */
+export async function desfazerCorrecao(db: Consulta, pessoaId: number, contaId: number, ajusteId: number): Promise<void> {
+  await db.query('SELECT id FROM cartoes_contas WHERE id = $1 FOR UPDATE', [contaId]);
+  const ultimo = await ultimoAjuste(db, contaId);
+  if (!ultimo || ultimo.id !== ajusteId) throw new ErroAjuste(409, 'Só dá para desfazer a última correção. Atualize a tela.');
+  if (!ultimo.pode_desfazer) throw new ErroAjuste(409, 'O saldo de partida foi alterado depois dessa correção.');
+  await db.query('UPDATE cartoes_contas SET saldo_base = $2, saldo_base_data = $3 WHERE id = $1', [contaId, ultimo.saldo_anterior, ultimo.data_anterior]);
+  await db.query('UPDATE ajustes_saldo_base SET desfeito_em = now(), desfeito_por_id = $2 WHERE id = $1', [ajusteId, pessoaId]);
 }

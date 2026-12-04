@@ -4,7 +4,7 @@
 //   TESTE_DB_URL=<DATABASE_URL do .env.dev> npx jest conferenciaSaldo
 
 import { Client } from 'pg';
-import { conferirSaldo, saldosGuardados, trechosSemCobertura } from './conferenciaSaldo';
+import { conferirSaldo, corrigirSaldoBase, desfazerCorrecao, saldosGuardados, trechosSemCobertura } from './conferenciaSaldo';
 import { lerExtrato } from './extrato';
 import { importarExtrato } from './extrato/importar';
 
@@ -162,6 +162,56 @@ descrever('conferência de saldo (banco real)', () => {
     const c = await conferir('2026-09-10', 960);
     expect(c).toMatchObject({ diferenca: -40, sem_explicacao: 0 });
     expect(c.datas_ou_valores.total).toBe(-40);
+  });
+
+  const partida = () => um('SELECT saldo_base, saldo_base_data::text AS data FROM cartoes_contas WHERE id = $1', [contaId]);
+  const comInicio = async () =>
+    (await conferirSaldo(db, contaId, { data: '2026-09-05', centavos: 104800 }, '2026-12-04', { data: '2026-09-01', centavos: 100000 }))!;
+
+  it('oferece começar no início do extrato ou acertar no dia, com o resultado de cada um', async () => {
+    await db.query(`UPDATE cartoes_contas SET saldo_base = 100, saldo_base_data = '2026-08-01' WHERE id = $1`, [contaId]);
+    await debito(52, '2026-09-02');
+    const c = await comInicio();
+    expect(c.no_inicio).toEqual({ data: '2026-09-01', banco: 1000, tenencia: 100, diferenca: 900 });
+    expect(c.opcoes_de_acerto).toEqual([
+      // começando no extrato, o que falta dentro dele continua aparecendo
+      { opcao: 'inicio_extrato', data: '2026-09-01', saldo: 1000, diferenca_depois: 100 },
+      { opcao: 'dia_conferido', data: '2026-09-05', saldo: 1048, diferenca_depois: 0 },
+    ]);
+  });
+
+  it('corrige o saldo de partida guardando o anterior, e desfaz', async () => {
+    await debito(52, '2026-09-02');
+    await corrigirSaldoBase(db, ana, contaId, { opcao: 'dia_conferido', data: '2026-09-05', centavos: 104800 });
+    expect(await partida()).toEqual({ saldo_base: expect.anything(), data: '2026-09-05' });
+    const registro = await um('SELECT * FROM ajustes_saldo_base WHERE cartao_conta_id = $1', [contaId]);
+    expect(Number(registro.saldo_anterior)).toBe(1000);
+    expect(Number(registro.saldo_calculado)).toBe(948);
+    expect(registro.feito_por_id).toBe(ana);
+
+    const c = await conferir('2026-09-05', 1048);
+    expect(c).toMatchObject({ diferenca: 0, opcoes_de_acerto: [], ultimo_ajuste: { saldo_anterior: 1000, data_anterior: '2026-08-31', pode_desfazer: true } });
+
+    await desfazerCorrecao(db, ana, contaId, c.ultimo_ajuste!.id);
+    expect(Number((await partida()).saldo_base)).toBe(1000);
+    expect((await partida()).data).toBe('2026-08-31');
+    expect((await conferir('2026-09-05', 1048)).ultimo_ajuste).toBeNull();
+  });
+
+  it('conta sem saldo de partida ganha o primeiro, e desfazer volta a ficar sem', async () => {
+    await db.query('UPDATE cartoes_contas SET saldo_base = NULL, saldo_base_data = NULL WHERE id = $1', [contaId]);
+    expect((await comInicio()).opcoes_de_acerto.map((o) => o.opcao)).toEqual(['inicio_extrato', 'dia_conferido']);
+    await corrigirSaldoBase(db, ana, contaId, { opcao: 'inicio_extrato', data: '2026-09-01', centavos: 100000 });
+    const { ultimo_ajuste } = await comInicio();
+    await desfazerCorrecao(db, ana, contaId, ultimo_ajuste!.id);
+    expect(await partida()).toEqual({ saldo_base: null, data: null });
+  });
+
+  it('não desfaz se o saldo de partida mudou depois por outro caminho', async () => {
+    await corrigirSaldoBase(db, ana, contaId, { opcao: 'dia_conferido', data: '2026-09-05', centavos: 104800 });
+    const { ultimo_ajuste } = await conferir('2026-09-05', 1048);
+    await db.query('UPDATE cartoes_contas SET saldo_base = 5 WHERE id = $1', [contaId]);
+    await expect(desfazerCorrecao(db, ana, contaId, ultimo_ajuste!.id)).rejects.toMatchObject({ status: 409 });
   });
 
   it('avisa o que não dá para comparar e o trecho sem extrato', async () => {
