@@ -124,6 +124,13 @@ descrever('despesa excluída depois do acerto (banco real)', () => {
     for (const saldo of acerto.saldos) expect(saldo.saldo).toBe(0);
   });
 
+  it('o acerto mostra a excluída à parte, até o próximo ser confirmado', async () => {
+    const antes = (await calcularAcerto(casaId))!.despesas_canceladas;
+    expect(antes.map((d) => [d.descricao, d.valor]).sort()).toEqual([['Loja', 100], ['Loja', 60]].sort());
+    await confirmarAcerto(casaId, ana, `depois-${casaId}`);
+    expect((await calcularAcerto(casaId))!.despesas_canceladas).toEqual([]);
+  });
+
   it('some da lista e da visão de caixa', async () => {
     expect(await rota('/', {})).toEqual([]);
     expect(await rota('/caixa', { de: '2026-07-01', ate: '2026-07-31' })).toEqual([]);

@@ -371,6 +371,25 @@ schemas:
         type: array
         items:
           $ref: "#/schemas/AcertoPagamento"
+        description: >
+          Pagamentos registrados. Itens com tipo estorno são o aviso de uma
+          despesa cancelada: não são dinheiro pago, não entram no saldo e não
+          se excluem.
+      despesas_canceladas:
+        type: array
+        description: Despesas excluídas depois de entrar num acerto, até o próximo ser confirmado.
+        items:
+          type: object
+          properties:
+            compra_id:
+              type: integer
+            descricao:
+              type: string
+            data:
+              type: string
+              format: date
+            valor:
+              type: number
       avisos:
         type: array
         items:
