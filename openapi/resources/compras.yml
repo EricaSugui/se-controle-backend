@@ -191,6 +191,186 @@ paths:
         "409":
           description: Compra já cancelada ou não pode ser estornada
 
+  compras-id-estornos:
+    post:
+      tags: [Compras]
+      summary: Registra o estorno de uma compra
+      description: >
+        Cria um lançamento negativo ligado à compra, no mês de `data` (o dia em
+        que o dinheiro voltou), copiando casa, categoria, pessoa, eixo de acerto
+        e quem paga (sem rateio próprio, o combinado do mês da compra).
+        `cartao_conta_id` é onde o dinheiro voltou; omitido, o da compra. Só
+        quem lançou a compra ou administra a casa. A compra com estorno não pode
+        ser editada nem excluída enquanto o estorno existir; o estorno não se
+        edita, exclui-se (DELETE /compras/{id}).
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [valor, data]
+              properties:
+                valor:
+                  type: number
+                  description: Quanto voltou, positivo.
+                data:
+                  type: string
+                  format: date
+                cartao_conta_id:
+                  type: integer
+                  nullable: true
+      responses:
+        "201":
+          description: Estorno criado
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/Compra"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "409":
+          description: Passa do que resta da compra, ou a compra está cancelada
+
+  compras-id-cancelar-parcelas:
+    post:
+      tags: [Compras]
+      summary: A loja parou de cobrar parte das parcelas
+      description: >
+        Cancela da parcela `a_partir_de` (2 ou mais) até a última. Compra que
+        ainda não entrou em acerto confirmado: as parcelas saem
+        (`total_parcelas` diminui) e podem voltar pelo DELETE; enquanto isso a
+        compra não se edita. Já acertada: ela não muda e nasce um estorno com um
+        valor negativo na fatura ou data de cada parcela. Só quem lançou a
+        compra ou administra a casa.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [a_partir_de, data]
+              properties:
+                a_partir_de: { type: integer, minimum: 2 }
+                data: { type: string, format: date, description: Quando a loja cancelou. }
+      responses:
+        "200":
+          description: Cancelamento feito
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  modo: { type: string, enum: [removidas, estorno] }
+                  quantidade: { type: integer }
+                  estorno_id: { type: integer, nullable: true }
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "409":
+          description: >
+            Já cancelada, parcela já ligada ao extrato, ou o já estornado somado
+            ao cancelado passaria do valor da compra
+    delete:
+      tags: [Compras]
+      summary: Desfaz o cancelamento, devolvendo as parcelas retiradas
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/Id"
+      responses:
+        "204":
+          description: Parcelas devolvidas
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "409":
+          description: Não há parcelas canceladas, ou a compra entrou num acerto depois
+
+  compras-id-compras-para-estorno:
+    get:
+      tags: [Compras]
+      summary: "De qual compra? para um estorno que ficou a identificar"
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/Id"
+        - name: busca
+          in: query
+          required: false
+          schema: { type: string }
+      responses:
+        "200":
+          description: >
+            Como em GET /movimentos-bancarios/{id}/compras-para-estorno, com
+            `estornos_iguais` sempre vazio.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: { type: object }
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+
+  compras-id-identificar-estorno:
+    post:
+      tags: [Compras]
+      summary: Liga um estorno a identificar à compra dele
+      description: >
+        O estorno herda casa, categoria, pessoa, eixo de acerto e quem paga;
+        data, conta e valor ficam. Se o estorno já entrou num acerto confirmado,
+        a divisão não muda e a compra precisa ser da mesma casa.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [estorno_de]
+              properties:
+                estorno_de: { type: integer }
+      responses:
+        "204":
+          description: Ligado
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "409":
+          description: Passa do que resta da compra, ou o estorno não pode mudar de casa
+
   compras-id-parcelas:
     get:
       tags: [Compras]
@@ -483,6 +663,40 @@ schemas:
             nullable: true
             readOnly: true
             description: Pessoa da casa para quem foi a despesa; só em despesa dedutível.
+          estorno_de_id:
+            type: integer
+            nullable: true
+            readOnly: true
+            description: Preenchido quando o lançamento é o estorno (valor negativo) de outra compra.
+          estornado:
+            type: number
+            readOnly: true
+            description: Quanto já voltou desta compra (positivo; 0 sem estorno).
+          estorno_a_identificar:
+            type: boolean
+            readOnly: true
+            description: Estorno cuja compra ainda não foi indicada.
+          parcelas_canceladas:
+            type: integer
+            readOnly: true
+            description: Parcelas retiradas porque a loja deixou de cobrar.
+          em_acerto:
+            type: boolean
+            readOnly: true
+            description: Só em GET /compras/{id}.
+          estornos:
+            type: array
+            readOnly: true
+            description: Só em GET /compras/{id}.
+            items:
+              type: object
+              properties:
+                id: { type: integer }
+                data: { type: string, format: date }
+                competencia: { type: string }
+                cartao_conta_id: { type: integer, nullable: true }
+                cartao_conta_nome: { type: string, nullable: true }
+                valor: { type: number, description: Positivo. }
           lancado_por_id:
             type: integer
             nullable: true

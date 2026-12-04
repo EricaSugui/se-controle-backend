@@ -10,7 +10,9 @@ async function impedimento(pessoaId: number, compraId: string): Promise<{ status
   const { rows } = await pool.query(
     `SELECT c.casa_id,
             (c.lancado_por_id = $2 OR cp.papel = 'admin') AS pode,
-            EXISTS (SELECT 1 FROM acerto_despesas a WHERE a.origem_id = c.id) AS em_acerto
+            EXISTS (SELECT 1 FROM acerto_despesas a WHERE a.origem_id = c.id) AS em_acerto,
+            (c.estorno_de_id IS NOT NULL OR c.estorno_a_identificar
+             OR EXISTS (SELECT 1 FROM compras e WHERE e.estorno_de_id = c.id AND e.status = 'ativa')) AS com_estorno
        FROM compras c JOIN casa_pessoas cp ON cp.casa_id = c.casa_id AND cp.pessoa_id = $2
       WHERE c.id = $1`,
     [compraId, pessoaId]
@@ -18,6 +20,7 @@ async function impedimento(pessoaId: number, compraId: string): Promise<{ status
   if (rows.length === 0) return { status: 404, erro: 'Compra não encontrada' };
   if (!rows[0].pode) return { status: 403, erro: 'Você não tem permissão para mudar quem paga esta compra' };
   if (rows[0].em_acerto) return { status: 409, erro: 'Compra já incluída em acerto confirmado; cancele-a para gerar um estorno' };
+  if (rows[0].com_estorno) return { status: 409, erro: 'Despesa com estorno: exclua o estorno antes de mudar quem paga' };
   return null;
 }
 

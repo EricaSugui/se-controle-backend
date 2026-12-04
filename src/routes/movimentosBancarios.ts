@@ -5,7 +5,7 @@
 import { Router } from 'express';
 import pool from '../db';
 import { autenticar } from '../middleware/auth';
-import { desfazerDecisao, ErroDecisao, registrarDecisao } from '../services/extrato/revisao';
+import { comprasParaEstorno, desfazerDecisao, ErroDecisao, registrarDecisao } from '../services/extrato/revisao';
 
 const router = Router();
 
@@ -21,13 +21,17 @@ router.put('/:id/decisao', autenticar, async (req, res, next) => {
     if (!id) return res.status(400).json({ erro: 'id inválido' });
 
     const corpo = req.body ?? {};
-    const informados = ['compra_id', 'receita_id', 'motivo'].filter((campo) => corpo[campo] !== undefined && corpo[campo] !== null);
+    const informados = ['compra_id', 'receita_id', 'motivo', 'estorno_de', 'estorno_a_identificar'].filter((campo) => corpo[campo] !== undefined && corpo[campo] !== null);
     if (informados.length !== 1) {
-      return res.status(400).json({ erro: 'Informe exatamente um entre compra_id, receita_id e motivo' });
+      return res.status(400).json({ erro: 'Informe exatamente um entre compra_id, receita_id, estorno_de, estorno_a_identificar e motivo' });
     }
 
     const entrada =
-      informados[0] === 'compra_id'
+      informados[0] === 'estorno_de'
+        ? { estorno_de: corpo.estorno_de }
+        : informados[0] === 'estorno_a_identificar'
+        ? { estorno_a_identificar: corpo.estorno_a_identificar }
+        : informados[0] === 'compra_id'
         ? { compra_id: corpo.compra_id, parcela: corpo.parcela ?? null }
         : informados[0] === 'receita_id'
           ? { receita_id: corpo.receita_id }
@@ -47,6 +51,19 @@ router.put('/:id/decisao', autenticar, async (req, res, next) => {
     } finally {
       client.release();
     }
+  } catch (err) {
+    if (err instanceof ErroDecisao) return res.status(err.status).json({ erro: err.message });
+    next(err);
+  }
+});
+
+router.get('/:id/compras-para-estorno', autenticar, async (req, res, next) => {
+  try {
+    const pessoaId = (req as any).usuario.id;
+    const id = lerId(req.params.id);
+    if (!id) return res.status(400).json({ erro: 'id inválido' });
+    const busca = typeof req.query.busca === 'string' && req.query.busca.trim() ? req.query.busca.trim().slice(0, 100) : null;
+    res.json(await comprasParaEstorno(pool, pessoaId, id, busca));
   } catch (err) {
     if (err instanceof ErroDecisao) return res.status(err.status).json({ erro: err.message });
     next(err);
