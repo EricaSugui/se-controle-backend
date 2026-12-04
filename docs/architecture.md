@@ -97,6 +97,17 @@ dependem de SQL (`*.db.test.ts`) rodam contra o DEV local só com
 pulados. Extratos reais nunca entram no repositório: as fixtures são
 sintéticas.
 
+## Estorno de compra
+
+Um estorno é uma compra com uma parcela **negativa** e `estorno_de_id` (serviço
+`services/estorno.ts`). Entra no mês em que o dinheiro volta (na fatura
+importada, quando vem dela) e copia quem paga; sem rateio próprio, grava nela o
+combinado do mês da compra original. Totais, fatura, projeção e acerto já somam
+parcelas; o rateio de valor negativo espelha o positivo, para o estorno total
+zerar. Enquanto houver estorno ativo, a compra não se edita nem se exclui.
+Ainda não: compra em outra moeda, estorno sem compra identificada e
+cancelamento de parcelas restantes.
+
 ## Testes e desenvolvimento
 
 - **TDD é a prática preferencial para código novo e mudanças relevantes**:

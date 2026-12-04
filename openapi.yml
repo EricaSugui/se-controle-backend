@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: SeControle - Controle Financeiro Familiar API
   description: API para gerenciar transações, receitas, metas e cadastros de apoio do controle financeiro familiar.
-  version: "3.22.0"
+  version: "3.23.0"
 
 servers:
   - url: http://localhost:3000
@@ -82,6 +82,8 @@ paths:
     $ref: './openapi/resources/importacoes-extrato.yml#/paths/importacoes-extrato-id-movimentos'
   /movimentos-bancarios/{id}/decisao:
     $ref: './openapi/resources/importacoes-extrato.yml#/paths/movimentos-bancarios-id-decisao'
+  /movimentos-bancarios/{id}/compras-para-estorno:
+    $ref: './openapi/resources/importacoes-extrato.yml#/paths/movimentos-bancarios-id-compras-para-estorno'
   /onboarding:
     $ref: './openapi/resources/onboarding.yml#/paths/onboarding'
   /onboarding/dispensar:
@@ -176,6 +178,8 @@ paths:
     $ref: './openapi/resources/compras.yml#/paths/compras-caixa'
   /compras/{id}:
     $ref: './openapi/resources/compras.yml#/paths/compras-id'
+  /compras/{id}/estornos:
+    $ref: './openapi/resources/compras.yml#/paths/compras-id-estornos'
   /compras/{id}/parcelas:
     $ref: './openapi/resources/compras.yml#/paths/compras-id-parcelas'
   /compras/{compraId}/pagadores:

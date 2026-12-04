@@ -10,6 +10,7 @@ import { ehNumeroValido } from '../utils/numero';
 import { erroMoedaIgualACasa } from '../services/moedaDaCasa';
 import { lerMoedaOriginal } from '../utils/moedaOriginal';
 import { cancelarCompra } from '../services/relatorioAcerto';
+import { ErroEstorno, ESTORNADO_EXPR, estornosDaCompra, registrarEstorno, temEstornoAtivo } from '../services/estorno';
 import { descartarPagadoresDeFora, erroNosPagadores, gravarPagadores, lerPagadores, pagadoresDaCompra } from '../services/rateioDaCompra';
 
 const router = Router();
@@ -197,7 +198,7 @@ router.get('/', autenticar, async (req, res, next) => {
     const params: unknown[] = [pessoaId];
     let query = `
       SELECT c.*, p.nome AS pessoa_nome, cat.nome AS categoria_nome, cc.nome AS cartao_conta_nome,
-             ${VALOR_PARCELA_EXPR}, ${podeEditarExpr(1)}
+             ${VALOR_PARCELA_EXPR}, ${ESTORNADO_EXPR} AS estornado, ${podeEditarExpr(1)}
       ${FROM_BASE}
       WHERE c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1)
     `;
@@ -250,6 +251,7 @@ router.get('/caixa', autenticar, async (req, res, next) => {
               c.casa_id, c.pessoa_id, c.categoria_id, c.descricao, c.cartao_conta_id,
               c.data, c.competencia, c.despesa_fixa_id, c.competencia_referencia,
               c.moeda_original, c.valor_original, c.conversao,
+              c.estorno_de_id, ${ESTORNADO_EXPR} AS estornado,
               p.nome AS pessoa_nome, cat.nome AS categoria_nome, cc.nome AS cartao_conta_nome,
               ${podeEditarExpr(1)}
        FROM parcelas_com_caixa pc
@@ -273,14 +275,18 @@ router.get('/:id', autenticar, async (req, res, next) => {
     const pessoaId = (req as any).usuario.id;
     const { rows } = await pool.query(
       `SELECT c.*, p.nome AS pessoa_nome, cat.nome AS categoria_nome, cc.nome AS cartao_conta_nome,
-              ${VALOR_PARCELA_EXPR}, ${podeEditarExpr(2)}
+              ${VALOR_PARCELA_EXPR}, ${ESTORNADO_EXPR} AS estornado, ${podeEditarExpr(2)}
        ${FROM_BASE}
        WHERE c.id = $1
          AND c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $2)`,
       [req.params.id, pessoaId]
     );
     if (rows.length === 0) return res.status(404).json({ erro: 'Compra não encontrada' });
-    res.json({ ...rows[0], pagadores: await pagadoresDaCompra(pool, rows[0].id) });
+    res.json({
+      ...rows[0],
+      pagadores: await pagadoresDaCompra(pool, rows[0].id),
+      estornos: await estornosDaCompra(pool, rows[0].id),
+    });
   } catch (err) {
     next(err);
   }
@@ -442,6 +448,14 @@ router.put('/:id', autenticar, async (req, res, next) => {
       return res.status(409).json({ erro: 'Compra já incluída em acerto confirmado; cancele-a para gerar um estorno' });
     }
 
+    const { rows: estornoRows } = await pool.query('SELECT estorno_de_id FROM compras WHERE id = $1', [req.params.id]);
+    if (estornoRows[0]?.estorno_de_id) {
+      return res.status(409).json({ erro: 'Um estorno não se edita: exclua e registre de novo' });
+    }
+    if (await temEstornoAtivo(pool, Number(req.params.id))) {
+      return res.status(409).json({ erro: 'A despesa tem estorno: exclua o estorno antes de editar' });
+    }
+
     const {
       casa_id, pessoa_id, categoria_id, descricao, cartao_conta_id,
       forma_pagamento_id, data, competencia, total_parcelas, valor_parcela,
@@ -547,6 +561,38 @@ router.put('/:id', autenticar, async (req, res, next) => {
       client.release();
     }
   } catch (err) {
+    next(err);
+  }
+});
+
+// Estorno registrado a partir da própria despesa (sem importação).
+router.post('/:id/estornos', autenticar, async (req, res, next) => {
+  const pessoaId = (req as any).usuario.id;
+  const compraId = Number(req.params.id);
+  const { valor, data, cartao_conta_id } = req.body ?? {};
+  if (!Number.isInteger(compraId) || compraId <= 0) return res.status(400).json({ erro: 'id inválido' });
+  if (typeof valor !== 'number' || !Number.isFinite(valor)) return res.status(400).json({ erro: 'valor deve ser um número' });
+  if (typeof data !== 'string') return res.status(400).json({ erro: 'data é obrigatória' });
+  if (cartao_conta_id !== undefined && cartao_conta_id !== null && !Number.isInteger(cartao_conta_id)) {
+    return res.status(400).json({ erro: 'cartao_conta_id inválido' });
+  }
+  try {
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const estorno = await registrarEstorno(client, pessoaId, {
+        compraId, centavos: Math.round(valor * 100), data, cartaoContaId: cartao_conta_id,
+      });
+      await client.query('COMMIT');
+      res.status(201).json(estorno);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    if (err instanceof ErroEstorno) return res.status(err.status).json({ erro: err.message });
     next(err);
   }
 });

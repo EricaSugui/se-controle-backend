@@ -191,6 +191,57 @@ paths:
         "409":
           description: Compra já cancelada ou não pode ser estornada
 
+  compras-id-estornos:
+    post:
+      tags: [Compras]
+      summary: Registra o estorno de uma compra
+      description: >
+        Cria um lançamento negativo ligado à compra, no mês de `data` (o dia em
+        que o dinheiro voltou), copiando casa, categoria, pessoa, eixo de acerto
+        e quem paga (sem rateio próprio, o combinado do mês da compra).
+        `cartao_conta_id` é onde o dinheiro voltou; omitido, o da compra. Só
+        quem lançou a compra ou administra a casa. A compra com estorno não pode
+        ser editada nem excluída enquanto o estorno existir; o estorno não se
+        edita, exclui-se (DELETE /compras/{id}).
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [valor, data]
+              properties:
+                valor:
+                  type: number
+                  description: Quanto voltou, positivo.
+                data:
+                  type: string
+                  format: date
+                cartao_conta_id:
+                  type: integer
+                  nullable: true
+      responses:
+        "201":
+          description: Estorno criado
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/Compra"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "409":
+          description: Passa do que resta da compra, ou a compra está cancelada
+
   compras-id-parcelas:
     get:
       tags: [Compras]
@@ -483,6 +534,28 @@ schemas:
             nullable: true
             readOnly: true
             description: Pessoa da casa para quem foi a despesa; só em despesa dedutível.
+          estorno_de_id:
+            type: integer
+            nullable: true
+            readOnly: true
+            description: Preenchido quando o lançamento é o estorno (valor negativo) de outra compra.
+          estornado:
+            type: number
+            readOnly: true
+            description: Quanto já voltou desta compra (positivo; 0 sem estorno).
+          estornos:
+            type: array
+            readOnly: true
+            description: Só em GET /compras/{id}.
+            items:
+              type: object
+              properties:
+                id: { type: integer }
+                data: { type: string, format: date }
+                competencia: { type: string }
+                cartao_conta_id: { type: integer, nullable: true }
+                cartao_conta_nome: { type: string, nullable: true }
+                valor: { type: number, description: Positivo. }
           lancado_por_id:
             type: integer
             nullable: true

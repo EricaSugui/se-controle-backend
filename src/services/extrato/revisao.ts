@@ -2,6 +2,8 @@
 // sugestões e candidatos. Tudo aqui sugere; nada é decidido sem a pessoa.
 // Plano: se-controle-workspace, docs/planos/importacao-extrato-p4a.md, seção 5.
 
+import { ErroEstorno, ESTORNADO_EXPR, registrarEstorno } from '../estorno';
+
 type Consulta = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
 
 export type Filtro = 'todos' | 'pendentes' | 'resolvidos';
@@ -115,7 +117,7 @@ export async function listarMovimentos(db: Consulta, pessoaId: number, importaca
   const { rows: todos } = await db.query(
     `SELECT ${COLUNAS_MOVIMENTO},
             c.descricao AS compra_descricao, c.data::text AS compra_data, cat.nome AS compra_categoria,
-            c.total_parcelas AS compra_total_parcelas,
+            c.total_parcelas AS compra_total_parcelas, c.estorno_de_id AS compra_estorno_de_id,
             -- vinculada a uma parcela: o valor dela; à vista: o total da compra
             (SELECT sum(p.valor) FROM parcelas p
               WHERE p.compra_id = c.id AND (mb.compra_parcela IS NULL OR p.numero_parcela = mb.compra_parcela)) AS compra_valor,
@@ -432,6 +434,7 @@ function descreverDecisao(m: any) {
       registro: {
         descricao: m.compra_descricao, data: m.compra_data, valor: numeroOuNull(m.compra_valor), categoria_nome: m.compra_categoria,
         total_parcelas: numeroOuNull(m.compra_total_parcelas),
+        estorno_de_id: m.compra_estorno_de_id ?? null,
       },
     };
   }
@@ -486,12 +489,18 @@ async function buscarCandidatos(db: Consulta, pessoaId: number, contaId: number,
   for (const m of pendentes) {
     const dataRef = m.data_original ?? m.data_lancamento;
     const saida = centavos(m.valor) < 0;
-    const fonte = saida ? compras : receitas;
+    // entrada: receita ou estorno já registrado (compra negativa)
+    const fonte = saida
+      ? compras.map((r) => ({ ...r, tipo: 'compra' as const, alvo: centavos(r.valor) }))
+      : [
+          ...compras.map((r) => ({ ...r, tipo: 'compra' as const, alvo: -centavos(r.valor) })),
+          ...receitas.map((r) => ({ ...r, tipo: 'receita' as const, alvo: centavos(r.valor) })),
+        ];
     const alvo = Math.abs(centavos(m.valor));
     const lista = fonte
-      .filter((r) => centavos(r.valor) === alvo && diasEntre(r.data, dataRef) <= JANELA_DIAS)
+      .filter((r) => r.alvo === alvo && diasEntre(r.data, dataRef) <= JANELA_DIAS)
       .map<Candidato>((r) => ({
-        tipo: saida ? 'compra' : 'receita',
+        tipo: r.tipo,
         id: r.id,
         data: r.data,
         valor: Number(r.valor),
@@ -533,6 +542,7 @@ async function buscarMemorias(db: Consulta, pessoaId: number, pendentes: any[]):
        LEFT JOIN compras c ON c.id = mb.compra_id
        LEFT JOIN receitas r ON r.id = mb.receita_id
       WHERE mb.decidido_por_id = $1
+        AND c.estorno_de_id IS NULL
         AND mb.chave_memoria = ANY($2::text[])
         AND (mb.compra_id IS NOT NULL OR mb.receita_id IS NOT NULL OR mb.motivo_sem_lancamento IS NOT NULL)
       ORDER BY mb.decidido_em DESC, mb.id DESC
@@ -600,6 +610,7 @@ function sugerir(
       return [{ origem: 'fatura', decisao: 'sem_lancamento', motivo: 'fatura', nota: 'Parcelamento da fatura' }];
     }
     if (!saida && /(CANCELAMENTO|ESTORNO|DEVOLUCAO|REEMBOLSO)/.test(descricao)) {
+      if (candidatos.length === 1) return [sugestaoDeCandidato(candidatos[0])];
       return [{ origem: 'estorno', decisao: 'sem_lancamento', motivo: 'estorno', nota: null }];
     }
     // parcela de compra já lançada vem antes da memória, que criaria outra compra
@@ -634,6 +645,7 @@ function sugerir(
 }
 
 export type EntradaDecisao =
+  | { estorno_de: number }
   | { compra_id: number; parcela?: number | null }
   | { receita_id: number }
   | { motivo: 'fatura' | 'transferencia' | 'estorno' | 'outro'; nota?: string | null };
@@ -677,14 +689,15 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
   let motivo: string | null = null;
   let nota: string | null = null;
 
-  if ('compra_id' in entrada) {
+  if ('estorno_de' in entrada) {
+    compraId = await criarEstornoDaLinha(db, pessoaId, movimentoId, entrada.estorno_de);
+  } else if ('compra_id' in entrada) {
     if (!Number.isInteger(entrada.compra_id)) throw new ErroDecisao(400, 'compra_id inválido');
-    if (!saida) throw new ErroDecisao(400, 'Uma entrada de dinheiro não pode virar despesa. Use receita ou "não é gasto nem receita".');
     const parcela = entrada.parcela ?? null;
     if (parcela !== null && (!Number.isInteger(parcela) || parcela < 1)) throw new ErroDecisao(400, 'parcela inválida');
     // ligada a uma parcela: compara com o valor dela; à vista: com o total
     const { rows } = await db.query(
-      `SELECT c.id, c.total_parcelas, c.moeda_original, c.valor_original, c.conversao,
+      `SELECT c.id, c.total_parcelas, c.moeda_original, c.valor_original, c.conversao, c.estorno_de_id,
               (SELECT moeda FROM casas WHERE id = c.casa_id) AS casa_moeda,
               (SELECT sum(p.valor) FROM parcelas p
                 WHERE p.compra_id = c.id AND ($3::int IS NULL OR p.numero_parcela = $3)) AS valor
@@ -694,12 +707,17 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
     );
     if (rows.length === 0) throw new ErroDecisao(404, 'Despesa não encontrada');
     if (rows[0].casa_moeda !== 'BRL') throw new ErroDecisao(400, ERRO_CASA_NAO_BRL);
+    // entrada de dinheiro só liga a um estorno; saída, nunca a um
+    if (!saida && !rows[0].estorno_de_id) {
+      throw new ErroDecisao(400, 'Uma entrada de dinheiro não pode virar despesa. Use estorno, receita ou "não é gasto nem receita".');
+    }
+    if (saida && rows[0].estorno_de_id) throw new ErroDecisao(400, 'Uma saída de dinheiro não pode ser ligada a um estorno.');
     if (parcela !== null && parcela > Number(rows[0].total_parcelas)) {
       throw new ErroDecisao(400, `A despesa tem ${rows[0].total_parcelas} parcelas; não existe a parcela ${parcela}.`);
     }
     compraParcela = parcela;
     const valorBanco = Math.abs(Math.round(Number(movimento.valor) * 100));
-    const valorCompra = Math.round(Number(rows[0].valor) * 100);
+    const valorCompra = Math.abs(Math.round(Number(rows[0].valor) * 100));
     if (rows[0].moeda_original && rows[0].conversao === 'estimada' && parcela === null) {
       // compra em outra moeda com valor estimado: o banco confirma (depois de gravar o vínculo)
       confirmar = { compraId: entrada.compra_id, valorBanco, valorCompra };
@@ -796,6 +814,107 @@ async function confirmarConversaoReceita(
   return r.valorBanco === r.valorReceita
     ? `Conversão confirmada pelo ${fonte}.`
     : `Valor confirmado pelo ${fonte}: ${reais(r.valorBanco)} (estimado era ${reais(r.valorReceita)}).`;
+}
+
+/** "É estorno desta compra": cria o lançamento negativo no mês em que o dinheiro voltou. */
+async function criarEstornoDaLinha(db: Consulta, pessoaId: number, movimentoId: number, compraId: number): Promise<number> {
+  if (!Number.isInteger(compraId)) throw new ErroDecisao(400, 'estorno_de inválido');
+  const { rows } = await db.query(
+    `SELECT mb.valor, mb.data_lancamento::text AS data, mb.cartao_conta_id, mb.compra_id, mb.receita_id, mb.motivo_sem_lancamento,
+            (SELECT ie.fatura_vencimento::text FROM importacao_movimentos im
+               JOIN importacoes_extrato ie ON ie.id = im.importacao_id
+              WHERE im.movimento_id = mb.id AND ie.fatura_vencimento IS NOT NULL
+              ORDER BY ie.id LIMIT 1) AS fatura_vencimento
+       FROM movimentos_bancarios mb WHERE mb.id = $1 FOR UPDATE OF mb`,
+    [movimentoId]
+  );
+  const m = rows[0];
+  if (Number(m.valor) <= 0) throw new ErroDecisao(400, 'Só uma entrada de dinheiro pode ser um estorno.');
+  if (m.compra_id || m.receita_id || m.motivo_sem_lancamento) {
+    throw new ErroDecisao(409, 'Esta linha já foi resolvida. Desfaça a decisão antes.');
+  }
+  const { rows: casa } = await db.query(
+    'SELECT ca.moeda FROM compras c JOIN casas ca ON ca.id = c.casa_id WHERE c.id = $1',
+    [compraId]
+  );
+  if (casa[0] && casa[0].moeda !== 'BRL') throw new ErroDecisao(400, ERRO_CASA_NAO_BRL);
+  try {
+    const estorno = await registrarEstorno(db, pessoaId, {
+      compraId,
+      centavos: Math.round(Number(m.valor) * 100),
+      data: m.data,
+      cartaoContaId: m.cartao_conta_id,
+      faturaVencimento: m.fatura_vencimento,
+    });
+    return estorno.id;
+  } catch (err) {
+    if (err instanceof ErroEstorno) throw new ErroDecisao(err.status, err.message);
+    throw err;
+  }
+}
+
+/** Meses para trás em que se procura a compra estornada. */
+const JANELA_ESTORNO_DIAS = 400;
+
+/**
+ * "De qual compra?": despesas que ainda comportam o valor que voltou. As do
+ * mesmo valor, do mesmo meio e com nome parecido vêm primeiro.
+ */
+export async function comprasParaEstorno(db: Consulta, pessoaId: number, movimentoId: number, busca: string | null) {
+  const movimento = await lerMovimento(db, pessoaId, movimentoId);
+  if (!movimento) throw new ErroDecisao(404, 'Movimento não encontrado');
+  if (Number(movimento.valor) <= 0) throw new ErroDecisao(400, 'Só uma entrada de dinheiro pode ser um estorno.');
+  const { rows: linha } = await db.query(
+    'SELECT data_lancamento::text AS data, descricao, contraparte FROM movimentos_bancarios WHERE id = $1',
+    [movimentoId]
+  );
+  const alvo = Math.round(Number(movimento.valor) * 100);
+  const { rows } = await db.query(
+    `SELECT * FROM (
+       SELECT c.id, c.data::text AS data, c.descricao, c.total_parcelas, c.cartao_conta_id,
+              ca.nome AS casa_nome, cat.nome AS categoria_nome,
+              (SELECT sum(p.valor) FROM parcelas p WHERE p.compra_id = c.id) AS valor,
+              (SELECT p.valor FROM parcelas p WHERE p.compra_id = c.id ORDER BY p.numero_parcela LIMIT 1) AS valor_parcela,
+              ${ESTORNADO_EXPR} AS estornado
+         FROM compras c
+         JOIN casas ca ON ca.id = c.casa_id
+         JOIN casa_pessoas cp ON cp.casa_id = c.casa_id AND cp.pessoa_id = $1
+         LEFT JOIN categorias cat ON cat.id = c.categoria_id
+        WHERE ca.moeda = 'BRL' AND c.status = 'ativa' AND c.estorno_de_id IS NULL AND c.moeda_original IS NULL
+          AND (c.lancado_por_id = $1 OR cp.papel = 'admin')
+          AND c.data <= $2::date AND c.data >= $2::date - $3::int
+          AND ($4::text IS NULL OR c.descricao ILIKE '%' || $4 || '%')
+     ) x WHERE round((x.valor - x.estornado) * 100) >= $5`,
+    [pessoaId, linha[0].data, JANELA_ESTORNO_DIAS, busca, alvo]
+  );
+
+  const palavras = semAcento(`${linha[0].contraparte ?? ''} ${linha[0].descricao}`)
+    .split(/[^A-Z0-9]+/)
+    .filter((p) => p.length >= 4 && !/^(ESTORNO|CANCELAMENTO|DEVOLUCAO|REEMBOLSO|CREDITO|COMPRA|PARCIAL)$/.test(p));
+  const centavos = (v: unknown) => Math.round(Number(v) * 100);
+  return rows
+    .map((r) => {
+      const mesmoValor = centavos(r.valor) === alvo || centavos(r.valor_parcela) === alvo;
+      const mesmoMeio = r.cartao_conta_id === movimento.cartao_conta_id;
+      const nomeParecido = palavras.some((p) => semAcento(r.descricao).includes(p));
+      return {
+        id: r.id,
+        data: r.data,
+        descricao: r.descricao,
+        casa_nome: r.casa_nome,
+        categoria_nome: r.categoria_nome,
+        total_parcelas: Number(r.total_parcelas),
+        valor: Number(r.valor),
+        estornado: Number(r.estornado),
+        mesmo_valor: mesmoValor,
+        mesmo_meio: mesmoMeio,
+        nome_parecido: nomeParecido,
+        pontos: (nomeParecido ? 4 : 0) + (mesmoValor ? 2 : 0) + (mesmoMeio ? 1 : 0),
+      };
+    })
+    .sort((a, b) => b.pontos - a.pontos || b.data.localeCompare(a.data) || b.id - a.id)
+    .slice(0, 20)
+    .map(({ pontos, ...r }) => r);
 }
 
 export async function desfazerDecisao(db: Consulta, pessoaId: number, movimentoId: number): Promise<void> {
