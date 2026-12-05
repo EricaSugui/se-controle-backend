@@ -54,6 +54,8 @@ export async function pagamentosCandidatos(
        JOIN pessoas de ON de.id = ap.de_pessoa_id
        JOIN pessoas para ON para.id = ap.para_pessoa_id
       WHERE m.cartao_conta_id = $2 AND m.id = ANY($3::int[])
+        -- o pagamento criado por um repasse já é a transferência
+        AND NOT EXISTS (SELECT 1 FROM transferencias t WHERE t.acerto_pagamento_id = ap.id)
         AND NOT EXISTS (SELECT 1 FROM movimentos_bancarios o
                          WHERE o.acerto_pagamento_id = ap.id AND (o.valor < 0) = (m.valor < 0))
       ORDER BY m.id, dias, ap.id`,
@@ -110,7 +112,8 @@ async function linhaDeConta(db: Consulta, movimentoId: number) {
 export async function pagamentoParaLigar(db: Consulta, pessoaId: number, movimentoId: number, pagamentoId: number) {
   const linha = await linhaDeConta(db, movimentoId);
   const { rows } = await db.query(
-    `SELECT ap.id, ap.valor, ap.de_pessoa_id, ap.para_pessoa_id, ca.moeda
+    `SELECT ap.id, ap.valor, ap.de_pessoa_id, ap.para_pessoa_id, ca.moeda,
+            EXISTS (SELECT 1 FROM transferencias t WHERE t.acerto_pagamento_id = ap.id) AS de_repasse
        FROM acerto_pagamentos ap
        JOIN casas ca ON ca.id = ap.casa_id
        JOIN casa_pessoas eu ON eu.casa_id = ap.casa_id AND eu.pessoa_id = $2
@@ -119,6 +122,7 @@ export async function pagamentoParaLigar(db: Consulta, pessoaId: number, movimen
   );
   const pagamento = rows[0];
   if (!pagamento) throw new ErroAcerto(404, 'Pagamento não encontrado');
+  if (pagamento.de_repasse) throw new ErroAcerto(409, 'Esse pagamento veio de um repasse: ligue a linha à transferência.');
   if (pagamento.moeda !== 'BRL') throw new ErroAcerto(400, 'A importação de extrato e fatura só vale para casas em reais.');
   if ((linha.saida ? pagamento.de_pessoa_id : pagamento.para_pessoa_id) !== linha.titular_id) {
     throw new ErroAcerto(400, linha.saida

@@ -24,6 +24,7 @@ import { importarExtrato } from './importar';
 import { contasConhecidas } from './paresDeTransferencia';
 import { desfazerDecisao, listarMovimentos, opcoesDeTransferencia, registrarDecisao, soltarDaTransferencia } from './revisao';
 import { historicoDaTransferencia } from './transferencia';
+import { confirmarRepasse, contestarRepasse, listarRepasses } from './repasse';
 
 // um Pix de 500 entre as contas da Ana, como cada banco mostra
 const ofx = (conta: string, valor: string, dia: string, memo = 'PIX ENTRE CONTAS') =>
@@ -353,6 +354,79 @@ descrever('transferência entre contas (banco real)', () => {
       ['linha_solta', 'Corrente'], ['linha_ligada', 'Corrente'], ['desfeita', null],
     ]);
     await expect(historicoDaTransferencia(mockDb, bia, t.id)).rejects.toMatchObject({ status: 404 });
+  });
+
+  describe('repasse escolhendo só a pessoa', () => {
+    let casa: number;
+    const acertos = async () =>
+      (await mockDb.query('SELECT de_pessoa_id, para_pessoa_id, valor FROM acerto_pagamentos WHERE casa_id = $1', [casa])).rows;
+    beforeEach(async () => {
+      await mockDb.query('UPDATE pessoas SET supabase_user_id = gen_random_uuid() WHERE id = $1', [bia]);
+      casa = (await um(`INSERT INTO casas (nome) VALUES ('Casa do repasse') RETURNING id`, [])).id;
+      await mockDb.query(`INSERT INTO casa_pessoas (casa_id, pessoa_id, papel) VALUES ($1, $2, 'admin'), ($1, $3, 'membro')`, [casa, ana, bia]);
+    });
+
+    it('fica pendente: só o saldo de quem registrou muda; confirmar diz a conta e quita o acerto', async () => {
+      const saiu = await importar(corrente, '-500.00');
+      const antes = await revisar(saiu.loteId);
+      expect(antes.pessoas_para_repasse).toMatchObject([{ id: bia, casas_para_quitar: [{ id: casa }] }]);
+      await registrarDecisao(mockDb, ana, saiu.linha, { repasse_pessoa: { pessoa_id: bia, quita_casa_id: casa } });
+
+      expect((await revisar(saiu.loteId)).movimentos[0].decisao).toMatchObject({
+        tipo: 'transferencia', registro: { repasse: true, pendente_de_confirmacao: true, outra_conta_nome: null, quita_casa_nome: 'Casa do repasse' },
+      });
+      expect([(await conferir(corrente)).saldo_tenencia, (await conferir(daBia)).saldo_tenencia]).toEqual([500, 1000]);
+      expect((await eventos(corrente))[0].descricao).toMatch(/^Repasse para Bia.*pendente/);
+      expect(await acertos()).toEqual([]);
+
+      const daOutra = await listarRepasses(mockDb, bia);
+      expect(daOutra.para_responder).toMatchObject([{ valor: 500, quita_casa_nome: 'Casa do repasse', contas: [{ id: daBia }] }]);
+      expect((await listarRepasses(mockDb, ana)).aguardando).toHaveLength(1);
+      const id = daOutra.para_responder[0].id;
+      await expect(confirmarRepasse(mockDb, ana, id, daBia)).rejects.toMatchObject({ status: 404 });
+      await expect(confirmarRepasse(mockDb, bia, id, corrente)).rejects.toMatchObject({ status: 400 });
+
+      await confirmarRepasse(mockDb, bia, id, daBia);
+      expect((await conferir(daBia)).saldo_tenencia).toBe(1500);
+      expect(await acertos()).toEqual([{ de_pessoa_id: ana, para_pessoa_id: bia, valor: 500 }]);
+      expect((await listarRepasses(mockDb, bia)).para_responder).toEqual([]);
+
+      // desfazer leva o pagamento do acerto junto
+      await desfazerDecisao(mockDb, ana, saiu.linha);
+      expect(await acertos()).toEqual([]);
+      expect((await conferir(daBia)).saldo_tenencia).toBe(1000);
+    });
+
+    it('ligar a linha do próprio extrato confirma', async () => {
+      const saiu = await importar(corrente, '-500.00');
+      await registrarDecisao(mockDb, ana, saiu.linha, { repasse_pessoa: { pessoa_id: bia } });
+      const r = await importarExtrato(mockDb, { pessoaId: bia, cartaoContaId: daBia, lido: lerExtrato(ofx('7777002', '500.00', '20260906')) });
+      const linha = (await revisar((r as any).importacao.id, true, bia)).movimentos[0];
+      expect(linha.transferencias_registradas).toMatchObject([{ repasse: true, outra_conta_nome: null }]);
+      await registrarDecisao(mockDb, bia, linha.id, { transferencia_id: linha.transferencias_registradas[0].id });
+      expect((await revisar(saiu.loteId)).movimentos[0].decisao).toMatchObject({ registro: { pendente_de_confirmacao: false, falta_outro_lado: false } });
+      expect((await conferir(daBia)).saldo_tenencia).toBe(1500);
+    });
+
+    it('contestar não reverte nada; quem registrou vê e desfaz', async () => {
+      const entrou = await importar(corrente, '300.00');
+      await registrarDecisao(mockDb, ana, entrou.linha, { repasse_pessoa: { pessoa_id: bia } });
+      const id = (await listarRepasses(mockDb, bia)).para_responder[0].id;
+      await contestarRepasse(mockDb, bia, id, 'Não fui eu');
+      expect((await listarRepasses(mockDb, ana)).aguardando).toMatchObject([{ contestado: true, contestacao: 'Não fui eu', esperando_envia: true }]);
+      expect((await conferir(corrente)).saldo_tenencia).toBe(1300);
+      await desfazerDecisao(mockDb, ana, entrou.linha);
+      expect((await conferir(corrente)).saldo_tenencia).toBe(1000);
+      expect((await historicoDaTransferencia(mockDb, bia, id)).length).toBe(4);
+      expect((await historicoDaTransferencia(mockDb, ana, id)).map((e) => e.tipo)).toEqual(['criada', 'linha_ligada', 'contestada', 'desfeita']);
+    });
+
+    it('num passo, com as duas contas, quita na hora', async () => {
+      await mockDb.query('INSERT INTO cartao_conta_gestores (cartao_conta_id, pessoa_id, concedido_por_id) VALUES ($1, $2, $3)', [daBia, ana, bia]);
+      const saiu = await importar(corrente, '-200.00');
+      await registrarDecisao(mockDb, ana, saiu.linha, { transferencia_nova: { conta_id: daBia, quita_casa_id: casa } });
+      expect(await acertos()).toEqual([{ de_pessoa_id: ana, para_pessoa_id: bia, valor: 200 }]);
+    });
   });
 
   it('app sem a transferência não recebe a proposta e vê a linha como "não é gasto"', async () => {

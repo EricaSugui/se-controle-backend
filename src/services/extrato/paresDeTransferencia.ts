@@ -4,7 +4,7 @@
 // dinheiro. Só propõe; quem confirma é a pessoa.
 
 import { ehParaATitular } from './titular';
-import { JANELA_TRANSFERENCIA_DIAS, podeConta } from './transferencia';
+import { esperaALinha, JANELA_TRANSFERENCIA_DIAS, podeConta } from './transferencia';
 
 type Consulta = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
 
@@ -116,7 +116,7 @@ export async function paresDeTransferencia(
         AND NOT EXISTS (
           SELECT 1 FROM transferencias t
            WHERE t.desfeita_em IS NULL AND t.valor = abs(m.valor)
-             AND CASE WHEN m.valor < 0 THEN t.conta_origem_id ELSE t.conta_destino_id END = m.cartao_conta_id
+             AND ${esperaALinha('t', 'm', 'cc')}
              AND abs(t.data - m.data_lancamento) <= $3
              AND NOT EXISTS (SELECT 1 FROM movimentos_bancarios o WHERE o.transferencia_id = t.id AND (o.valor < 0) = (m.valor < 0))
         )

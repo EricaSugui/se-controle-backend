@@ -21,13 +21,15 @@ router.put('/:id/decisao', autenticar, async (req, res, next) => {
     if (!id) return res.status(400).json({ erro: 'id inválido' });
 
     const corpo = req.body ?? {};
-    const informados = ['compra_id', 'receita_id', 'motivo', 'estorno_de', 'estorno_a_identificar', 'acerto_pagamento_id', 'acerto_novo', 'transferencia_id', 'transferencia_nova', 'transferencia_par', 'transferencia_manual'].filter((campo) => corpo[campo] !== undefined && corpo[campo] !== null);
+    const informados = ['compra_id', 'receita_id', 'motivo', 'estorno_de', 'estorno_a_identificar', 'acerto_pagamento_id', 'acerto_novo', 'transferencia_id', 'transferencia_nova', 'transferencia_par', 'transferencia_manual', 'repasse_pessoa'].filter((campo) => corpo[campo] !== undefined && corpo[campo] !== null);
     if (informados.length !== 1) {
-      return res.status(400).json({ erro: 'Informe exatamente um entre compra_id, receita_id, estorno_de, estorno_a_identificar, acerto_pagamento_id, acerto_novo, transferencia_id, transferencia_nova, transferencia_par, transferencia_manual e motivo' });
+      return res.status(400).json({ erro: 'Informe exatamente um entre compra_id, receita_id, estorno_de, estorno_a_identificar, acerto_pagamento_id, acerto_novo, transferencia_id, transferencia_nova, transferencia_par, transferencia_manual, repasse_pessoa e motivo' });
     }
 
     const entrada =
-      informados[0] === 'transferencia_manual'
+      informados[0] === 'repasse_pessoa'
+        ? { repasse_pessoa: corpo.repasse_pessoa }
+        : informados[0] === 'transferencia_manual'
         ? { transferencia_manual: corpo.transferencia_manual }
         : informados[0] === 'transferencia_par'
         ? { transferencia_par: corpo.transferencia_par }

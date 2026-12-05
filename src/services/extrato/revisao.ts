@@ -4,6 +4,7 @@
 
 import { chaveDaConta, contasConhecidas, paresDeTransferencia, type ParDeTransferencia } from './paresDeTransferencia';
 import { ehParaATitular } from './titular';
+import { casasParaQuitar, confirmarRepasse, criarRepasseParaPessoa, pessoasParaRepasse, quitarAcerto, validarQuitacao } from './repasse';
 import { casasParaAcerto, criarPagamentoDaLinha, ErroAcerto, pagamentoParaLigar, pagamentosCandidatos } from './pagamentoDeAcerto';
 import {
   contasParaTransferencia, criarTransferenciaDaLinha, desfazerTransferencia, ErroTransferencia, opcoesManuais, podeConta,
@@ -148,11 +149,14 @@ export async function listarMovimentos(
             o.nome AS receita_origem,
             apc.nome AS acerto_casa, apd.nome AS acerto_de, app.nome AS acerto_para, ap.valor AS acerto_valor, ap.data::text AS acerto_data,
             CASE WHEN ${podeConta('tco', '$2')} THEN tco.nome END AS transferencia_outra_nome, tco.tipo AS transferencia_outra_tipo,
-            tcp.nome AS transferencia_outra_titular, tco.titular_id <> tcc.titular_id AS transferencia_repasse,
+            tcp.nome AS transferencia_outra_titular,
+            COALESCE(tco.titular_id, tr.pessoa_pendente_id) <> tcc.titular_id AS transferencia_repasse,
+            tr.pessoa_pendente_id IS NOT NULL AS transferencia_pendente, tr.contestada_em IS NOT NULL AS transferencia_contestada,
+            tr.contestacao AS transferencia_contestacao, tq.nome AS transferencia_quita_casa,
             -- aplicação sem extrato nenhum não tem outro lado para chegar
             tr.id IS NOT NULL
               AND NOT EXISTS (SELECT 1 FROM movimentos_bancarios o WHERE o.transferencia_id = tr.id AND o.id <> mb.id)
-              AND (tco.tipo <> 'aplicacao' OR EXISTS (SELECT 1 FROM importacoes_extrato i WHERE i.cartao_conta_id = tco.id))
+              AND (tco.id IS NULL OR tco.tipo <> 'aplicacao' OR EXISTS (SELECT 1 FROM importacoes_extrato i WHERE i.cartao_conta_id = tco.id))
               AS transferencia_falta_outro_lado,
             (SELECT o.valor FROM movimentos_bancarios o WHERE o.transferencia_id = tr.id AND o.id <> mb.id) AS transferencia_valor_outra_linha
        FROM importacao_movimentos im
@@ -168,7 +172,8 @@ export async function listarMovimentos(
        LEFT JOIN transferencias tr ON tr.id = mb.transferencia_id
        LEFT JOIN cartoes_contas tco
               ON tco.id = CASE WHEN mb.valor < 0 THEN tr.conta_destino_id ELSE tr.conta_origem_id END
-       LEFT JOIN pessoas tcp ON tcp.id = tco.titular_id
+       LEFT JOIN pessoas tcp ON tcp.id = COALESCE(tco.titular_id, tr.pessoa_pendente_id)
+       LEFT JOIN casas tq ON tq.id = tr.quita_casa_id
        LEFT JOIN cartoes_contas tcc ON tcc.id = mb.cartao_conta_id
       WHERE im.importacao_id = $1
       ORDER BY mb.data_lancamento DESC, mb.hora_lancamento DESC NULLS LAST, mb.id`,
@@ -224,6 +229,11 @@ export async function listarMovimentos(
 
   const comContas = comTransferencia && !ehCartao;
   const contasDaTransferencia = comContas ? await contasParaTransferencia(db, pessoaId, importacao.cartao_conta_id) : [];
+  const contasComQuitacao = [];
+  for (const c of contasDaTransferencia) {
+    contasComQuitacao.push({ ...c, casas_para_quitar: c.repasse ? await casasParaQuitar(db, importacao.titular_id, c.titular_id) : [] });
+  }
+  const pessoas = comContas ? await pessoasParaRepasse(db, pessoaId, importacao.cartao_conta_id) : [];
   // as já resolvidas como "transferência" (sem a outra conta) também podem se ligar a uma
   const soMarcadas = visiveis.filter((m) => m.motivo_sem_lancamento === 'transferencia');
   const transferencias = comContas
@@ -319,7 +329,7 @@ export async function listarMovimentos(
     };
   });
 
-  return { importacao, contagem, movimentos, conferencia, casas_para_acerto: casasDoAcerto, contas_para_transferencia: contasDaTransferencia };
+  return { importacao, contagem, movimentos, conferencia, casas_para_acerto: casasDoAcerto, contas_para_transferencia: contasComQuitacao, pessoas_para_repasse: pessoas };
 }
 
 /**
@@ -558,6 +568,10 @@ function descreverDecisao(m: any, { comPagamentoDeAcerto, comTransferencia }: { 
         sentido, outra_conta_nome: nome, outra_conta_tipo: m.transferencia_outra_tipo,
         outra_titular_nome: m.transferencia_outra_titular, repasse: m.transferencia_repasse === true,
         falta_outro_lado: m.transferencia_falta_outro_lado === true,
+        pendente_de_confirmacao: m.transferencia_pendente === true,
+        contestado: m.transferencia_contestada === true,
+        contestacao: m.transferencia_contestacao ?? null,
+        quita_casa_nome: m.transferencia_quita_casa ?? null,
         // com sinal; nulo enquanto só esta linha está ligada
         valor_outra_linha: m.transferencia_valor_outra_linha == null ? null : Number(m.transferencia_valor_outra_linha),
       },
@@ -683,7 +697,8 @@ async function buscarMemorias(db: Consulta, pessoaId: number, pendentes: any[]):
             c.casa_id AS c_casa_id, c.categoria_id, c.pessoa_id AS c_pessoa_id, c.forma_pagamento_id, c.descricao AS c_descricao,
             r.casa_id AS r_casa_id, r.origem_id, r.pessoa_id AS r_pessoa_id, r.observacao,
             mb.compra_id, mb.receita_id,
-            CASE WHEN mb.valor < 0 THEN t.conta_destino_id ELSE t.conta_origem_id END AS outra_conta_id
+            CASE WHEN mb.valor < 0 THEN t.conta_destino_id ELSE t.conta_origem_id END AS outra_conta_id,
+            mb.transferencia_id IS NOT NULL AS em_transferencia
        FROM movimentos_bancarios mb
        LEFT JOIN transferencias t ON t.id = mb.transferencia_id
        LEFT JOIN compras c ON c.id = mb.compra_id
@@ -700,6 +715,8 @@ async function buscarMemorias(db: Consulta, pessoaId: number, pendentes: any[]):
 
   for (const r of rows) {
     let memoria: Memoria;
+    // repasse ainda sem a conta do outro lado: não há o que repetir
+    if (r.em_transferencia && !r.outra_conta_id) continue;
     if (r.outra_conta_id) {
       memoria = { decisao: 'transferencia', conta_id: r.outra_conta_id };
     } else if (r.compra_id) {
@@ -802,7 +819,8 @@ export type EntradaDecisao =
   | { acerto_pagamento_id: number }
   | { acerto_novo: { casa_id: number; pessoa_id: number } }
   | { transferencia_id: number }
-  | { transferencia_nova: { conta_id: number } }
+  | { transferencia_nova: { conta_id: number; quita_casa_id?: number | null } }
+  | { repasse_pessoa: { pessoa_id: number; quita_casa_id?: number | null } }
   | { transferencia_par: { movimento_id: number } }
   | { transferencia_manual: { movimento_id?: number; transferencia_id?: number } }
   | { motivo: 'fatura' | 'transferencia' | 'estorno' | 'outro'; nota?: string | null };
@@ -850,7 +868,16 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
   let pagamentoId: number | null = null;
   let transferenciaId: number | null = null;
 
-  if ('transferencia_manual' in entrada) {
+  if ('repasse_pessoa' in entrada) {
+    try {
+      const { pessoa_id, quita_casa_id } = entrada.repasse_pessoa ?? ({} as { pessoa_id: number; quita_casa_id?: number });
+      if (!Number.isInteger(pessoa_id)) throw new ErroDecisao(400, 'Informe a pessoa (pessoa_id)');
+      transferenciaId = await criarRepasseParaPessoa(db, pessoaId, movimentoId, { outraPessoaId: pessoa_id, quitaCasaId: quita_casa_id });
+    } catch (err) {
+      if (err instanceof ErroTransferencia) throw new ErroDecisao(err.status, err.message);
+      throw err;
+    }
+  } else if ('transferencia_manual' in entrada) {
     try {
       transferenciaId = await ligarAMao(db, pessoaId, movimentoId, entrada.transferencia_manual);
     } catch (err) {
@@ -869,10 +896,12 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
       if ('transferencia_id' in entrada) {
         if (!Number.isInteger(entrada.transferencia_id)) throw new ErroDecisao(400, 'transferencia_id inválido');
         transferenciaId = await transferenciaParaLigar(db, movimentoId, entrada.transferencia_id);
+        await confirmarPelaLinha(db, pessoaId, movimentoId, transferenciaId);
       } else {
         const contaId = entrada.transferencia_nova?.conta_id;
         if (!Number.isInteger(contaId)) throw new ErroDecisao(400, 'Informe a outra conta (conta_id)');
         transferenciaId = await criarTransferenciaDaLinha(db, pessoaId, movimentoId, contaId);
+        await marcarQuitacao(db, pessoaId, transferenciaId, entrada.transferencia_nova.quita_casa_id);
       }
     } catch (err) {
       if (err instanceof ErroTransferencia) throw new ErroDecisao(err.status, err.message);
@@ -1004,6 +1033,29 @@ async function criarTransferenciaDoPar(db: Consulta, pessoaId: number, movimento
   return id;
 }
 
+/** Ligar a linha do próprio extrato a um repasse pendente é confirmá-lo. */
+async function confirmarPelaLinha(db: Consulta, pessoaId: number, movimentoId: number, transferenciaId: number) {
+  const { rows } = await db.query(
+    `SELECT m.cartao_conta_id FROM transferencias t, movimentos_bancarios m
+      WHERE t.id = $1 AND m.id = $2 AND t.pessoa_pendente_id IS NOT NULL`,
+    [transferenciaId, movimentoId]
+  );
+  if (rows.length > 0) await confirmarRepasse(db, pessoaId, transferenciaId, rows[0].cartao_conta_id, movimentoId);
+}
+
+/** Repasse num passo (as duas contas): já nasce confirmado, então quita na hora. */
+async function marcarQuitacao(db: Consulta, pessoaId: number, transferenciaId: number, casaId: number | null | undefined) {
+  if (casaId === null || casaId === undefined) return;
+  const { rows } = await db.query(
+    `SELECT o.titular_id AS de, d.titular_id AS para FROM transferencias t
+       JOIN cartoes_contas o ON o.id = t.conta_origem_id JOIN cartoes_contas d ON d.id = t.conta_destino_id WHERE t.id = $1`,
+    [transferenciaId]
+  );
+  const casa = await validarQuitacao(db, rows[0].de, rows[0].para, casaId);
+  await db.query('UPDATE transferencias SET quita_casa_id = $2 WHERE id = $1', [transferenciaId, casa]);
+  await quitarAcerto(db, pessoaId, transferenciaId);
+}
+
 /** A linha do outro extrato entra na transferência recém-criada. */
 async function ligarOutraLinha(db: Consulta, pessoaId: number, movimentoId: number, transferenciaId: number) {
   await db.query(
@@ -1038,6 +1090,7 @@ async function ligarAMao(
     if (!opcoes.transferencias.some((t) => t.id === transferenciaId)) {
       throw new ErroDecisao(409, 'Essa transferência não está mais esperando esta linha. Atualize a tela.');
     }
+    await confirmarPelaLinha(db, pessoaId, movimentoId, transferenciaId!);
     return transferenciaId!;
   }
   const outra = opcoes.linhas.find((l) => l.movimento_id === outroId);

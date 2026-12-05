@@ -11,7 +11,7 @@ type Consulta = { query: (sql: string, params?: unknown[]) => Promise<{ rows: an
 /** Entre as datas dos dois bancos. */
 export const JANELA_TRANSFERENCIA_DIAS = 3;
 
-export type ContaDeTransferencia = { id: number; nome: string; tipo: string; titular_nome: string; repasse: boolean };
+export type ContaDeTransferencia = { id: number; nome: string; tipo: string; titular_id: number; titular_nome: string; repasse: boolean };
 
 export type TransferenciaCandidata = {
   id: number;
@@ -28,7 +28,12 @@ export type TransferenciaCandidata = {
 /** Entre as datas, ao ligar à mão (valores ou datas diferentes). */
 export const JANELA_MANUAL_DIAS = 15;
 
-export type EventoDeTransferencia = 'criada' | 'linha_ligada' | 'linha_solta' | 'desfeita';
+export type EventoDeTransferencia = 'criada' | 'linha_ligada' | 'linha_solta' | 'confirmada' | 'contestada' | 'desfeita';
+
+/** SQL: o lado da transferência `t` que serve à linha `m` (conta `cc`): a conta dela, ou o lado em branco esperando quem é titular. */
+export const esperaALinha = (t: string, m: string, cc: string) =>
+  `(CASE WHEN ${m}.valor < 0 THEN ${t}.conta_origem_id ELSE ${t}.conta_destino_id END = ${m}.cartao_conta_id
+    OR (CASE WHEN ${m}.valor < 0 THEN ${t}.conta_origem_id ELSE ${t}.conta_destino_id END IS NULL AND ${t}.pessoa_pendente_id = ${cc}.titular_id))`;
 
 export async function registrarEvento(
   db: Consulta,
@@ -61,7 +66,7 @@ export const podeConta = (conta: string, pessoa: string) =>
  */
 export async function contasParaTransferencia(db: Consulta, pessoaId: number, contaId: number): Promise<ContaDeTransferencia[]> {
   const { rows } = await db.query(
-    `SELECT outra.id, outra.nome, outra.tipo, p.nome AS titular_nome, outra.titular_id <> cc.titular_id AS repasse
+    `SELECT outra.id, outra.nome, outra.tipo, outra.titular_id, p.nome AS titular_nome, outra.titular_id <> cc.titular_id AS repasse
        FROM cartoes_contas cc
        JOIN cartoes_contas outra ON outra.id <> cc.id
        JOIN pessoas p ON p.id = outra.titular_id
@@ -106,7 +111,7 @@ export async function transferenciasCandidatas(
        JOIN cartoes_contas cc ON cc.id = m.cartao_conta_id AND cc.tipo <> 'credito'
        JOIN transferencias t
          ON t.desfeita_em IS NULL AND t.valor = abs(m.valor)
-        AND CASE WHEN m.valor < 0 THEN t.conta_origem_id ELSE t.conta_destino_id END = m.cartao_conta_id
+        AND ${esperaALinha('t', 'm', 'cc')}
         AND abs(t.data - m.data_lancamento) <= $4
        JOIN cartoes_contas outra ON outra.id = CASE WHEN m.valor < 0 THEN t.conta_destino_id ELSE t.conta_origem_id END
        JOIN pessoas p ON p.id = outra.titular_id
@@ -129,7 +134,7 @@ export async function transferenciasCandidatas(
 
 async function linhaDeConta(db: Consulta, movimentoId: number) {
   const { rows } = await db.query(
-    `SELECT m.valor, m.data_lancamento::text AS data, m.cartao_conta_id, cc.tipo
+    `SELECT m.valor, m.data_lancamento::text AS data, m.cartao_conta_id, cc.tipo, cc.titular_id
        FROM movimentos_bancarios m
        JOIN cartoes_contas cc ON cc.id = m.cartao_conta_id
       WHERE m.id = $1`,
@@ -145,12 +150,13 @@ async function linhaDeConta(db: Consulta, movimentoId: number) {
 export async function transferenciaParaLigar(db: Consulta, movimentoId: number, transferenciaId: number): Promise<number> {
   const linha = await linhaDeConta(db, movimentoId);
   const { rows } = await db.query(
-    'SELECT id, conta_origem_id, conta_destino_id, valor, desfeita_em FROM transferencias WHERE id = $1 FOR UPDATE',
+    'SELECT id, conta_origem_id, conta_destino_id, pessoa_pendente_id, valor, desfeita_em FROM transferencias WHERE id = $1 FOR UPDATE',
     [transferenciaId]
   );
   const t = rows[0];
   // de outra conta, para esta linha, é como se não existisse
-  if (!t || (linha.saida ? t.conta_origem_id : t.conta_destino_id) !== linha.cartao_conta_id) {
+  const lado = t && (linha.saida ? t.conta_origem_id : t.conta_destino_id);
+  if (!t || !(lado === linha.cartao_conta_id || (lado === null && t.pessoa_pendente_id === linha.titular_id))) {
     throw new ErroTransferencia(404, 'Transferência não encontrada para esta linha');
   }
   if (t.desfeita_em) throw new ErroTransferencia(409, 'Essa transferência foi desfeita. Atualize a tela.');
@@ -208,7 +214,7 @@ export async function opcoesManuais(db: Consulta, pessoaId: number, movimentoId:
        FROM movimentos_bancarios m
        JOIN cartoes_contas cc ON cc.id = m.cartao_conta_id
        JOIN transferencias t ON t.desfeita_em IS NULL AND abs(t.data - m.data_lancamento) <= $3
-        AND CASE WHEN m.valor < 0 THEN t.conta_origem_id ELSE t.conta_destino_id END = m.cartao_conta_id
+        AND ${esperaALinha('t', 'm', 'cc')}
        JOIN cartoes_contas outra ON outra.id = CASE WHEN m.valor < 0 THEN t.conta_destino_id ELSE t.conta_origem_id END
        JOIN pessoas p ON p.id = outra.titular_id
       WHERE m.id = $2
@@ -249,9 +255,9 @@ export async function soltarLinha(db: Consulta, pessoaId: number, movimentoId: n
 export async function historicoDaTransferencia(db: Consulta, pessoaId: number, transferenciaId: number) {
   const { rows: acesso } = await db.query(
     `SELECT 1 FROM transferencias t
-       JOIN cartoes_contas o ON o.id = t.conta_origem_id
-       JOIN cartoes_contas d ON d.id = t.conta_destino_id
-      WHERE t.id = $2 AND (${podeConta('o', '$1')} OR ${podeConta('d', '$1')})`,
+       LEFT JOIN cartoes_contas o ON o.id = t.conta_origem_id
+       LEFT JOIN cartoes_contas d ON d.id = t.conta_destino_id
+      WHERE t.id = $2 AND (${podeConta('o', '$1')} OR ${podeConta('d', '$1')} OR t.pessoa_pendente_id = $1)`,
     [pessoaId, transferenciaId]
   );
   if (acesso.length === 0) throw new ErroTransferencia(404, 'Transferência não encontrada');
@@ -276,10 +282,11 @@ export async function historicoDaTransferencia(db: Consulta, pessoaId: number, t
 export async function desfazerTransferencia(db: Consulta, pessoaId: number, transferenciaId: number): Promise<void> {
   const { rows } = await db.query(
     `SELECT t.criada_por_id = $1 OR (${podeConta('o', '$1')} AND ${podeConta('d', '$1')})
-            OR (o.titular_id <> d.titular_id AND $1 IN (o.titular_id, d.titular_id)) AS pode
+            OR (COALESCE(o.titular_id, t.pessoa_pendente_id) <> COALESCE(d.titular_id, t.pessoa_pendente_id)
+                AND ($1 = COALESCE(o.titular_id, t.pessoa_pendente_id) OR $1 = COALESCE(d.titular_id, t.pessoa_pendente_id))) AS pode
        FROM transferencias t
-       JOIN cartoes_contas o ON o.id = t.conta_origem_id
-       JOIN cartoes_contas d ON d.id = t.conta_destino_id
+       LEFT JOIN cartoes_contas o ON o.id = t.conta_origem_id
+       LEFT JOIN cartoes_contas d ON d.id = t.conta_destino_id
       WHERE t.id = $2`,
     [pessoaId, transferenciaId]
   );
@@ -292,10 +299,16 @@ export async function desfazerTransferencia(db: Consulta, pessoaId: number, tran
      ), soltas AS (
        UPDATE movimentos_bancarios SET transferencia_id = NULL, decidido_por_id = NULL, decidido_em = NULL
         WHERE transferencia_id = $2
+     ), pagamento AS (
+       SELECT acerto_pagamento_id AS id FROM transferencias WHERE id = $2 AND desfeita_em IS NULL
      ), desfeita AS (
-       UPDATE transferencias SET desfeita_em = now(), desfeita_por_id = $1, linhas_ao_desfazer = (SELECT ids FROM ligadas)
+       UPDATE transferencias SET desfeita_em = now(), desfeita_por_id = $1, linhas_ao_desfazer = (SELECT ids FROM ligadas),
+              acerto_pagamento_id = NULL
         WHERE id = $2 AND desfeita_em IS NULL
        RETURNING id
+     ), sem_acerto AS (
+       -- o repasse que quitou o acerto leva o pagamento junto
+       DELETE FROM acerto_pagamentos WHERE id IN (SELECT id FROM pagamento)
      )
      INSERT INTO transferencia_eventos (transferencia_id, tipo, pessoa_id) SELECT id, 'desfeita', $1 FROM desfeita`,
     [pessoaId, transferenciaId]
