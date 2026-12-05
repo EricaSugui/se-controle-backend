@@ -92,7 +92,7 @@ export function ehParaATitular(m: { contraparte: string | null }, nomeTitular: s
 
 export async function lerLote(db: Consulta, pessoaId: number, importacaoId: number) {
   const { rows } = await db.query(
-    `SELECT ie.id, ie.cartao_conta_id, cc.nome AS conta_nome, ie.formato, ie.nome_arquivo,
+    `SELECT ie.id, ie.cartao_conta_id, cc.nome AS conta_nome, cc.titular_id, ie.formato, ie.nome_arquivo,
             ie.periodo_inicio::text AS periodo_inicio, ie.periodo_fim::text AS periodo_fim,
             ie.total_lidas, ie.total_novas, ie.total_ja_vistas, ie.total_ja_resolvidas,
             ie.total_saldos, ie.total_ilegiveis, ie.linhas_ilegiveis, ie.created_at,
