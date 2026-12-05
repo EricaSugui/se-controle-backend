@@ -246,6 +246,18 @@ descrever('transferência entre contas (banco real)', () => {
     expect(primeira.sugestoes[0]).toEqual({ origem: 'transferencia', decisao: 'transferencia', conta_id: outra });
   });
 
+  it('entre duas contas do mesmo banco (Nubank), acha o par pelo nome, mesmo só com CSV', async () => {
+    await mockDb.query(`UPDATE pessoas SET nome = 'Ana Lima Teste' WHERE id = $1`, [ana]);
+    const pix = (tipo: string, valor: string, id: string, conta: string) =>
+      nubank([`05/09/2026,${valor},${id},${tipo} - Ana Lima Teste - •••.000.000-•• - NU PAGAMENTOS - IP (0260) Agência: 1 Conta: ${conta}`]);
+    const lote = async (contaId: number, lido: ReturnType<typeof nubank>) =>
+      (await importarExtrato(mockDb, { pessoaId: ana, cartaoContaId: contaId, lido }) as any).importacao.id as number;
+    const saiu = await lote(corrente, pix('Transferência enviada pelo Pix', '-60.00', 'nu-a', '2222-2'));
+    const entrou = await lote(outra, pix('Transferência recebida pelo Pix', '60.00', 'nu-b', '1111-1'));
+    expect((await revisar(saiu)).movimentos[0].pares_de_transferencia).toMatchObject([{ conta_id: outra, unico: true, repasse: false }]);
+    expect((await revisar(entrou)).movimentos[0].pares_de_transferencia).toMatchObject([{ conta_id: corrente, unico: true }]);
+  });
+
   it('app sem a transferência não recebe a proposta e vê a linha como "não é gasto"', async () => {
     const saiu = await importar(corrente, '-500.00');
     await registrarDecisao(mockDb, ana, saiu.linha, { transferencia_nova: { conta_id: outra } });
