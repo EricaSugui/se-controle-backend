@@ -183,6 +183,21 @@ essa conta é de quem importa. O número de uma conta vem dos arquivos dela ou �
 aprendido das transferências ativas cuja linha o informava (`contasConhecidas`);
 o aprendido nunca grava nada, e sai quando a transferência é desfeita.
 
+### Casos difíceis
+
+`transferencia_manual` liga linhas com valor ou data diferente (até 15 dias): cada
+conta usa o valor da própria linha. `DELETE /movimentos-bancarios/:id/transferencia`
+solta uma das duas linhas sem desfazer. Cada criação, ligação, soltura e
+desfazimento vira um registro em `transferencia_eventos`.
+
+### Repasse entre pessoas
+
+`services/extrato/repasse.ts`. Sem acesso à conta do outro lado, a transferência
+fica com esse lado em branco e `pessoa_pendente_id`; só o saldo conhecido muda.
+Confirmar (rota `/repasses` ou ligar a linha do extrato dela) preenche a conta.
+Contestar não reverte nada. "Quita o acerto" cria o pagamento no acerto na
+confirmação, e desfazer o remove.
+
 ## Testes e desenvolvimento
 
 - **TDD é a prática preferencial para código novo e mudanças relevantes**:

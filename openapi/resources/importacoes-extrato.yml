@@ -350,6 +350,180 @@ paths:
         "404":
           $ref: "../components/responses.yml#/responses/NaoEncontrado"
 
+  movimentos-bancarios-id-opcoes-de-transferencia:
+    get:
+      tags: [Importação de Extrato]
+      summary: O que dá para ligar à mão a uma linha (valores ou datas diferentes)
+      description: >
+        Linhas de outras contas que a pessoa importa e transferências esperando
+        este lado, com qualquer valor, até 15 dias, as de valor mais próximo
+        primeiro. 409 se a linha já faz parte de uma transferência.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: >
+            `valor` da linha (com sinal), `linhas` (movimento_id, conta_id,
+            conta_nome, titular_nome, repasse, data, valor com sinal, titulo e
+            dias_de_diferenca) e `transferencias` (como em
+            transferencias_registradas).
+          content:
+            application/json:
+              schema: { type: object }
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+
+  movimentos-bancarios-id-transferencia:
+    delete:
+      tags: [Importação de Extrato]
+      summary: Solta só esta linha da transferência
+      description: >
+        A linha volta para revisão; a outra linha e a transferência ficam, e o
+        lado solto passa a usar o valor e a data da linha que ficou. 409 se for
+        a única linha ligada (aí é desfazer).
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "204":
+          description: Linha solta.
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+
+  transferencias-id-historico:
+    get:
+      tags: [Importação de Extrato]
+      summary: Histórico de uma transferência
+      description: Para quem importa uma das duas contas.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: >
+            Eventos em ordem: tipo (criada, linha_ligada, linha_solta,
+            confirmada, contestada, desfeita), pessoa_nome, conta_nome (nulo sem acesso à conta) e em.
+          content:
+            application/json:
+              schema: { type: array, items: { type: object } }
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+
+  repasses:
+    get:
+      tags: [Importação de Extrato]
+      summary: Repasses esperando confirmação
+      description: >
+        `para_responder` (esperam resposta de quem consulta, com as contas elegíveis) e `aguardando` (registrados por ela ou nas contas dela, esperando outra pessoa). Cada item traz de_id, de_nome, para_id e para_nome.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Os dois grupos.
+          content:
+            application/json:
+              schema: { type: object }
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+
+  repasses-id:
+    delete:
+      tags: [Importação de Extrato]
+      summary: Desfaz um repasse
+      description: >
+        Para quem registrou ou é titular de um dos lados. Remove também o pagamento de acerto que ele criou.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "204":
+          description: Feito.
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+
+  repasses-id-confirmacao:
+    post:
+      tags: [Importação de Extrato]
+      summary: Confirma um repasse pendente
+      description: >
+        Diz em que conta foi. A conta é da pessoa esperada e acessível a quem confirma. Se marcado para quitar, cria o pagamento no acerto.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [conta_id], properties: { conta_id: { type: integer } } }
+      responses:
+        "204":
+          description: Feito.
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+
+  repasses-id-contestacao:
+    post:
+      tags: [Importação de Extrato]
+      summary: Contesta um repasse pendente
+      description: >
+        Continua pendente; quem registrou vê o aviso. Só desfazer reverte os saldos.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, properties: { motivo: { type: string, nullable: true } } }
+      responses:
+        "204":
+          description: Feito.
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+
   movimentos-bancarios-id-decisao:
     put:
       tags: [Importação de Extrato]
@@ -366,7 +540,10 @@ paths:
         dois saldos mudam; de titular diferente, é um repasse), `transferencia_id` (liga a linha à transferência já registrada
         pelo outro lado), `transferencia_par` (confirma um par: registra a
         transferência e liga também a linha do outro extrato; 409 se as duas
-        deixaram de formar um par) ou `motivo` (não é gasto nem receita). Pagamento de
+        deixaram de formar um par), `transferencia_manual` (liga à mão, com valor
+        ou data diferente, a uma linha ou transferência das opções), `repasse_pessoa`
+        (repasse escolhendo só a pessoa; fica pendente até ela confirmar; ligar a
+        linha do extrato dela também confirma) ou `motivo` (não é gasto nem receita). Pagamento de
         acerto só em linha de conta: a titular é quem paga na saída e quem
         recebe na entrada, e cada lado liga a própria linha ao mesmo pagamento.
         Transferência só em linha de conta, entre contas que não sejam cartão e
@@ -575,6 +752,18 @@ schemas:
         required: [conta_id]
         properties:
           conta_id: { type: integer }
+      repasse_pessoa:
+        type: object
+        required: [pessoa_id]
+        properties:
+          pessoa_id: { type: integer, description: Uma das pessoas_para_repasse. }
+          quita_casa_id: { type: integer, nullable: true, description: "Quita o acerto nessa casa, na confirmação." }
+      transferencia_manual:
+        type: object
+        description: Exatamente um dos dois. Cada conta usa o valor da própria linha.
+        properties:
+          movimento_id: { type: integer }
+          transferencia_id: { type: integer }
       transferencia_par:
         type: object
         description: Confirma o par com a linha de outro extrato (`pares_de_transferencia`).
@@ -649,7 +838,9 @@ schemas:
           origem), acerto (pagamento_id e registro com casa_nome, de_nome,
           para_nome, valor e data), transferencia (transferencia_id e registro
           com sentido para ou de, outra_conta_nome — nulo sem acesso a ela —,
-          outra_conta_tipo, outra_titular_nome, repasse e falta_outro_lado) ou sem_lancamento (motivo e
+          outra_conta_tipo, outra_titular_nome, repasse, falta_outro_lado e
+          valor_outra_linha — com sinal, nulo se só esta está ligada —,
+          pendente_de_confirmacao, contestado, contestacao e quita_casa_nome) ou sem_lancamento (motivo e
           nota). Sem `pagamento-de-acerto` ou `transferencia-entre-contas` em
           X-App-Suporta, o acerto ou a transferência vem como sem_lancamento
           com motivo transferencia.
@@ -791,6 +982,10 @@ schemas:
             tipo: { type: string, enum: [debito, aplicacao] }
             titular_nome: { type: string }
             repasse: { type: boolean, description: De titular diferente da conta do extrato. }
+      pessoas_para_repasse:
+        type: array
+        description: Pessoas para o repasse sem escolher a conta (id, nome e casas_para_quitar). As contas de repasse em contas_para_transferencia também trazem casas_para_quitar, e transferencia_nova aceita quita_casa_id.
+        items: { type: object }
       casas_para_acerto:
         type: array
         description: Casas em que a linha pode virar pagamento de acerto, com as outras pessoas (vazio em fatura).

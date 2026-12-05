@@ -1,9 +1,19 @@
 # Backlog — se-controle-backend
 
-> Atualizado em 2026-11-28. Fonte da verdade dos pendentes; as decisões já
+> Atualizado em 2026-12-05. Fonte da verdade dos pendentes; as decisões já
 > tomadas estão em `decisoes-superficie-api.md`.
 
 ## Entregue recentemente
+
+- 🟡 **Transferências: pares, casos difíceis e repasse entre pessoas** (2026-12-05, contrato
+  3.32.0, **fora de PROD**; migrations `1785300000028` a `…030`) — a 028 em `develop`; 029 e 030
+  em commits locais. Plano no workspace: `docs/planos/estorno-e-transferencias.md`.
+- ✅ **Estorno, conferência de saldo, pagamento de acerto no extrato, transferência entre contas e
+  repasse num passo** (em PROD em 2026-12-04, contrato 3.29.0, migrations `…021` a `…027`).
+- ✅ **Leitores novos** (inclui a fatura do cartão Nubank em CSV e PDF), "quem paga" por despesa,
+  grupos e leitura da nota liberada por grupo (em PROD em 2026-12-03).
+- ✅ **Moeda por casa, comprovantes (R2, privacidade, retenção, QR, etiquetas) e outra moeda** (em
+  PROD entre 2026-11-30 e 2026-12-02).
 
 - ✅ **Importação de fatura de cartão** (#77/#78, contrato 3.14.0, em PROD
   em 2026-11-28) — faturas do Itaú (`.xlsx`), do BTG (`.xlsx`/`.ods` sem
@@ -156,7 +166,8 @@ ponta no TCC. Procedimento: `se-controle-workspace/docs/ambiente/backup-restaura
   acerto é a pessoa da conta de destino? como aparece no relatório de acerto e no PDF?
   É mexer no cálculo que a família usa para acertar dinheiro: desenhar com calma e testar
   com os números reais antes.
-- **Regras de repasse entre pessoas (01/12/2026)** — caso levantado pela autora: um casal
+- **Regras de repasse entre pessoas (01/12/2026)** (regra automática; registrar um repasse pelo
+  extrato já existe) — caso levantado pela autora: um casal
   em que o marido trabalha e a esposa não, e ele repassa 30% do que recebe para ela. É
   diferente da receita da casa: é uma **receita individual** com uma **regra de repasse**
   (percentual, possivelmente periódica) para outra pessoa. Pensar junto com o acerto,

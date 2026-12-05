@@ -152,13 +152,13 @@ export async function calcularSaldoProjetado(
     // repasse, o da outra pessoa só para quem acompanha um dos dois lados (quem
     // vê apenas o saldo compartilhado não fica sabendo para quem foi).
     const { rows: transferencias } = await pool.query(
-      `SELECT t.cartao_conta_id, t.outra_conta_id, t.data::text AS data, t.valor,
-              outra.titular_id <> esta.titular_id AS repasse,
-              CASE WHEN ${podeConta('esta', '$3')} OR ${podeConta('outra', '$3')} THEN p.nome END AS outra_titular
+      `SELECT t.cartao_conta_id, t.outra_conta_id, t.data::text AS data, t.valor, t.pendente,
+              t.outra_titular_id <> esta.titular_id AS repasse,
+              CASE WHEN ${podeConta('esta', '$3')} OR ${podeConta('outra', '$3')} OR t.outra_titular_id = $3 THEN p.nome END AS outra_titular
          FROM transferencias_por_conta t
          JOIN cartoes_contas esta ON esta.id = t.cartao_conta_id
-         JOIN cartoes_contas outra ON outra.id = t.outra_conta_id
-         JOIN pessoas p ON p.id = outra.titular_id
+         LEFT JOIN cartoes_contas outra ON outra.id = t.outra_conta_id
+         JOIN pessoas p ON p.id = t.outra_titular_id
         WHERE t.cartao_conta_id = ANY($1) AND t.data <= $2`,
       [contaIds, ate, pessoaId]
     );
@@ -169,7 +169,7 @@ export async function calcularSaldoProjetado(
         : contas.find((c) => c.id === t.outra_conta_id)?.nome ?? 'outra conta';
       adicionarEvento(t.cartao_conta_id, {
         data: t.data, tipo: t.repasse ? 'repasse' : 'transferencia', valor: Number(t.valor),
-        descricao: `${t.repasse ? 'Repasse' : 'Transferência'} ${lado} ${outra}`,
+        descricao: `${t.repasse ? 'Repasse' : 'Transferência'} ${lado} ${outra}${t.pendente ? ' (pendente de confirmação)' : ''}`,
       });
     }
 
