@@ -6,7 +6,8 @@ import { chaveDaConta, contasConhecidas, paresDeTransferencia, type ParDeTransfe
 import { ehParaATitular } from './titular';
 import { casasParaAcerto, criarPagamentoDaLinha, ErroAcerto, pagamentoParaLigar, pagamentosCandidatos } from './pagamentoDeAcerto';
 import {
-  contasParaTransferencia, criarTransferenciaDaLinha, desfazerTransferencia, ErroTransferencia, podeConta,
+  contasParaTransferencia, criarTransferenciaDaLinha, desfazerTransferencia, ErroTransferencia, opcoesManuais, podeConta,
+  registrarEvento, soltarLinha,
   transferenciaParaLigar, transferenciasCandidatas, ultimaContaUsada,
 } from './transferencia';
 import { ehEstornoSql, ErroEstorno, ESTORNADO_EXPR, PARCELAS_CANCELADAS_EXPR, registrarEstorno, registrarEstornoAIdentificar } from '../estorno';
@@ -152,7 +153,8 @@ export async function listarMovimentos(
             tr.id IS NOT NULL
               AND NOT EXISTS (SELECT 1 FROM movimentos_bancarios o WHERE o.transferencia_id = tr.id AND o.id <> mb.id)
               AND (tco.tipo <> 'aplicacao' OR EXISTS (SELECT 1 FROM importacoes_extrato i WHERE i.cartao_conta_id = tco.id))
-              AS transferencia_falta_outro_lado
+              AS transferencia_falta_outro_lado,
+            (SELECT o.valor FROM movimentos_bancarios o WHERE o.transferencia_id = tr.id AND o.id <> mb.id) AS transferencia_valor_outra_linha
        FROM importacao_movimentos im
        JOIN movimentos_bancarios mb ON mb.id = im.movimento_id
        LEFT JOIN compras c ON c.id = mb.compra_id
@@ -556,6 +558,8 @@ function descreverDecisao(m: any, { comPagamentoDeAcerto, comTransferencia }: { 
         sentido, outra_conta_nome: nome, outra_conta_tipo: m.transferencia_outra_tipo,
         outra_titular_nome: m.transferencia_outra_titular, repasse: m.transferencia_repasse === true,
         falta_outro_lado: m.transferencia_falta_outro_lado === true,
+        // com sinal; nulo enquanto só esta linha está ligada
+        valor_outra_linha: m.transferencia_valor_outra_linha == null ? null : Number(m.transferencia_valor_outra_linha),
       },
     };
   }
@@ -800,6 +804,7 @@ export type EntradaDecisao =
   | { transferencia_id: number }
   | { transferencia_nova: { conta_id: number } }
   | { transferencia_par: { movimento_id: number } }
+  | { transferencia_manual: { movimento_id?: number; transferencia_id?: number } }
   | { motivo: 'fatura' | 'transferencia' | 'estorno' | 'outro'; nota?: string | null };
 
 // Os leitores de extrato e fatura são de bancos brasileiros: só valem para casa em reais.
@@ -845,7 +850,14 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
   let pagamentoId: number | null = null;
   let transferenciaId: number | null = null;
 
-  if ('transferencia_par' in entrada) {
+  if ('transferencia_manual' in entrada) {
+    try {
+      transferenciaId = await ligarAMao(db, pessoaId, movimentoId, entrada.transferencia_manual);
+    } catch (err) {
+      if (err instanceof ErroTransferencia) throw new ErroDecisao(err.status, err.message);
+      throw err;
+    }
+  } else if ('transferencia_par' in entrada) {
     try {
       transferenciaId = await criarTransferenciaDoPar(db, pessoaId, movimentoId, entrada.transferencia_par?.movimento_id);
     } catch (err) {
@@ -968,6 +980,7 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
     }
     throw err;
   }
+  if (transferenciaId !== null) await registrarEvento(db, transferenciaId, 'linha_ligada', pessoaId, movimentoId);
   const fonte = movimento.conta_tipo === 'credito' ? 'fatura' : 'extrato';
   if (confirmar) avisos.push(...(await confirmarConversao(db, confirmar, fonte)));
   if (confirmarReceita) avisos.push(await confirmarConversaoReceita(db, confirmarReceita, fonte));
@@ -987,13 +1000,77 @@ async function criarTransferenciaDoPar(db: Consulta, pessoaId: number, movimento
   const par = (await paresDeTransferencia(db, pessoaId, [movimentoId])).get(movimentoId)?.find((p) => p.movimento_id === outroId);
   if (!par) throw new ErroDecisao(409, 'Essas duas linhas não formam mais um par. Atualize a tela.');
   const id = await criarTransferenciaDaLinha(db, pessoaId, movimentoId, par.conta_id);
+  await ligarOutraLinha(db, pessoaId, outroId, id);
+  return id;
+}
+
+/** A linha do outro extrato entra na transferência recém-criada. */
+async function ligarOutraLinha(db: Consulta, pessoaId: number, movimentoId: number, transferenciaId: number) {
   await db.query(
     `UPDATE movimentos_bancarios
         SET transferencia_id = $2, motivo_sem_lancamento = NULL, nota = NULL, decidido_por_id = $3, decidido_em = now()
       WHERE id = $1`,
-    [outroId, id, pessoaId]
+    [movimentoId, transferenciaId, pessoaId]
   );
+  await registrarEvento(db, transferenciaId, 'linha_ligada', pessoaId, movimentoId);
+}
+
+/**
+ * Ligar à mão, com valores ou datas diferentes: a uma linha de outro extrato
+ * ou a uma transferência já registrada. Cada conta usa o valor da própria
+ * linha. Precisa de transação.
+ */
+async function ligarAMao(
+  db: Consulta,
+  pessoaId: number,
+  movimentoId: number,
+  escolha: { movimento_id?: number; transferencia_id?: number }
+): Promise<number> {
+  const { movimento_id: outroId, transferencia_id: transferenciaId } = escolha ?? {};
+  if (Number.isInteger(outroId) === Number.isInteger(transferenciaId)) {
+    throw new ErroDecisao(400, 'Informe a linha do outro extrato (movimento_id) ou a transferência (transferencia_id)');
+  }
+  const ids = Number.isInteger(outroId) ? [movimentoId, outroId] : [movimentoId];
+  await db.query('SELECT 1 FROM movimentos_bancarios WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE', [ids]);
+  const opcoes = await opcoesManuais(db, pessoaId, movimentoId);
+  if (Number.isInteger(transferenciaId)) {
+    await db.query('SELECT 1 FROM transferencias WHERE id = $1 FOR UPDATE', [transferenciaId]);
+    if (!opcoes.transferencias.some((t) => t.id === transferenciaId)) {
+      throw new ErroDecisao(409, 'Essa transferência não está mais esperando esta linha. Atualize a tela.');
+    }
+    return transferenciaId!;
+  }
+  const outra = opcoes.linhas.find((l) => l.movimento_id === outroId);
+  if (!outra) throw new ErroDecisao(409, 'Essa linha não pode mais ser ligada. Atualize a tela.');
+  const id = await criarTransferenciaDaLinha(db, pessoaId, movimentoId, outra.conta_id);
+  await ligarOutraLinha(db, pessoaId, outroId!, id);
   return id;
+}
+
+/** As opções para ligar à mão uma linha pendente (ou marcada só como "transferência"). */
+export async function opcoesDeTransferencia(db: Consulta, pessoaId: number, movimentoId: number) {
+  const movimento = await lerMovimento(db, pessoaId, movimentoId);
+  if (!movimento) throw new ErroDecisao(404, 'Movimento não encontrado');
+  if (movimento.transferencia_id) throw new ErroDecisao(409, 'Esta linha faz parte de uma transferência. Solte ou desfaça antes.');
+  try {
+    return await opcoesManuais(db, pessoaId, movimentoId);
+  } catch (err) {
+    if (err instanceof ErroTransferencia) throw new ErroDecisao(err.status, err.message);
+    throw err;
+  }
+}
+
+/** "Soltar só esta linha". Precisa de transação. */
+export async function soltarDaTransferencia(db: Consulta, pessoaId: number, movimentoId: number): Promise<void> {
+  const movimento = await lerMovimento(db, pessoaId, movimentoId);
+  if (!movimento) throw new ErroDecisao(404, 'Movimento não encontrado');
+  if (!movimento.transferencia_id) throw new ErroDecisao(409, 'Esta linha não faz parte de uma transferência.');
+  try {
+    await soltarLinha(db, pessoaId, movimentoId, movimento.transferencia_id);
+  } catch (err) {
+    if (err instanceof ErroTransferencia) throw new ErroDecisao(err.status, err.message);
+    throw err;
+  }
 }
 
 /**

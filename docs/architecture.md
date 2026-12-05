@@ -183,6 +183,13 @@ essa conta é de quem importa. O número de uma conta vem dos arquivos dela ou �
 aprendido das transferências ativas cuja linha o informava (`contasConhecidas`);
 o aprendido nunca grava nada, e sai quando a transferência é desfeita.
 
+### Casos difíceis
+
+`transferencia_manual` liga linhas com valor ou data diferente (até 15 dias): cada
+conta usa o valor da própria linha. `DELETE /movimentos-bancarios/:id/transferencia`
+solta uma das duas linhas sem desfazer. Cada criação, ligação, soltura e
+desfazimento vira um registro em `transferencia_eventos`.
+
 ## Testes e desenvolvimento
 
 - **TDD é a prática preferencial para código novo e mudanças relevantes**:

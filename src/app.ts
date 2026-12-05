@@ -31,6 +31,7 @@ import onboardingRouter from './routes/onboarding';
 import importacoesExtratoRouter from './routes/importacoesExtrato';
 import movimentosBancariosRouter from './routes/movimentosBancarios';
 import cotacoesRouter from './routes/cotacoes';
+import transferenciasRouter from './routes/transferencias';
 import fiscalRouter, { compraFiscalRouter } from './routes/fiscal';
 import comprovantesRouter, { LIMITE_CORPO as LIMITE_COMPROVANTES } from './routes/comprovantes';
 
@@ -76,6 +77,7 @@ app.use('/importacoes-extrato', importacoesExtratoRouter);
 app.use('/comprovantes', comprovantesRouter);
 app.use('/fiscal', fiscalRouter);
 app.use('/movimentos-bancarios', movimentosBancariosRouter);
+app.use('/transferencias', transferenciasRouter);
 app.use('/cotacoes', cotacoesRouter);
 app.use('/admin', adminRouter);
 

@@ -22,7 +22,8 @@ import { calcularSaldoProjetado } from '../saldoProjetado';
 import { lerExtrato } from '.';
 import { importarExtrato } from './importar';
 import { contasConhecidas } from './paresDeTransferencia';
-import { desfazerDecisao, listarMovimentos, registrarDecisao } from './revisao';
+import { desfazerDecisao, listarMovimentos, opcoesDeTransferencia, registrarDecisao, soltarDaTransferencia } from './revisao';
+import { historicoDaTransferencia } from './transferencia';
 
 // um Pix de 500 entre as contas da Ana, como cada banco mostra
 const ofx = (conta: string, valor: string, dia: string, memo = 'PIX ENTRE CONTAS') =>
@@ -306,6 +307,52 @@ descrever('transferência entre contas (banco real)', () => {
     await mockDb.query(`UPDATE movimentos_bancarios SET outro_banco = '0341', outra_conta_final = $2 WHERE id = $1`, [linha.id, `888800${outra}`.slice(-4)]);
     await registrarDecisao(mockDb, ana, linha.id, { transferencia_nova: { conta_id: cofrinho } });
     expect((await contasConhecidas(mockDb, [outra, cofrinho])).get(cofrinho)).toBeUndefined();
+  });
+
+  it('liga à mão valores e datas diferentes; cada conta usa o próprio valor', async () => {
+    const saiu = await importar(corrente, '-500.00', '20260905');
+    const entrou = await importar(outra, '490.00', '20260915');
+    const longe = await importar(outra, '500.00', '20260928');
+    const opcoes = await opcoesDeTransferencia(mockDb, ana, saiu.linha);
+    expect(opcoes.linhas.map((l) => [l.movimento_id, l.valor, l.dias_de_diferenca])).toEqual([[entrou.linha, 490, 10]]);
+    await expect(registrarDecisao(mockDb, ana, saiu.linha, { transferencia_manual: { movimento_id: longe.linha } })).rejects.toMatchObject({ status: 409 });
+
+    await registrarDecisao(mockDb, ana, saiu.linha, { transferencia_manual: { movimento_id: entrou.linha } });
+    expect([(await conferir(corrente)).saldo_tenencia, (await conferir(outra)).saldo_tenencia]).toEqual([500, 1490]);
+    expect((await revisar(saiu.loteId)).movimentos[0].decisao).toMatchObject({ registro: { valor_outra_linha: 490, falta_outro_lado: false } });
+  });
+
+  it('liga à mão a uma transferência registrada com outro valor', async () => {
+    const saiu = await importar(corrente, '-500.00');
+    await registrarDecisao(mockDb, ana, saiu.linha, { transferencia_nova: { conta_id: outra } });
+    const entrou = await importar(outra, '495.00');
+    const { transferencias } = await opcoesDeTransferencia(mockDb, ana, entrou.linha);
+    await registrarDecisao(mockDb, ana, entrou.linha, { transferencia_manual: { transferencia_id: transferencias[0].id } });
+    expect([(await conferir(corrente)).saldo_tenencia, (await conferir(outra)).saldo_tenencia]).toEqual([500, 1495]);
+  });
+
+  it('solta uma linha sem desfazer, dá para ligar de novo, e o histórico conta tudo', async () => {
+    const saiu = await importar(corrente, '-500.00');
+    await registrarDecisao(mockDb, ana, saiu.linha, { transferencia_nova: { conta_id: outra } });
+    await expect(soltarDaTransferencia(mockDb, ana, saiu.linha)).rejects.toMatchObject({ status: 409 });
+    const entrou = await importar(outra, '490.00', '20260907');
+    const [t] = (await opcoesDeTransferencia(mockDb, ana, entrou.linha)).transferencias;
+    await registrarDecisao(mockDb, ana, entrou.linha, { transferencia_manual: { transferencia_id: t.id } });
+
+    // solta a de origem: o lado dela passa a valer o da linha que ficou
+    await soltarDaTransferencia(mockDb, ana, saiu.linha);
+    expect((await revisar(saiu.loteId)).movimentos[0].status).toBe('pendente');
+    expect([(await conferir(corrente)).saldo_tenencia, (await conferir(outra)).saldo_tenencia]).toEqual([510, 1490]);
+    await registrarDecisao(mockDb, ana, saiu.linha, { transferencia_manual: { transferencia_id: t.id } });
+    expect((await conferir(corrente)).saldo_tenencia).toBe(500);
+    await desfazerDecisao(mockDb, ana, saiu.linha);
+
+    const historico = await historicoDaTransferencia(mockDb, ana, t.id);
+    expect(historico.map((e) => [e.tipo, e.conta_nome])).toEqual([
+      ['criada', null], ['linha_ligada', 'Corrente'], ['linha_ligada', 'Outro banco'],
+      ['linha_solta', 'Corrente'], ['linha_ligada', 'Corrente'], ['desfeita', null],
+    ]);
+    await expect(historicoDaTransferencia(mockDb, bia, t.id)).rejects.toMatchObject({ status: 404 });
   });
 
   it('app sem a transferência não recebe a proposta e vê a linha como "não é gasto"', async () => {
