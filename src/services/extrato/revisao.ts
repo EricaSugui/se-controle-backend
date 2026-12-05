@@ -2,12 +2,16 @@
 // sugestões e candidatos. Tudo aqui sugere; nada é decidido sem a pessoa.
 // Plano: se-controle-workspace, docs/planos/importacao-extrato-p4a.md, seção 5.
 
+import { chaveDaConta, contasConhecidas, paresDeTransferencia, type ParDeTransferencia } from './paresDeTransferencia';
+import { ehParaATitular } from './titular';
 import { casasParaAcerto, criarPagamentoDaLinha, ErroAcerto, pagamentoParaLigar, pagamentosCandidatos } from './pagamentoDeAcerto';
 import {
   contasParaTransferencia, criarTransferenciaDaLinha, desfazerTransferencia, ErroTransferencia, podeConta,
   transferenciaParaLigar, transferenciasCandidatas, ultimaContaUsada,
 } from './transferencia';
 import { ehEstornoSql, ErroEstorno, ESTORNADO_EXPR, PARCELAS_CANCELADAS_EXPR, registrarEstorno, registrarEstornoAIdentificar } from '../estorno';
+
+export { ehParaATitular };
 
 type Consulta = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
 
@@ -41,6 +45,8 @@ export type Sugestao =
   | { origem: 'candidato'; decisao: 'vinculo'; tipo: 'compra' | 'receita'; id: number; parcela?: number | null }
   | { origem: 'candidato'; decisao: 'acerto'; pagamento_id: number }
   | { origem: 'candidato'; decisao: 'transferencia'; transferencia_id: number }
+  // a linha do outro extrato que forma o par
+  | { origem: 'candidato'; decisao: 'transferencia'; par_movimento_id: number }
   // conta_id null: parece transferência, mas falta escolher a outra conta
   | { origem: 'memoria' | 'transferencia'; decisao: 'transferencia'; conta_id: number | null };
 
@@ -79,17 +85,6 @@ function ehDeInvestimento(m: { tipo_banco: string | null; acao: string | null })
   return /INVESTIMENTO/.test(semAcento(m.tipo_banco)) || /RESGATE|APLICACAO/.test(semAcento(m.acao));
 }
 
-/**
- * Pix para a própria titular: o favorecido tem o primeiro e o último nome
- * dela. Só olha o favorecido por extenso (TXT do Itaú, BTG, Nubank).
- */
-export function ehParaATitular(m: { contraparte: string | null }, nomeTitular: string | null): boolean {
-  const partes = semAcento(nomeTitular).split(/\s+/).filter((p) => p.length >= 2);
-  if (partes.length < 2 || !m.contraparte) return false;
-  const favorecido = ` ${semAcento(m.contraparte).replace(/[^A-Z0-9]+/g, ' ')} `;
-  return favorecido.includes(` ${partes[0]} `) && favorecido.includes(` ${partes[partes.length - 1]} `);
-}
-
 export async function lerLote(db: Consulta, pessoaId: number, importacaoId: number) {
   const { rows } = await db.query(
     `SELECT ie.id, ie.cartao_conta_id, cc.nome AS conta_nome, cc.titular_id, ie.formato, ie.nome_arquivo,
@@ -115,6 +110,7 @@ const COLUNAS_MOVIMENTO = `
   mb.tipo_banco, mb.chave_memoria, mb.compra_id, mb.receita_id, mb.motivo_sem_lancamento, mb.nota,
   mb.decidido_em, mb.parcela_numero, mb.parcela_total, mb.compra_parcela,
   mb.moeda_original, mb.valor_original, mb.acerto_pagamento_id, mb.transferencia_id,
+  mb.outro_banco, mb.outra_conta_final,
   CASE WHEN mb.compra_id IS NOT NULL OR mb.receita_id IS NOT NULL OR mb.motivo_sem_lancamento IS NOT NULL
          OR mb.acerto_pagamento_id IS NOT NULL OR mb.transferencia_id IS NOT NULL
        THEN 'resolvido' ELSE 'pendente' END AS status`;
@@ -231,11 +227,29 @@ export async function listarMovimentos(
   const transferencias = comContas
     ? await transferenciasCandidatas(db, pessoaId, importacao.cartao_conta_id, [...pendentes, ...soMarcadas].map((m) => m.id))
     : new Map();
+  const pares: Map<number, ParDeTransferencia[]> = comContas
+    ? await paresDeTransferencia(db, pessoaId, [...pendentes, ...soMarcadas].map((m) => m.id))
+    : new Map();
+  const conhecidas = await contasConhecidas(db, contasDaTransferencia.map((c) => c.id));
+  /** A outra conta que o banco informou, se for uma das que a pessoa importa. */
+  const contaInformada = (m: any): number | null => {
+    if (!m.outro_banco) return null;
+    const chave = chaveDaConta(m.outro_banco, m.outra_conta_final);
+    const achadas = contasDaTransferencia.filter((c) => conhecidas.get(c.id)?.has(chave));
+    return achadas.length === 1 ? achadas[0].id : null;
+  };
   const ultimaUsada = comContas ? await ultimaContaUsada(db, importacao.cartao_conta_id) : null;
   // o que parece transferência é para a própria titular: repasse não se propõe sozinho
   const proprias = contasDaTransferencia.filter((c) => !c.repasse);
   const contaProposta = proprias.find((c) => c.id === ultimaUsada)?.id ?? (proprias.length === 1 ? proprias[0].id : null);
-  const comOutraConta = (sugestoes: Sugestao[]): Sugestao[] => {
+  const comOutraConta = (m: any, sugestoes: Sugestao[]): Sugestao[] => {
+    const informada = contaInformada(m);
+    if (informada !== null) {
+      return [
+        { origem: 'transferencia', decisao: 'transferencia', conta_id: informada },
+        ...sugestoes.filter((s) => s.decisao !== 'transferencia' && !(s.origem === 'transferencia' && s.decisao === 'sem_lancamento')),
+      ];
+    }
     const proposta: Sugestao = { origem: 'transferencia', decisao: 'transferencia', conta_id: contaProposta };
     const validas = sugestoes.filter(
       (s) => s.decisao !== 'transferencia' || (comContas && contasDaTransferencia.some((c) => 'conta_id' in s && c.id === s.conta_id))
@@ -271,12 +285,15 @@ export async function listarMovimentos(
         decisao: descreverDecisao(m, { comPagamentoDeAcerto, comTransferencia }),
         sugestoes: [], candidatos: [], pagamentos_de_acerto: [],
         transferencias_registradas: transferencias.get(m.id) ?? [],
+        pares_de_transferencia: pares.get(m.id) ?? [],
       };
     }
     const meus = candidatos.get(m.id) ?? [];
     const pagamentos = acertos.get(m.id) ?? [];
     const registradas = transferencias.get(m.id) ?? [];
+    const meusPares = pares.get(m.id) ?? [];
     const sugestoes = comOutraConta(
+      m,
       sugerir(m, meus, memorias.get(m.chave_memoria) ?? [], titular_nome, categoriaTaxas, ehCartao, valoresParcelados)
     );
     return {
@@ -287,11 +304,15 @@ export async function listarMovimentos(
         ...(registradas.length === 1
           ? [{ origem: 'candidato', decisao: 'transferencia', transferencia_id: registradas[0].id } as Sugestao]
           : []),
+        ...(meusPares.length === 1 && meusPares[0].unico
+          ? [{ origem: 'candidato', decisao: 'transferencia', par_movimento_id: meusPares[0].movimento_id } as Sugestao]
+          : []),
         ...(pagamentos.length === 1 ? [{ origem: 'candidato', decisao: 'acerto', pagamento_id: pagamentos[0].id } as Sugestao] : []),
         ...sugestoes,
       ],
       pagamentos_de_acerto: pagamentos,
       transferencias_registradas: registradas,
+      pares_de_transferencia: meusPares,
       candidatos: estornoNasEntradas || Number(m.valor) < 0 ? meus : meus.filter((c) => c.tipo !== 'compra'),
     };
   });
@@ -778,6 +799,7 @@ export type EntradaDecisao =
   | { acerto_novo: { casa_id: number; pessoa_id: number } }
   | { transferencia_id: number }
   | { transferencia_nova: { conta_id: number } }
+  | { transferencia_par: { movimento_id: number } }
   | { motivo: 'fatura' | 'transferencia' | 'estorno' | 'outro'; nota?: string | null };
 
 // Os leitores de extrato e fatura são de bancos brasileiros: só valem para casa em reais.
@@ -823,7 +845,14 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
   let pagamentoId: number | null = null;
   let transferenciaId: number | null = null;
 
-  if ('transferencia_id' in entrada || 'transferencia_nova' in entrada) {
+  if ('transferencia_par' in entrada) {
+    try {
+      transferenciaId = await criarTransferenciaDoPar(db, pessoaId, movimentoId, entrada.transferencia_par?.movimento_id);
+    } catch (err) {
+      if (err instanceof ErroTransferencia) throw new ErroDecisao(err.status, err.message);
+      throw err;
+    }
+  } else if ('transferencia_id' in entrada || 'transferencia_nova' in entrada) {
     try {
       if ('transferencia_id' in entrada) {
         if (!Number.isInteger(entrada.transferencia_id)) throw new ErroDecisao(400, 'transferencia_id inválido');
@@ -947,6 +976,25 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
 
 const reais = (centavos: number) =>
   (centavos / 100).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+
+/**
+ * Confirma um par: registra a transferência pela linha e já liga a do outro
+ * extrato. Precisa de transação (a rota abre).
+ */
+async function criarTransferenciaDoPar(db: Consulta, pessoaId: number, movimentoId: number, outroId: number): Promise<number> {
+  if (!Number.isInteger(outroId)) throw new ErroDecisao(400, 'Informe a linha do outro extrato (movimento_id)');
+  await db.query('SELECT 1 FROM movimentos_bancarios WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE', [[movimentoId, outroId]]);
+  const par = (await paresDeTransferencia(db, pessoaId, [movimentoId])).get(movimentoId)?.find((p) => p.movimento_id === outroId);
+  if (!par) throw new ErroDecisao(409, 'Essas duas linhas não formam mais um par. Atualize a tela.');
+  const id = await criarTransferenciaDaLinha(db, pessoaId, movimentoId, par.conta_id);
+  await db.query(
+    `UPDATE movimentos_bancarios
+        SET transferencia_id = $2, motivo_sem_lancamento = NULL, nota = NULL, decidido_por_id = $3, decidido_em = now()
+      WHERE id = $1`,
+    [outroId, id, pessoaId]
+  );
+  return id;
+}
 
 /**
  * Compra em outra moeda com valor estimado: o valor do banco passa a ser o

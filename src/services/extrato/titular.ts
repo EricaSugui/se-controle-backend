@@ -27,6 +27,19 @@ export function nomeConfere(noArquivo: string, noSistema: string): boolean {
   return sobrenomes.some((s) => s !== primeiro && arquivo.includes(s));
 }
 
+const semAcento = (texto: string | null | undefined) => (texto ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
+
+/**
+ * Pix para a própria titular: o favorecido tem o primeiro e o último nome
+ * dela. Só olha o favorecido por extenso (TXT do Itaú, BTG, Nubank).
+ */
+export function ehParaATitular(m: { contraparte: string | null }, nomeTitular: string | null): boolean {
+  const partes = semAcento(nomeTitular).split(/\s+/).filter((p) => p.length >= 2);
+  if (partes.length < 2 || !m.contraparte) return false;
+  const favorecido = ` ${semAcento(m.contraparte).replace(/[^A-Z0-9]+/g, ' ')} `;
+  return favorecido.includes(` ${partes[0]} `) && favorecido.includes(` ${partes[partes.length - 1]} `);
+}
+
 /** PDF: o texto logo acima (até 40 pontos) da linha que casa com o rótulo, na primeira página. */
 export function nomeAcimaDe(itens: ItemPdf[], rotuloPdf: RegExp): string | null {
   const r = itens.find((i) => i.pagina === 1 && rotuloPdf.test(i.texto));

@@ -171,6 +171,18 @@ divide em linhas sem efeito, faturas, lançamentos sem linha, linha e lançament
 que não se anulam no período, e o resto sem explicação. Só o titular e quem
 gerencia a conta.
 
+### Pares entre extratos
+
+`services/extrato/paresDeTransferencia.ts` propõe como par duas linhas de contas
+diferentes que a pessoa importa: mesmo valor, sentido contrário, até 3 dias e uma
+pista (nome de quem é titular da outra conta, banco e conta informados, ou linha
+marcada como transferência). Confirmar é a decisão `transferencia_par`, que liga
+as duas linhas. O Nubank informa banco e conta do outro lado;
+`movimentos_bancarios.outro_banco` e `outra_conta_final` só são gravados quando
+essa conta é de quem importa. O número de uma conta vem dos arquivos dela ou é
+aprendido das transferências ativas cuja linha o informava (`contasConhecidas`);
+o aprendido nunca grava nada, e sai quando a transferência é desfeita.
+
 ## Testes e desenvolvimento
 
 - **TDD é a prática preferencial para código novo e mudanças relevantes**:

@@ -364,7 +364,9 @@ paths:
         mostra e liga), `transferencia_nova` (transferência para ou de outra
         conta que a pessoa também importa, com o valor e a data da linha; os
         dois saldos mudam; de titular diferente, é um repasse), `transferencia_id` (liga a linha à transferência já registrada
-        pelo outro lado) ou `motivo` (não é gasto nem receita). Pagamento de
+        pelo outro lado), `transferencia_par` (confirma um par: registra a
+        transferência e liga também a linha do outro extrato; 409 se as duas
+        deixaram de formar um par) ou `motivo` (não é gasto nem receita). Pagamento de
         acerto só em linha de conta: a titular é quem paga na saída e quem
         recebe na entrada, e cada lado liga a própria linha ao mesmo pagamento.
         Transferência só em linha de conta, entre contas que não sejam cartão e
@@ -573,6 +575,12 @@ schemas:
         required: [conta_id]
         properties:
           conta_id: { type: integer }
+      transferencia_par:
+        type: object
+        description: Confirma o par com a linha de outro extrato (`pares_de_transferencia`).
+        required: [movimento_id]
+        properties:
+          movimento_id: { type: integer }
       motivo:
         type: string
         enum: [fatura, transferencia, estorno, outro]
@@ -663,6 +671,29 @@ schemas:
             valor: { type: number }
             data: { type: string, format: date }
             dias_de_diferenca: { type: integer }
+      pares_de_transferencia:
+        type: array
+        description: >
+          Linha pendente de conta, ou marcada só como "transferência": linhas de
+          outros extratos que a pessoa importa, com o mesmo valor, sentido
+          contrário, até 3 dias e alguma pista (um dos lados cita quem é titular
+          da outra conta, informa o banco e a conta dela, ou foi marcado como
+          transferência). Com um par `unico`, a pendente traz a sugestão
+          (decisao transferencia, par_movimento_id). Par desfeito não volta. Só
+          para quem declara `transferencia-entre-contas`.
+        items:
+          type: object
+          properties:
+            movimento_id: { type: integer, description: A linha do outro extrato. }
+            conta_id: { type: integer }
+            conta_nome: { type: string }
+            titular_nome: { type: string }
+            repasse: { type: boolean }
+            data: { type: string, format: date }
+            valor: { type: number, description: "Com sinal, como no outro extrato." }
+            titulo: { type: string }
+            dias_de_diferenca: { type: integer }
+            unico: { type: boolean, description: Cada uma das duas linhas só tem a outra como par. }
       pagamentos_de_acerto:
         type: array
         description: >
