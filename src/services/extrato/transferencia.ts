@@ -1,0 +1,176 @@
+// Transferência entre contas do mesmo titular, registrada a partir do extrato
+// (se-controle-workspace, docs/planos/estorno-e-transferencias.md, seção 2).
+// A conta do arquivo e o sinal dizem um lado e a direção; a pessoa escolhe o
+// outro. Vale desde o primeiro lado: os dois saldos mudam. Quando o outro
+// extrato chega, a linha dele se liga à mesma transferência.
+
+type Consulta = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
+
+/** Entre as datas dos dois bancos. */
+export const JANELA_TRANSFERENCIA_DIAS = 3;
+
+export type ContaDeTransferencia = { id: number; nome: string; tipo: string };
+
+export type TransferenciaCandidata = {
+  id: number;
+  /** null: quem consulta não é titular nem gestor da outra conta. */
+  outra_conta_nome: string | null;
+  valor: number;
+  data: string;
+  dias_de_diferenca: number;
+};
+
+export class ErroTransferencia extends Error {
+  constructor(public status: number, mensagem: string) {
+    super(mensagem);
+  }
+}
+
+/** Condição SQL: a pessoa `pessoa` é titular ou gestora da conta `conta`. */
+export const podeConta = (conta: string, pessoa: string) =>
+  `(${conta}.titular_id = ${pessoa} OR EXISTS (SELECT 1 FROM cartao_conta_gestores g WHERE g.cartao_conta_id = ${conta}.id AND g.pessoa_id = ${pessoa}))`;
+
+/**
+ * Contas para onde (ou de onde) o dinheiro da conta pode ter ido: do mesmo
+ * titular, ativas, que não sejam cartão, e que quem consulta também importa.
+ */
+export async function contasParaTransferencia(db: Consulta, pessoaId: number, contaId: number): Promise<ContaDeTransferencia[]> {
+  const { rows } = await db.query(
+    `SELECT outra.id, outra.nome, outra.tipo
+       FROM cartoes_contas cc
+       JOIN cartoes_contas outra ON outra.titular_id = cc.titular_id AND outra.id <> cc.id
+      WHERE cc.id = $2 AND cc.tipo <> 'credito' AND outra.tipo <> 'credito' AND outra.ativo
+        AND ${podeConta('cc', '$1')} AND ${podeConta('outra', '$1')}
+      ORDER BY outra.nome, outra.id`,
+    [pessoaId, contaId]
+  );
+  return rows;
+}
+
+/** A outra conta da transferência mais recente que envolveu esta. */
+export async function ultimaContaUsada(db: Consulta, contaId: number): Promise<number | null> {
+  const { rows } = await db.query(
+    `SELECT CASE WHEN conta_origem_id = $1 THEN conta_destino_id ELSE conta_origem_id END AS outra
+       FROM transferencias
+      WHERE desfeita_em IS NULL AND (conta_origem_id = $1 OR conta_destino_id = $1)
+      ORDER BY created_at DESC, id DESC
+      LIMIT 1`,
+    [contaId]
+  );
+  return rows[0]?.outra ?? null;
+}
+
+/**
+ * Transferências já registradas que esperam a linha: a conta no lado que o
+ * sinal indica, mesmo valor, data próxima e sem linha desse lado.
+ */
+export async function transferenciasCandidatas(
+  db: Consulta,
+  pessoaId: number,
+  contaId: number,
+  movimentoIds: number[]
+): Promise<Map<number, TransferenciaCandidata[]>> {
+  const porMovimento = new Map<number, TransferenciaCandidata[]>();
+  if (movimentoIds.length === 0) return porMovimento;
+  const { rows } = await db.query(
+    `SELECT m.id AS movimento_id, t.id, t.valor, t.data::text AS data, abs(t.data - m.data_lancamento) AS dias,
+            CASE WHEN ${podeConta('outra', '$1')} THEN outra.nome END AS outra_conta_nome
+       FROM movimentos_bancarios m
+       JOIN cartoes_contas cc ON cc.id = m.cartao_conta_id AND cc.tipo <> 'credito'
+       JOIN transferencias t
+         ON t.desfeita_em IS NULL AND t.valor = abs(m.valor)
+        AND CASE WHEN m.valor < 0 THEN t.conta_origem_id ELSE t.conta_destino_id END = m.cartao_conta_id
+        AND abs(t.data - m.data_lancamento) <= $4
+       JOIN cartoes_contas outra ON outra.id = CASE WHEN m.valor < 0 THEN t.conta_destino_id ELSE t.conta_origem_id END
+      WHERE m.cartao_conta_id = $2 AND m.id = ANY($3::int[])
+        AND NOT EXISTS (SELECT 1 FROM movimentos_bancarios o
+                         WHERE o.transferencia_id = t.id AND (o.valor < 0) = (m.valor < 0))
+      ORDER BY m.id, dias, t.id`,
+    [pessoaId, contaId, movimentoIds, JANELA_TRANSFERENCIA_DIAS]
+  );
+  for (const r of rows) {
+    const lista = porMovimento.get(r.movimento_id) ?? [];
+    lista.push({ id: r.id, outra_conta_nome: r.outra_conta_nome, valor: Number(r.valor), data: r.data, dias_de_diferenca: Number(r.dias) });
+    porMovimento.set(r.movimento_id, lista);
+  }
+  return porMovimento;
+}
+
+async function linhaDeConta(db: Consulta, movimentoId: number) {
+  const { rows } = await db.query(
+    `SELECT m.valor, m.data_lancamento::text AS data, m.cartao_conta_id, cc.tipo
+       FROM movimentos_bancarios m
+       JOIN cartoes_contas cc ON cc.id = m.cartao_conta_id
+      WHERE m.id = $1`,
+    [movimentoId]
+  );
+  const linha = rows[0];
+  if (linha.tipo === 'credito') throw new ErroTransferencia(400, 'Transferência só se liga a linha de conta, não de fatura.');
+  const centavos = Math.round(Number(linha.valor) * 100);
+  return { ...linha, saida: centavos < 0, centavos: Math.abs(centavos) };
+}
+
+/** Confere que a transferência já registrada serve para a linha, e a trava. */
+export async function transferenciaParaLigar(db: Consulta, movimentoId: number, transferenciaId: number): Promise<number> {
+  const linha = await linhaDeConta(db, movimentoId);
+  const { rows } = await db.query(
+    'SELECT id, conta_origem_id, conta_destino_id, valor, desfeita_em FROM transferencias WHERE id = $1 FOR UPDATE',
+    [transferenciaId]
+  );
+  const t = rows[0];
+  // de outra conta, para esta linha, é como se não existisse
+  if (!t || (linha.saida ? t.conta_origem_id : t.conta_destino_id) !== linha.cartao_conta_id) {
+    throw new ErroTransferencia(404, 'Transferência não encontrada para esta linha');
+  }
+  if (t.desfeita_em) throw new ErroTransferencia(409, 'Essa transferência foi desfeita. Atualize a tela.');
+  if (Math.round(Number(t.valor) * 100) !== linha.centavos) {
+    throw new ErroTransferencia(400, 'O valor da transferência é diferente do valor do extrato.');
+  }
+  return t.id;
+}
+
+/** Registra a transferência que a linha mostra: valor e data do banco. */
+export async function criarTransferenciaDaLinha(db: Consulta, pessoaId: number, movimentoId: number, outraContaId: number): Promise<number> {
+  const linha = await linhaDeConta(db, movimentoId);
+  const contas = await contasParaTransferencia(db, pessoaId, linha.cartao_conta_id);
+  if (!contas.some((c) => c.id === outraContaId)) {
+    throw new ErroTransferencia(400, 'Escolha outra conta da mesma pessoa titular, que não seja cartão de crédito.');
+  }
+  const [origem, destino] = linha.saida ? [linha.cartao_conta_id, outraContaId] : [outraContaId, linha.cartao_conta_id];
+  const { rows } = await db.query(
+    `INSERT INTO transferencias (conta_origem_id, conta_destino_id, valor, data, criada_por_id)
+     VALUES ($1, $2, $3, $4, $5) RETURNING id`,
+    [origem, destino, linha.centavos / 100, linha.data, pessoaId]
+  );
+  return rows[0].id;
+}
+
+/**
+ * Desfaz a transferência inteira: os dois saldos voltam e as linhas ligadas
+ * voltam para revisão. Como mexe nas duas contas, pede acesso às duas (ou ter
+ * registrado a transferência). Um comando só: vale com ou sem transação.
+ */
+export async function desfazerTransferencia(db: Consulta, pessoaId: number, transferenciaId: number): Promise<void> {
+  const { rows } = await db.query(
+    `SELECT t.criada_por_id = $1 OR (${podeConta('o', '$1')} AND ${podeConta('d', '$1')}) AS pode
+       FROM transferencias t
+       JOIN cartoes_contas o ON o.id = t.conta_origem_id
+       JOIN cartoes_contas d ON d.id = t.conta_destino_id
+      WHERE t.id = $2`,
+    [pessoaId, transferenciaId]
+  );
+  if (rows[0]?.pode !== true) {
+    throw new ErroTransferencia(403, 'Desfazer muda o saldo das duas contas: peça a quem é titular delas.');
+  }
+  await db.query(
+    `WITH ligadas AS (
+       SELECT COALESCE(array_agg(id ORDER BY id), '{}') AS ids FROM movimentos_bancarios WHERE transferencia_id = $2
+     ), soltas AS (
+       UPDATE movimentos_bancarios SET transferencia_id = NULL, decidido_por_id = NULL, decidido_em = NULL
+        WHERE transferencia_id = $2
+     )
+     UPDATE transferencias SET desfeita_em = now(), desfeita_por_id = $1, linhas_ao_desfazer = (SELECT ids FROM ligadas)
+      WHERE id = $2 AND desfeita_em IS NULL`,
+    [pessoaId, transferenciaId]
+  );
+}

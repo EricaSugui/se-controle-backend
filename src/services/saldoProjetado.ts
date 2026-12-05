@@ -2,7 +2,7 @@ import pool from '../db';
 import { adicionarMesesCompetencia, competenciaParaData, dataParaCompetencia, mesesEntre } from '../utils/competencia';
 import { hojeNoFuso } from '../utils/fuso';
 
-export type TipoEvento = 'receita' | 'receita_esperada' | 'parcela_debito' | 'fatura' | 'despesa_esperada' | 'pagamento_acerto';
+export type TipoEvento = 'receita' | 'receita_esperada' | 'parcela_debito' | 'fatura' | 'despesa_esperada' | 'pagamento_acerto' | 'transferencia';
 
 export interface EventoProjecao {
   data: string;
@@ -143,6 +143,22 @@ export async function calcularSaldoProjetado(
     for (const a of acertos) {
       adicionarEvento(a.cartao_conta_id, {
         data: a.data, tipo: 'pagamento_acerto', descricao: 'Pagamento de acerto', valor: Number(a.valor),
+      });
+    }
+
+    // ± transferências entre contas, com ou sem a linha do extrato desse lado.
+    // O nome da outra conta só aparece se ela também está nesta projeção.
+    const { rows: transferencias } = await pool.query(
+      `SELECT cartao_conta_id, outra_conta_id, data::text AS data, valor
+         FROM transferencias_por_conta
+        WHERE cartao_conta_id = ANY($1) AND data <= $2`,
+      [contaIds, ate]
+    );
+    for (const t of transferencias) {
+      const outra = contas.find((c) => c.id === t.outra_conta_id)?.nome ?? 'outra conta';
+      adicionarEvento(t.cartao_conta_id, {
+        data: t.data, tipo: 'transferencia', valor: Number(t.valor),
+        descricao: `Transferência ${Number(t.valor) < 0 ? 'para' : 'de'} ${outra}`,
       });
     }
 
