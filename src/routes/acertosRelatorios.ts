@@ -108,8 +108,11 @@ router.get('/:acertoId/arquivo', autenticar, async (req, res, next) => {
       return res.status(403).json({ erro: 'Você não tem permissão para visualizar este acerto' });
     }
 
-    const relatorio = await obterAcerto(Number(req.params.casaId), Number(req.params.acertoId));
-    const nomeArquivo = `${relatorio.nome_arquivo_base}.${formato}`;
+    const acerto = await obterAcerto(Number(req.params.casaId), Number(req.params.acertoId));
+    // o arquivo é do período deste acerto; ?completo=true traz a conta inteira
+    const completo = req.query.completo === 'true';
+    const relatorio = completo ? { ...acerto, periodo: undefined } : acerto;
+    const nomeArquivo = `${relatorio.nome_arquivo_base}${completo ? '-completo' : ''}.${formato}`;
     let conteudo: Buffer | string;
     try {
       conteudo = formato === 'pdf'
