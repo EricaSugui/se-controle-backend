@@ -1,8 +1,9 @@
 import pool from '../db';
+import { podeConta } from './extrato/transferencia';
 import { adicionarMesesCompetencia, competenciaParaData, dataParaCompetencia, mesesEntre } from '../utils/competencia';
 import { hojeNoFuso } from '../utils/fuso';
 
-export type TipoEvento = 'receita' | 'receita_esperada' | 'parcela_debito' | 'fatura' | 'despesa_esperada' | 'pagamento_acerto';
+export type TipoEvento = 'receita' | 'receita_esperada' | 'parcela_debito' | 'fatura' | 'despesa_esperada' | 'pagamento_acerto' | 'transferencia' | 'repasse';
 
 export interface EventoProjecao {
   data: string;
@@ -143,6 +144,32 @@ export async function calcularSaldoProjetado(
     for (const a of acertos) {
       adicionarEvento(a.cartao_conta_id, {
         data: a.data, tipo: 'pagamento_acerto', descricao: 'Pagamento de acerto', valor: Number(a.valor),
+      });
+    }
+
+    // ± transferências entre contas, com ou sem a linha do extrato desse lado.
+    // O nome da outra conta só aparece se ela também está nesta projeção; no
+    // repasse, o da outra pessoa só para quem acompanha um dos dois lados (quem
+    // vê apenas o saldo compartilhado não fica sabendo para quem foi).
+    const { rows: transferencias } = await pool.query(
+      `SELECT t.cartao_conta_id, t.outra_conta_id, t.data::text AS data, t.valor,
+              outra.titular_id <> esta.titular_id AS repasse,
+              CASE WHEN ${podeConta('esta', '$3')} OR ${podeConta('outra', '$3')} THEN p.nome END AS outra_titular
+         FROM transferencias_por_conta t
+         JOIN cartoes_contas esta ON esta.id = t.cartao_conta_id
+         JOIN cartoes_contas outra ON outra.id = t.outra_conta_id
+         JOIN pessoas p ON p.id = outra.titular_id
+        WHERE t.cartao_conta_id = ANY($1) AND t.data <= $2`,
+      [contaIds, ate, pessoaId]
+    );
+    for (const t of transferencias) {
+      const lado = Number(t.valor) < 0 ? 'para' : 'de';
+      const outra = t.repasse
+        ? t.outra_titular ?? 'outra pessoa'
+        : contas.find((c) => c.id === t.outra_conta_id)?.nome ?? 'outra conta';
+      adicionarEvento(t.cartao_conta_id, {
+        data: t.data, tipo: t.repasse ? 'repasse' : 'transferencia', valor: Number(t.valor),
+        descricao: `${t.repasse ? 'Repasse' : 'Transferência'} ${lado} ${outra}`,
       });
     }
 
