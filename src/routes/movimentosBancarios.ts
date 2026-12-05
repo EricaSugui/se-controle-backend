@@ -5,7 +5,7 @@
 import { Router } from 'express';
 import pool from '../db';
 import { autenticar } from '../middleware/auth';
-import { comprasParaEstorno, desfazerDecisao, ErroDecisao, registrarDecisao } from '../services/extrato/revisao';
+import { comprasParaEstorno, desfazerDecisao, ErroDecisao, opcoesDeTransferencia, registrarDecisao, soltarDaTransferencia } from '../services/extrato/revisao';
 
 const router = Router();
 
@@ -21,13 +21,19 @@ router.put('/:id/decisao', autenticar, async (req, res, next) => {
     if (!id) return res.status(400).json({ erro: 'id inválido' });
 
     const corpo = req.body ?? {};
-    const informados = ['compra_id', 'receita_id', 'motivo', 'estorno_de', 'estorno_a_identificar', 'acerto_pagamento_id', 'acerto_novo', 'transferencia_id', 'transferencia_nova'].filter((campo) => corpo[campo] !== undefined && corpo[campo] !== null);
+    const informados = ['compra_id', 'receita_id', 'motivo', 'estorno_de', 'estorno_a_identificar', 'acerto_pagamento_id', 'acerto_novo', 'transferencia_id', 'transferencia_nova', 'transferencia_par', 'transferencia_manual', 'repasse_pessoa'].filter((campo) => corpo[campo] !== undefined && corpo[campo] !== null);
     if (informados.length !== 1) {
-      return res.status(400).json({ erro: 'Informe exatamente um entre compra_id, receita_id, estorno_de, estorno_a_identificar, acerto_pagamento_id, acerto_novo, transferencia_id, transferencia_nova e motivo' });
+      return res.status(400).json({ erro: 'Informe exatamente um entre compra_id, receita_id, estorno_de, estorno_a_identificar, acerto_pagamento_id, acerto_novo, transferencia_id, transferencia_nova, transferencia_par, transferencia_manual, repasse_pessoa e motivo' });
     }
 
     const entrada =
-      informados[0] === 'transferencia_id'
+      informados[0] === 'repasse_pessoa'
+        ? { repasse_pessoa: corpo.repasse_pessoa }
+        : informados[0] === 'transferencia_manual'
+        ? { transferencia_manual: corpo.transferencia_manual }
+        : informados[0] === 'transferencia_par'
+        ? { transferencia_par: corpo.transferencia_par }
+        : informados[0] === 'transferencia_id'
         ? { transferencia_id: corpo.transferencia_id }
         : informados[0] === 'transferencia_nova'
         ? { transferencia_nova: corpo.transferencia_nova }
@@ -72,6 +78,42 @@ router.get('/:id/compras-para-estorno', autenticar, async (req, res, next) => {
     if (!id) return res.status(400).json({ erro: 'id inválido' });
     const busca = typeof req.query.busca === 'string' && req.query.busca.trim() ? req.query.busca.trim().slice(0, 100) : null;
     res.json(await comprasParaEstorno(pool, pessoaId, id, busca));
+  } catch (err) {
+    if (err instanceof ErroDecisao) return res.status(err.status).json({ erro: err.message });
+    next(err);
+  }
+});
+
+router.get('/:id/opcoes-de-transferencia', autenticar, async (req, res, next) => {
+  try {
+    const pessoaId = (req as any).usuario.id;
+    const id = lerId(req.params.id);
+    if (!id) return res.status(400).json({ erro: 'id inválido' });
+    res.json(await opcoesDeTransferencia(pool, pessoaId, id));
+  } catch (err) {
+    if (err instanceof ErroDecisao) return res.status(err.status).json({ erro: err.message });
+    next(err);
+  }
+});
+
+// solta só esta linha; a outra ponta e a transferência ficam
+router.delete('/:id/transferencia', autenticar, async (req, res, next) => {
+  try {
+    const pessoaId = (req as any).usuario.id;
+    const id = lerId(req.params.id);
+    if (!id) return res.status(400).json({ erro: 'id inválido' });
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await soltarDaTransferencia(client, pessoaId, id);
+      await client.query('COMMIT');
+      res.status(204).send();
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
   } catch (err) {
     if (err instanceof ErroDecisao) return res.status(err.status).json({ erro: err.message });
     next(err);

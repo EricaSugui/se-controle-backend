@@ -3,7 +3,7 @@
 // padrão "Tipo - Favorecido - CPF mascarado - Banco - Agência/Conta"; o tipo
 // e o favorecido são separados para as sugestões não juntarem todos os Pix.
 
-import { dataIso, valorEmCentavos } from './normalizar';
+import { dataIso, finalDaConta, valorEmCentavos } from './normalizar';
 import type { LeituraExtrato, LinhaExtrato, LinhaIlegivel } from './tipos';
 
 export const BANCO_NUBANK = '0260';
@@ -13,6 +13,13 @@ export function separarDescricaoNubank(descricao: string): { acao: string | null
   const partes = descricao.split(' - ').map((p) => p.trim()).filter(Boolean);
   if (partes.length < 2) return { acao: null, contraparte: null };
   return { acao: partes[0], contraparte: partes[1] };
+}
+
+/** "... - BANCO (0341) Agência: 1 Conta: 12345-6": banco e final da conta do outro lado. */
+export function outraContaNubank(descricao: string): { banco: string; final: string } | null {
+  const m = descricao.match(/\((\d{3,4})\)\s*Ag[eê]ncia:\s*\S+\s+Conta:\s*([\d.-]+)/i);
+  const final = finalDaConta(m?.[2]);
+  return m && final ? { banco: m[1], final } : null;
 }
 
 /**
@@ -90,6 +97,7 @@ export function lerNubankCsv(texto: string): LeituraExtrato {
       valorCentavos,
       descricao,
       ...separarDescricaoNubank(descricao),
+      outraConta: outraContaNubank(descricao),
       tipoBanco: null,
       fitid: identificador.trim() || null,
       linhaOriginal: bruta,

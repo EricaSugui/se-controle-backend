@@ -3,7 +3,7 @@
 // conta como suportado depois de testado com um arquivo real.
 
 import { dataIso, ehLinhaDeSaldo, extrairDataOriginal, finalDaConta, saldosPorDia, valorEmCentavos } from './normalizar';
-import { BANCO_NUBANK, separarDescricaoNubank } from './nubank';
+import { BANCO_NUBANK, outraContaNubank, separarDescricaoNubank } from './nubank';
 import type { LeituraExtrato, LinhaExtrato, LinhaIlegivel } from './tipos';
 
 export function ehOfx(texto: string): boolean {
@@ -75,6 +75,7 @@ export function lerOfx(texto: string): LeituraExtrato {
       valorCentavos,
       descricao,
       ...separada,
+      outraConta: banco === BANCO_NUBANK ? outraContaNubank(descricao) : null,
       tipoBanco: tag(bloco, 'TRNTYPE'),
       fitid: tag(bloco, 'FITID'),
       linhaOriginal: original,
