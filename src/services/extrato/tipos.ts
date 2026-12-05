@@ -28,6 +28,8 @@ export type LinhaExtrato = {
   fitid: string | null;
   /** Trecho do arquivo de onde a linha saiu, sem alteração. */
   linhaOriginal: string;
+  /** Banco e final da conta do outro lado (Nubank). Só é gravado se a conta for de quem importa. */
+  outraConta?: { banco: string; final: string } | null;
   /** Fatura de cartão: "Parcela 5 de 12" → 5 e 12. Entra na chave. */
   parcelaNumero?: number | null;
   parcelaTotal?: number | null;

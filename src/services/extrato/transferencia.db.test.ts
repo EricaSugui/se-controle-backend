@@ -178,6 +178,74 @@ descrever('transferência entre contas (banco real)', () => {
     expect((await conferir(corrente)).saldo_tenencia).toBe(500);
   });
 
+  const nubank = (linhas: string[]) => lerExtrato(Buffer.from(['Data,Valor,Identificador,Descrição', ...linhas].join('\n'), 'utf-8'));
+
+  it('acha o par entre extratos já importados e confirma os dois lados de uma vez', async () => {
+    const saiu = await importar(corrente, '-500.00', '20260905', 'PIX ENTRE CONTAS');
+    const entrou = await importar(outra, '500.00', '20260907');
+    // sem pista nenhuma, coincidir o valor não basta
+    expect((await revisar(saiu.loteId)).movimentos[0].pares_de_transferencia).toEqual([]);
+
+    await registrarDecisao(mockDb, ana, entrou.linha, { motivo: 'transferencia' });
+    const linha = (await revisar(saiu.loteId)).movimentos[0];
+    expect(linha.pares_de_transferencia).toMatchObject([{ movimento_id: entrou.linha, conta_id: outra, valor: 500, dias_de_diferenca: 2, unico: true, repasse: false }]);
+    expect(linha.sugestoes[0]).toEqual({ origem: 'candidato', decisao: 'transferencia', par_movimento_id: entrou.linha });
+
+    await registrarDecisao(mockDb, ana, saiu.linha, { transferencia_par: { movimento_id: entrou.linha } });
+    expect((await um('SELECT count(DISTINCT transferencia_id)::int AS t, count(*)::int AS n FROM movimentos_bancarios WHERE id = ANY($1::int[])', [[saiu.linha, entrou.linha]]))).toEqual({ t: 1, n: 2 });
+    expect([(await conferir(corrente)).saldo_tenencia, (await conferir(outra)).saldo_tenencia]).toEqual([500, 1500]);
+
+    // desfeito, o mesmo par não é proposto de novo
+    await desfazerDecisao(mockDb, ana, saiu.linha);
+    await registrarDecisao(mockDb, ana, entrou.linha, { motivo: 'transferencia' });
+    expect((await revisar(saiu.loteId)).movimentos[0].pares_de_transferencia).toEqual([]);
+    await expect(registrarDecisao(mockDb, ana, saiu.linha, { transferencia_par: { movimento_id: entrou.linha } })).rejects.toMatchObject({ status: 409 });
+  });
+
+  it('com mais de uma linha possível, mostra todas e nenhuma é a proposta', async () => {
+    const saiu = await importar(corrente, '-500.00');
+    const a = await importar(outra, '500.00', '20260906');
+    const b = await importar(cofrinho, '500.00', '20260907');
+    await registrarDecisao(mockDb, ana, saiu.linha, { motivo: 'transferencia' });
+    const linha = (await revisar(saiu.loteId)).movimentos[0];
+    expect(linha.pares_de_transferencia.map((p) => [p.movimento_id, p.unico])).toEqual([[a.linha, false], [b.linha, false]]);
+    expect((await revisar(a.loteId)).movimentos[0].sugestoes.map((s) => s.decisao === 'transferencia' && 'par_movimento_id' in s)).not.toContain(true);
+    await registrarDecisao(mockDb, ana, saiu.linha, { transferencia_par: { movimento_id: b.linha } });
+    expect((await revisar(a.loteId)).movimentos[0].pares_de_transferencia).toEqual([]);
+  });
+
+  it('o nome de quem é titular da outra conta é pista, inclusive no repasse', async () => {
+    await mockDb.query('INSERT INTO cartao_conta_gestores (cartao_conta_id, pessoa_id, concedido_por_id) VALUES ($1, $2, $3)', [daBia, ana, bia]);
+    await mockDb.query(`UPDATE pessoas SET nome = 'Bia Souza Teste' WHERE id = $1`, [bia]);
+    const saiu = await importarExtrato(mockDb, { pessoaId: ana, cartaoContaId: corrente, lido: nubank(['05/09/2026,-70.00,n-1,Transferência enviada pelo Pix - Bia Souza Teste - •••.000.000-•• - BANCO (0341) Agência: 1 Conta: 5555-1']) });
+    await importar(daBia, '70.00');
+    const linha = (await revisar((saiu as any).importacao.id)).movimentos[0];
+    expect(linha.pares_de_transferencia).toMatchObject([{ conta_id: daBia, repasse: true, unico: true }]);
+  });
+
+  it('guarda o banco e a conta do outro lado só quando a conta é de quem importa, e sugere por eles', async () => {
+    await mockDb.query(`UPDATE pessoas SET nome = 'Ana Lima Teste' WHERE id = $1`, [ana]);
+    // a conta "Outro banco" já foi importada: banco 0341, final 8${outra}
+    await importar(outra, '1.00', '20260901');
+    const final = `888800${outra}`.slice(-4);
+    const r = await importarExtrato(mockDb, { pessoaId: ana, cartaoContaId: corrente, lido: nubank([
+      `05/09/2026,-40.00,n-1,Transferência enviada pelo Pix - Apelido - •••.000.000-•• - BANCO (0341) Agência: 1 Conta: 99${final.slice(0, 3)}-${final.slice(3)}`,
+      '06/09/2026,-41.00,n-2,Transferência enviada pelo Pix - Ana Lima Teste - •••.000.000-•• - BANCO (0208) Agência: 1 Conta: 1234-5',
+      '07/09/2026,-42.00,n-3,Transferência enviada pelo Pix - Fulano de Tal - •••.000.000-•• - BANCO (0208) Agência: 1 Conta: 7777-7',
+    ]) });
+    const { rows } = await mockDb.query(
+      `SELECT m.outro_banco, m.outra_conta_final FROM importacao_movimentos im JOIN movimentos_bancarios m ON m.id = im.movimento_id
+        WHERE im.importacao_id = $1 ORDER BY m.data_lancamento`, [(r as any).importacao.id]);
+    expect(rows).toEqual([
+      { outro_banco: '0341', outra_conta_final: final },
+      { outro_banco: '0208', outra_conta_final: '2345' },
+      { outro_banco: null, outra_conta_final: null },
+    ]);
+    const revisao = await revisar((r as any).importacao.id);
+    const primeira = revisao.movimentos.find((m) => m.valor === -40)!;
+    expect(primeira.sugestoes[0]).toEqual({ origem: 'transferencia', decisao: 'transferencia', conta_id: outra });
+  });
+
   it('app sem a transferência não recebe a proposta e vê a linha como "não é gasto"', async () => {
     const saiu = await importar(corrente, '-500.00');
     await registrarDecisao(mockDb, ana, saiu.linha, { transferencia_nova: { conta_id: outra } });

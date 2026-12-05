@@ -13,6 +13,9 @@
 import { chaveParaParear, formatosParceiros, parearEntreFormatos } from './entreFormatos';
 import { chaveMemoria } from './normalizar';
 import { descricaoParaGravar } from './nubank';
+import { chaveDaConta, contasConhecidas } from './paresDeTransferencia';
+import { ehParaATitular } from './titular';
+import { podeConta } from './transferencia';
 import type { ExtratoLido, LinhaComChave } from './tipos';
 
 type Consulta = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
@@ -142,6 +145,25 @@ async function parearComOutroFormato(db: Consulta, cartaoContaId: number, lido: 
   return resultado;
 }
 
+/**
+ * O banco e o final da conta do outro lado só ficam quando ela é de quem
+ * importa: o nome é o da pessoa, ou é uma conta que ela já importa. Dados de
+ * terceiros são descartados (minimização, LGPD).
+ */
+async function filtroDaOutraConta(db: Consulta, pessoaId: number, cartaoContaId: number, lido: ExtratoLido) {
+  if (!lido.linhas.some((l) => l.outraConta)) return () => null;
+  const { rows: pessoa } = await db.query('SELECT nome FROM pessoas WHERE id = $1', [pessoaId]);
+  const { rows: contas } = await db.query(
+    `SELECT cc.id FROM cartoes_contas cc WHERE cc.id <> $2 AND ${podeConta('cc', '$1')}`,
+    [pessoaId, cartaoContaId]
+  );
+  const minhas = new Set([...(await contasConhecidas(db, contas.map((c) => c.id))).values()].flatMap((chaves) => [...chaves]));
+  return (linha: LinhaComChave) =>
+    linha.outraConta && (ehParaATitular(linha, pessoa[0]?.nome ?? null) || minhas.has(chaveDaConta(linha.outraConta.banco, linha.outraConta.final)))
+      ? linha.outraConta
+      : null;
+}
+
 export async function importarExtrato(
   db: Consulta,
   params: { pessoaId: number; cartaoContaId: number; lido: ExtratoLido }
@@ -152,6 +174,7 @@ export async function importarExtrato(
 
   const avisos = await avisosDaConta(db, cartaoContaId, lido);
   const periodo = periodoDoArquivo(lido);
+  const outraContaDe = await filtroDaOutraConta(db, pessoaId, cartaoContaId, lido);
   const doOutroFormato = await parearComOutroFormato(db, cartaoContaId, lido);
 
   const { rows: loteRows } = await db.query(
@@ -182,6 +205,7 @@ export async function importarExtrato(
     const busca = await buscarExistente(db, cartaoContaId, linha);
     const existente = busca.existente ?? doOutroFormato.get(indice) ?? null;
     const chave = busca.chave;
+    const outra = outraContaDe(linha);
     let movimentoId: number;
 
     if (existente) {
@@ -199,10 +223,13 @@ export async function importarExtrato(
            parcela_numero = COALESCE(parcela_numero, $8),
            parcela_total = COALESCE(parcela_total, $9),
            moeda_original = COALESCE(moeda_original, $10),
-           valor_original = COALESCE(valor_original, $11)
+           valor_original = COALESCE(valor_original, $11),
+           outro_banco = COALESCE(outro_banco, $12),
+           outra_conta_final = COALESCE(outra_conta_final, $13)
          WHERE id = $1`,
         [movimentoId, linha.fitid, linha.dataOriginal, linha.horaLancamento ?? null, linha.acao, linha.contraparte, linha.tipoBanco, linha.parcelaNumero ?? null, linha.parcelaTotal ?? null,
-         linha.moedaOriginal ?? null, linha.valorOriginalCentavos != null ? emReais(linha.valorOriginalCentavos) : null]
+         linha.moedaOriginal ?? null, linha.valorOriginalCentavos != null ? emReais(linha.valorOriginalCentavos) : null,
+         outra?.banco ?? null, outra?.final ?? null]
       );
     } else {
       novas++;
@@ -210,8 +237,8 @@ export async function importarExtrato(
         `INSERT INTO movimentos_bancarios
            (cartao_conta_id, chave_natural, fitid, data_lancamento, hora_lancamento, data_original, valor,
             descricao, acao, contraparte, tipo_banco, linha_original, primeira_importacao_id, chave_memoria,
-            parcela_numero, parcela_total, moeda_original, valor_original)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+            parcela_numero, parcela_total, moeda_original, valor_original, outro_banco, outra_conta_final)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)
          RETURNING id`,
         [
           cartaoContaId, chave, linha.fitid, linha.dataLancamento, linha.horaLancamento ?? null, linha.dataOriginal,
@@ -219,6 +246,7 @@ export async function importarExtrato(
           null, importacaoId, chaveMemoria(linha, lido.conta.banco),
           linha.parcelaNumero ?? null, linha.parcelaTotal ?? null,
           linha.moedaOriginal ?? null, linha.valorOriginalCentavos != null ? emReais(linha.valorOriginalCentavos) : null,
+          outra?.banco ?? null, outra?.final ?? null,
         ]
       );
       movimentoId = rows[0].id;
