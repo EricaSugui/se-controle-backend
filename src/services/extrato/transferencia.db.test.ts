@@ -380,7 +380,7 @@ descrever('transferência entre contas (banco real)', () => {
       expect(await acertos()).toEqual([]);
 
       const daOutra = await listarRepasses(mockDb, bia);
-      expect(daOutra.para_responder).toMatchObject([{ valor: 500, quita_casa_nome: 'Casa do repasse', contas: [{ id: daBia }] }]);
+      expect(daOutra.para_responder).toMatchObject([{ de_id: ana, para_id: bia, valor: 500, quita_casa_nome: 'Casa do repasse', contas: [{ id: daBia }] }]);
       expect((await listarRepasses(mockDb, ana)).aguardando).toHaveLength(1);
       const id = daOutra.para_responder[0].id;
       await expect(confirmarRepasse(mockDb, ana, id, daBia)).rejects.toMatchObject({ status: 404 });

@@ -162,6 +162,7 @@ export async function contestarRepasse(db: Consulta, pessoaId: number, transfere
 export async function listarRepasses(db: Consulta, pessoaId: number) {
   const { rows } = await db.query(
     `SELECT t.id, t.valor, t.data::text AS data, pend.nome AS pendente_nome, outro.nome AS outro_nome,
+            pend.id AS pendente_id, outro.id AS outro_id,
             t.conta_origem_id IS NULL AS pendente_envia,
             criador.nome AS criada_por_nome, casa.nome AS quita_casa_nome,
             t.contestada_em IS NOT NULL AS contestado, t.contestacao,
@@ -185,6 +186,8 @@ export async function listarRepasses(db: Consulta, pessoaId: number) {
     id: r.id as number,
     valor: Number(r.valor),
     data: r.data as string,
+    de_id: (r.pendente_envia ? r.pendente_id : r.outro_id) as number,
+    para_id: (r.pendente_envia ? r.outro_id : r.pendente_id) as number,
     de_nome: (r.pendente_envia ? r.pendente_nome : r.outro_nome) as string,
     para_nome: (r.pendente_envia ? r.outro_nome : r.pendente_nome) as string,
     esperando_nome: r.pendente_nome as string,

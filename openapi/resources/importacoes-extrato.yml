@@ -436,7 +436,7 @@ paths:
       tags: [Importação de Extrato]
       summary: Repasses esperando confirmação
       description: >
-        `para_responder` (esperam resposta de quem consulta, com as contas elegíveis) e `aguardando` (registrados por ela ou nas contas dela, esperando outra pessoa).
+        `para_responder` (esperam resposta de quem consulta, com as contas elegíveis) e `aguardando` (registrados por ela ou nas contas dela, esperando outra pessoa). Cada item traz de_id, de_nome, para_id e para_nome.
       security:
         - bearerAuth: []
       responses:
