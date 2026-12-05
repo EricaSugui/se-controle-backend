@@ -1,20 +1,25 @@
-// Transferência entre contas do mesmo titular, registrada a partir do extrato
+// Transferência entre contas, registrada a partir do extrato
 // (se-controle-workspace, docs/planos/estorno-e-transferencias.md, seção 2).
 // A conta do arquivo e o sinal dizem um lado e a direção; a pessoa escolhe o
 // outro. Vale desde o primeiro lado: os dois saldos mudam. Quando o outro
-// extrato chega, a linha dele se liga à mesma transferência.
+// extrato chega, a linha dele se liga à mesma transferência. Entre contas de
+// titulares diferentes é um repasse: por enquanto só quem tem acesso às duas
+// registra, num passo só (quem registrou é quem confirmou).
 
 type Consulta = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
 
 /** Entre as datas dos dois bancos. */
 export const JANELA_TRANSFERENCIA_DIAS = 3;
 
-export type ContaDeTransferencia = { id: number; nome: string; tipo: string };
+export type ContaDeTransferencia = { id: number; nome: string; tipo: string; titular_nome: string; repasse: boolean };
 
 export type TransferenciaCandidata = {
   id: number;
   /** null: quem consulta não é titular nem gestor da outra conta. */
   outra_conta_nome: string | null;
+  outra_titular_nome: string;
+  /** As duas contas são de titulares diferentes. */
+  repasse: boolean;
   valor: number;
   data: string;
   dias_de_diferenca: number;
@@ -31,17 +36,19 @@ export const podeConta = (conta: string, pessoa: string) =>
   `(${conta}.titular_id = ${pessoa} OR EXISTS (SELECT 1 FROM cartao_conta_gestores g WHERE g.cartao_conta_id = ${conta}.id AND g.pessoa_id = ${pessoa}))`;
 
 /**
- * Contas para onde (ou de onde) o dinheiro da conta pode ter ido: do mesmo
- * titular, ativas, que não sejam cartão, e que quem consulta também importa.
+ * Contas para onde (ou de onde) o dinheiro da conta pode ter ido: ativas, que
+ * não sejam cartão, e que quem consulta também importa. Primeiro as da mesma
+ * pessoa titular; as de outra são repasse.
  */
 export async function contasParaTransferencia(db: Consulta, pessoaId: number, contaId: number): Promise<ContaDeTransferencia[]> {
   const { rows } = await db.query(
-    `SELECT outra.id, outra.nome, outra.tipo
+    `SELECT outra.id, outra.nome, outra.tipo, p.nome AS titular_nome, outra.titular_id <> cc.titular_id AS repasse
        FROM cartoes_contas cc
-       JOIN cartoes_contas outra ON outra.titular_id = cc.titular_id AND outra.id <> cc.id
+       JOIN cartoes_contas outra ON outra.id <> cc.id
+       JOIN pessoas p ON p.id = outra.titular_id
       WHERE cc.id = $2 AND cc.tipo <> 'credito' AND outra.tipo <> 'credito' AND outra.ativo
         AND ${podeConta('cc', '$1')} AND ${podeConta('outra', '$1')}
-      ORDER BY outra.nome, outra.id`,
+      ORDER BY repasse, p.nome, outra.nome, outra.id`,
     [pessoaId, contaId]
   );
   return rows;
@@ -74,7 +81,8 @@ export async function transferenciasCandidatas(
   if (movimentoIds.length === 0) return porMovimento;
   const { rows } = await db.query(
     `SELECT m.id AS movimento_id, t.id, t.valor, t.data::text AS data, abs(t.data - m.data_lancamento) AS dias,
-            CASE WHEN ${podeConta('outra', '$1')} THEN outra.nome END AS outra_conta_nome
+            CASE WHEN ${podeConta('outra', '$1')} THEN outra.nome END AS outra_conta_nome,
+            p.nome AS outra_titular_nome, outra.titular_id <> cc.titular_id AS repasse
        FROM movimentos_bancarios m
        JOIN cartoes_contas cc ON cc.id = m.cartao_conta_id AND cc.tipo <> 'credito'
        JOIN transferencias t
@@ -82,6 +90,7 @@ export async function transferenciasCandidatas(
         AND CASE WHEN m.valor < 0 THEN t.conta_origem_id ELSE t.conta_destino_id END = m.cartao_conta_id
         AND abs(t.data - m.data_lancamento) <= $4
        JOIN cartoes_contas outra ON outra.id = CASE WHEN m.valor < 0 THEN t.conta_destino_id ELSE t.conta_origem_id END
+       JOIN pessoas p ON p.id = outra.titular_id
       WHERE m.cartao_conta_id = $2 AND m.id = ANY($3::int[])
         AND NOT EXISTS (SELECT 1 FROM movimentos_bancarios o
                          WHERE o.transferencia_id = t.id AND (o.valor < 0) = (m.valor < 0))
@@ -90,7 +99,10 @@ export async function transferenciasCandidatas(
   );
   for (const r of rows) {
     const lista = porMovimento.get(r.movimento_id) ?? [];
-    lista.push({ id: r.id, outra_conta_nome: r.outra_conta_nome, valor: Number(r.valor), data: r.data, dias_de_diferenca: Number(r.dias) });
+    lista.push({
+      id: r.id, outra_conta_nome: r.outra_conta_nome, outra_titular_nome: r.outra_titular_nome, repasse: r.repasse,
+      valor: Number(r.valor), data: r.data, dias_de_diferenca: Number(r.dias),
+    });
     porMovimento.set(r.movimento_id, lista);
   }
   return porMovimento;
@@ -134,7 +146,7 @@ export async function criarTransferenciaDaLinha(db: Consulta, pessoaId: number, 
   const linha = await linhaDeConta(db, movimentoId);
   const contas = await contasParaTransferencia(db, pessoaId, linha.cartao_conta_id);
   if (!contas.some((c) => c.id === outraContaId)) {
-    throw new ErroTransferencia(400, 'Escolha outra conta da mesma pessoa titular, que não seja cartão de crédito.');
+    throw new ErroTransferencia(400, 'Escolha outra conta que você também acompanha, que não seja cartão de crédito.');
   }
   const [origem, destino] = linha.saida ? [linha.cartao_conta_id, outraContaId] : [outraContaId, linha.cartao_conta_id];
   const { rows } = await db.query(
@@ -148,11 +160,13 @@ export async function criarTransferenciaDaLinha(db: Consulta, pessoaId: number, 
 /**
  * Desfaz a transferência inteira: os dois saldos voltam e as linhas ligadas
  * voltam para revisão. Como mexe nas duas contas, pede acesso às duas (ou ter
- * registrado a transferência). Um comando só: vale com ou sem transação.
+ * registrado). No repasse, quem é titular de qualquer um dos lados também
+ * desfaz. Um comando só: vale com ou sem transação.
  */
 export async function desfazerTransferencia(db: Consulta, pessoaId: number, transferenciaId: number): Promise<void> {
   const { rows } = await db.query(
-    `SELECT t.criada_por_id = $1 OR (${podeConta('o', '$1')} AND ${podeConta('d', '$1')}) AS pode
+    `SELECT t.criada_por_id = $1 OR (${podeConta('o', '$1')} AND ${podeConta('d', '$1')})
+            OR (o.titular_id <> d.titular_id AND $1 IN (o.titular_id, d.titular_id)) AS pode
        FROM transferencias t
        JOIN cartoes_contas o ON o.id = t.conta_origem_id
        JOIN cartoes_contas d ON d.id = t.conta_destino_id

@@ -143,14 +143,17 @@ registrado sem extrato ainda não mexe em conta nenhuma.
 `services/extrato/transferencia.ts`. A tabela `transferencias` tem origem,
 destino, valor e data; `movimentos_bancarios.transferencia_id` é mais uma
 decisão da linha, com no máximo uma de saída (origem) e uma de entrada
-(destino). Só entre contas do mesmo titular, que não sejam cartão. Vale desde o
+(destino). Só entre contas que a pessoa importa e que não sejam cartão. Com
+titulares diferentes é um **repasse**, concluído num passo por quem acessa as
+duas (`criada_por_id` é quem confirmou); quem é titular de um dos lados pode
+desfazer. Vale desde o
 primeiro lado: a view `transferencias_por_conta` dá o efeito em cada conta, com a
 data e o valor da própria linha quando ela existe e, sem ela, os da
 transferência; a projeção e a conferência leem essa view. Não é gasto nem
 receita. Desfazer cancela a operação (fica registrada, com as linhas que estavam
 ligadas) e devolve as linhas para revisão. Ainda não: parear linhas antes de
-existir a transferência, ligar valores diferentes, soltar uma ponta só, e o
-repasse entre pessoas.
+existir a transferência, ligar valores diferentes, soltar uma ponta só, repasse
+para conta que a pessoa não acessa (com confirmação) e repasse que quita acerto.
 
 ## Conferência com o saldo do banco
 

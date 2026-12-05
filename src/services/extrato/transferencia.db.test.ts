@@ -116,7 +116,7 @@ descrever('transferência entre contas (banco real)', () => {
     expect(registro).toMatchObject({ desfeita_por_id: ana, linhas_ao_desfazer: [saiu.linha, entrou.linha].sort((a, b) => a - b) });
   });
 
-  it('só entre contas do mesmo titular, com o valor e o lado certos', async () => {
+  it('só entre contas que a pessoa acompanha, com o valor e o lado certos', async () => {
     const saiu = await importar(corrente, '-500.00');
     await expect(registrarDecisao(mockDb, ana, saiu.linha, { transferencia_nova: { conta_id: daBia } })).rejects.toMatchObject({ status: 400 });
     await expect(registrarDecisao(mockDb, ana, saiu.linha, { transferencia_nova: { conta_id: corrente } })).rejects.toMatchObject({ status: 400 });
@@ -128,6 +128,32 @@ descrever('transferência entre contas (banco real)', () => {
     await expect(registrarDecisao(mockDb, ana, outroValor.linha, { transferencia_id: id })).rejects.toMatchObject({ status: 400 });
     const outroLado = await importar(outra, '-500.00', '20260906');
     await expect(registrarDecisao(mockDb, ana, outroLado.linha, { transferencia_id: id })).rejects.toMatchObject({ status: 404 });
+  });
+
+  it('com acesso às duas contas, para outra pessoa é um repasse concluído num passo', async () => {
+    await mockDb.query('INSERT INTO cartao_conta_gestores (cartao_conta_id, pessoa_id, concedido_por_id) VALUES ($1, $2, $3)', [daBia, ana, bia]);
+    const saiu = await importar(corrente, '-500.00');
+    const antes = await revisar(saiu.loteId);
+    expect(antes.contas_para_transferencia.map((c) => [c.id, c.repasse])).toEqual([[cofrinho, false], [outra, false], [daBia, true]]);
+
+    await registrarDecisao(mockDb, ana, saiu.linha, { transferencia_nova: { conta_id: daBia } });
+    expect((await revisar(saiu.loteId)).movimentos[0].decisao).toMatchObject({
+      tipo: 'transferencia', registro: { repasse: true, sentido: 'para', outra_conta_nome: 'Da Bia' },
+    });
+    expect((await conferir(daBia)).saldo_tenencia).toBe(1500);
+    expect((await conferir(daBia)).lancamentos_sem_linha.itens).toMatchObject([{ descricao: 'Repasse recebido' }]);
+    expect((await eventos(corrente))[0]).toMatchObject({ tipo: 'repasse', valor: -500 });
+    expect((await eventos(corrente))[0].descricao).toMatch(/^Repasse para Bia/);
+
+    // a outra titular, que não acessa a conta de origem, liga a própria linha e pode desfazer
+    const r = await importarExtrato(mockDb, { pessoaId: bia, cartaoContaId: daBia, lido: lerExtrato(ofx('7777001', '500.00', '20260906')) });
+    const loteDaBia = (r as any).importacao.id as number;
+    const linha = (await revisar(loteDaBia, true, bia)).movimentos[0];
+    expect(linha.transferencias_registradas[0]).toMatchObject({ repasse: true, outra_conta_nome: null });
+    expect(linha.transferencias_registradas[0].outra_titular_nome).toMatch(/^Ana/);
+    await registrarDecisao(mockDb, bia, linha.id, { transferencia_id: linha.transferencias_registradas[0].id });
+    await desfazerDecisao(mockDb, bia, linha.id);
+    expect((await conferir(corrente)).saldo_tenencia).toBe(1000);
   });
 
   it('para a aplicação conclui na hora; a descrição repetida propõe a mesma conta', async () => {

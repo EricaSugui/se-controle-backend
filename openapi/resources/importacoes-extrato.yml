@@ -362,8 +362,8 @@ paths:
         sem compra), `acerto_pagamento_id` (liga a um pagamento de acerto já
         registrado), `acerto_novo` (registra no acerto o pagamento que a linha
         mostra e liga), `transferencia_nova` (transferência para ou de outra
-        conta do mesmo titular, com o valor e a data da linha; os dois saldos
-        mudam), `transferencia_id` (liga a linha à transferência já registrada
+        conta que a pessoa também importa, com o valor e a data da linha; os
+        dois saldos mudam; de titular diferente, é um repasse), `transferencia_id` (liga a linha à transferência já registrada
         pelo outro lado) ou `motivo` (não é gasto nem receita). Pagamento de
         acerto só em linha de conta: a titular é quem paga na saída e quem
         recebe na entrada, e cada lado liga a própria linha ao mesmo pagamento.
@@ -422,7 +422,8 @@ paths:
         A linha volta a pendente. Não exclui a despesa ou receita criada. Numa
         transferência, desfaz a operação inteira: os dois saldos voltam, as
         linhas ligadas voltam a pendentes e o registro fica guardado; pede
-        acesso às duas contas ou ter registrado (403).
+        acesso às duas contas ou ter registrado (403); no repasse, quem é titular
+        de qualquer um dos lados também desfaz.
       security:
         - bearerAuth: []
       parameters:
@@ -640,7 +641,7 @@ schemas:
           origem), acerto (pagamento_id e registro com casa_nome, de_nome,
           para_nome, valor e data), transferencia (transferencia_id e registro
           com sentido para ou de, outra_conta_nome — nulo sem acesso a ela —,
-          outra_conta_tipo e falta_outro_lado) ou sem_lancamento (motivo e
+          outra_conta_tipo, outra_titular_nome, repasse e falta_outro_lado) ou sem_lancamento (motivo e
           nota). Sem `pagamento-de-acerto` ou `transferencia-entre-contas` em
           X-App-Suporta, o acerto ou a transferência vem como sem_lancamento
           com motivo transferencia.
@@ -657,6 +658,8 @@ schemas:
           properties:
             id: { type: integer }
             outra_conta_nome: { type: string, nullable: true }
+            outra_titular_nome: { type: string }
+            repasse: { type: boolean }
             valor: { type: number }
             data: { type: string, format: date }
             dias_de_diferenca: { type: integer }
@@ -748,13 +751,15 @@ schemas:
             type: integer
       contas_para_transferencia:
         type: array
-        description: Outras contas do mesmo titular que a pessoa importa (vazio em fatura ou sem `transferencia-entre-contas`).
+        description: Outras contas que a pessoa importa, primeiro as da mesma pessoa titular (vazio em fatura ou sem `transferencia-entre-contas`).
         items:
           type: object
           properties:
             id: { type: integer }
             nome: { type: string }
             tipo: { type: string, enum: [debito, aplicacao] }
+            titular_nome: { type: string }
+            repasse: { type: boolean, description: De titular diferente da conta do extrato. }
       casas_para_acerto:
         type: array
         description: Casas em que a linha pode virar pagamento de acerto, com as outras pessoas (vazio em fatura).

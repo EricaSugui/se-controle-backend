@@ -138,8 +138,13 @@ async function lancamentosDaConta(db: Consulta, contaId: number, de: string, ate
       WHERE m.cartao_conta_id = $1 AND m.acerto_pagamento_id IS NOT NULL AND m.data_lancamento > $2 AND m.data_lancamento <= $3
      UNION ALL
      SELECT 'transferencia', t.transferencia_id, NULL, t.data::text, t.valor,
-            CASE WHEN t.valor < 0 THEN 'Transferência enviada' ELSE 'Transferência recebida' END
+            CASE WHEN outra.titular_id <> esta.titular_id THEN 'Repasse ' ELSE 'Transferência ' END
+              || CASE WHEN outra.titular_id <> esta.titular_id
+                      THEN CASE WHEN t.valor < 0 THEN 'enviado' ELSE 'recebido' END
+                      ELSE CASE WHEN t.valor < 0 THEN 'enviada' ELSE 'recebida' END END
        FROM transferencias_por_conta t
+       JOIN cartoes_contas esta ON esta.id = t.cartao_conta_id
+       JOIN cartoes_contas outra ON outra.id = t.outra_conta_id
       WHERE t.cartao_conta_id = $1 AND t.data > $2 AND t.data <= $3
      UNION ALL
      SELECT 'fatura', f.id, NULL, f.data_vencimento::text, -SUM(p.valor),

@@ -151,6 +151,7 @@ export async function listarMovimentos(
             o.nome AS receita_origem,
             apc.nome AS acerto_casa, apd.nome AS acerto_de, app.nome AS acerto_para, ap.valor AS acerto_valor, ap.data::text AS acerto_data,
             CASE WHEN ${podeConta('tco', '$2')} THEN tco.nome END AS transferencia_outra_nome, tco.tipo AS transferencia_outra_tipo,
+            tcp.nome AS transferencia_outra_titular, tco.titular_id <> tcc.titular_id AS transferencia_repasse,
             -- aplicação sem extrato nenhum não tem outro lado para chegar
             tr.id IS NOT NULL
               AND NOT EXISTS (SELECT 1 FROM movimentos_bancarios o WHERE o.transferencia_id = tr.id AND o.id <> mb.id)
@@ -169,6 +170,8 @@ export async function listarMovimentos(
        LEFT JOIN transferencias tr ON tr.id = mb.transferencia_id
        LEFT JOIN cartoes_contas tco
               ON tco.id = CASE WHEN mb.valor < 0 THEN tr.conta_destino_id ELSE tr.conta_origem_id END
+       LEFT JOIN pessoas tcp ON tcp.id = tco.titular_id
+       LEFT JOIN cartoes_contas tcc ON tcc.id = mb.cartao_conta_id
       WHERE im.importacao_id = $1
       ORDER BY mb.data_lancamento DESC, mb.hora_lancamento DESC NULLS LAST, mb.id`,
     [importacaoId, pessoaId]
@@ -229,9 +232,9 @@ export async function listarMovimentos(
     ? await transferenciasCandidatas(db, pessoaId, importacao.cartao_conta_id, [...pendentes, ...soMarcadas].map((m) => m.id))
     : new Map();
   const ultimaUsada = comContas ? await ultimaContaUsada(db, importacao.cartao_conta_id) : null;
-  const contaProposta =
-    contasDaTransferencia.find((c) => c.id === ultimaUsada)?.id ??
-    (contasDaTransferencia.length === 1 ? contasDaTransferencia[0].id : null);
+  // o que parece transferência é para a própria titular: repasse não se propõe sozinho
+  const proprias = contasDaTransferencia.filter((c) => !c.repasse);
+  const contaProposta = proprias.find((c) => c.id === ultimaUsada)?.id ?? (proprias.length === 1 ? proprias[0].id : null);
   const comOutraConta = (sugestoes: Sugestao[]): Sugestao[] => {
     const proposta: Sugestao = { origem: 'transferencia', decisao: 'transferencia', conta_id: contaProposta };
     const validas = sugestoes.filter(
@@ -521,12 +524,16 @@ function descreverDecisao(m: any, { comPagamentoDeAcerto, comTransferencia }: { 
     const sentido = Number(m.valor) < 0 ? 'para' : 'de';
     const nome: string | null = m.transferencia_outra_nome;
     if (!comTransferencia) {
-      return { tipo: 'sem_lancamento', motivo: 'transferencia', nota: `Transferência ${sentido} ${nome ?? 'outra conta'}`, decidido_em: m.decidido_em };
+      const nota = m.transferencia_repasse
+        ? `Repasse ${sentido} ${m.transferencia_outra_titular}`
+        : `Transferência ${sentido} ${nome ?? 'outra conta'}`;
+      return { tipo: 'sem_lancamento', motivo: 'transferencia', nota, decidido_em: m.decidido_em };
     }
     return {
       tipo: 'transferencia', transferencia_id: m.transferencia_id, decidido_em: m.decidido_em,
       registro: {
         sentido, outra_conta_nome: nome, outra_conta_tipo: m.transferencia_outra_tipo,
+        outra_titular_nome: m.transferencia_outra_titular, repasse: m.transferencia_repasse === true,
         falta_outro_lado: m.transferencia_falta_outro_lado === true,
       },
     };

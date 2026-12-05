@@ -123,7 +123,7 @@ schemas:
         example: "2026-08-05"
       tipo:
         type: string
-        enum: [receita, receita_esperada, parcela_debito, fatura, despesa_esperada, pagamento_acerto, transferencia]
+        enum: [receita, receita_esperada, parcela_debito, fatura, despesa_esperada, pagamento_acerto, transferencia, repasse]
         example: fatura
       descricao:
         type: string
