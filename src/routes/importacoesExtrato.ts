@@ -125,7 +125,7 @@ router.get('/', autenticar, async (req, res, next) => {
               (SELECT count(*)::int
                  FROM movimentos_bancarios mb
                 WHERE mb.primeira_importacao_id = ie.id
-                  AND mb.compra_id IS NULL AND mb.receita_id IS NULL AND mb.motivo_sem_lancamento IS NULL
+                  AND mb.compra_id IS NULL AND mb.receita_id IS NULL AND mb.motivo_sem_lancamento IS NULL AND mb.acerto_pagamento_id IS NULL
               ) AS pendentes
          FROM importacoes_extrato ie
          JOIN cartoes_contas cc ON cc.id = ie.cartao_conta_id
@@ -154,6 +154,7 @@ router.get('/:id/movimentos', autenticar, async (req, res, next) => {
 
     const revisao = await listarMovimentos(pool, pessoaId, importacaoId, filtro, {
       estornoNasEntradas: clienteSuporta(req, 'estorno'),
+      comPagamentoDeAcerto: clienteSuporta(req, 'pagamento-de-acerto'),
     });
     if (!revisao) return res.status(404).json({ erro: 'Importação não encontrada' });
     res.json(revisao);

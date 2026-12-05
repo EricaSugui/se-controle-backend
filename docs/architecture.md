@@ -128,6 +128,16 @@ original.
 
 Ainda não: compra em outra moeda.
 
+## Pagamento de acerto no extrato
+
+`services/extrato/pagamentoDeAcerto.ts`. `movimentos_bancarios.acerto_pagamento_id`
+é uma quarta decisão da linha. Um pagamento tem no máximo uma linha de saída
+(quem paga) e uma de entrada (quem recebe), cada uma da própria conta; a linha
+ligada entra na conferência e na projeção com o valor e a data dela, e não é
+gasto nem receita. Desfazer a decisão solta a linha e mantém o pagamento;
+excluir o pagamento no acerto devolve a linha para revisão. Pagamento
+registrado sem extrato ainda não mexe em conta nenhuma.
+
 ## Conferência com o saldo do banco
 
 `services/conferenciaSaldo.ts`. A conferência é só leitura; a única escrita é a
