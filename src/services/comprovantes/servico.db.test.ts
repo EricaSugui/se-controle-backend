@@ -361,7 +361,8 @@ descrever('comprovantes (banco real)', () => {
       expect(linhas.map((l) => l.id).filter((id) => id !== semData)).toEqual([ligada, soNota]);
       await expect(exportar({ de: '2000-01-01', ate: '2000-12-31' })).rejects.toMatchObject({ status: 404 });
       expect(linhas[0]).toMatchObject({ despesa_id: d, despesa_descricao: 'Padaria', data_referencia: '2026-11-10' });
-      const hoje = new Date().toISOString().slice(0, 10);
+      // o dia do envio é o de São Paulo: depois das 21h, em UTC já é amanhã
+      const hoje = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
       expect((await exportar({ de: hoje, ate: hoje })).map((l) => l.id)).toContain(semData);
     });
 
