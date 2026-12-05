@@ -3,7 +3,7 @@
 // página. A tabela é achada pelos títulos ("Data e hora", "Valor"...), não
 // por posição fixa; só as linhas com data e hora viram movimento.
 
-import { dataIso, ehLinhaDeSaldo, finalDaConta, valorEmCentavos } from './normalizar';
+import { dataIso, ehLinhaDeSaldo, finalDaConta, saldosPorDia, valorEmCentavos } from './normalizar';
 import { nomeNaPlanilha } from './titular';
 import { lerAba, rotulo, type Celula } from './planilha';
 import type { LeituraExtrato, LinhaExtrato, LinhaIlegivel } from './tipos';
@@ -21,6 +21,7 @@ export function lerBtgXls(_texto: string, bytes: Buffer): LeituraExtrato {
   const linhas: LinhaExtrato[] = [];
   const ilegiveis: LinhaIlegivel[] = [];
   let totalSaldos = 0;
+  const saldos: Parameters<typeof saldosPorDia>[0] = [];
   let periodo: LeituraExtrato['periodo'] = null;
   let finalConta: string | null = null;
   let colunas: Record<string, number> | null = null;
@@ -64,11 +65,6 @@ export function lerBtgXls(_texto: string, bytes: Buffer): LeituraExtrato {
     const transacao = texto('TRANSACAO');
     const original = celulas.filter((c) => c !== null && c !== '').join(' ; ');
 
-    if (ehLinhaDeSaldo(contraparte) && transacao === '') {
-      totalSaldos++;
-      return;
-    }
-
     const [, dia, mes, ano, hora, minuto] = dataHora;
     const dataLancamento = dataIso(`${ano}-${mes}-${dia}`);
     const valorBruto = campo('VALOR');
@@ -76,6 +72,13 @@ export function lerBtgXls(_texto: string, bytes: Buffer): LeituraExtrato {
       typeof valorBruto === 'number' && Number.isFinite(valorBruto)
         ? Math.round(valorBruto * 100)
         : valorEmCentavos(String(valorBruto ?? ''));
+
+    // "Saldo Diário": o valor da linha é o saldo no fim do dia
+    if (ehLinhaDeSaldo(contraparte) && transacao === '') {
+      totalSaldos++;
+      saldos.push({ data: dataLancamento, centavos: valorCentavos, anterior: /ANTERIOR|INICIAL/i.test(contraparte) });
+      return;
+    }
     const descricao = [transacao, contraparte].filter(Boolean).join(' ');
 
     if (!dataLancamento || valorCentavos === null || descricao === '') {
@@ -107,6 +110,7 @@ export function lerBtgXls(_texto: string, bytes: Buffer): LeituraExtrato {
     conta: { banco: '208', finalConta },
     linhas,
     totalSaldos,
+    saldos: saldosPorDia(saldos),
     ilegiveis,
   };
 }

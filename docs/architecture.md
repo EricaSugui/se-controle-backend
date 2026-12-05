@@ -62,6 +62,12 @@ relatório confirmado.
 Se uma compra já incluída em um relatório for cancelada, o backend registra um
 estorno para o próximo acerto em vez de alterar o snapshot histórico.
 
+A compra cancelada assim continua no banco (status cancelada), mas não existe
+para listas, totais, projeções, conferência e extrato: a view
+`parcelas_com_caixa` só traz compras ativas, e toda consulta direta a
+`compras` que lista ou soma precisa filtrar `status = 'ativa'`. Ao cancelar, a
+linha do extrato e o comprovante ligados a ela são soltos, como na exclusão.
+
 ## Convites
 
 `POST /convites` decide o tipo do convite consultando o Supabase Auth. Se o
@@ -121,6 +127,22 @@ de cada parcela. Na importação da fatura, a parcela continua casando pelo tota
 original.
 
 Ainda não: compra em outra moeda.
+
+## Conferência com o saldo do banco
+
+`services/conferenciaSaldo.ts`. A conferência é só leitura; a única escrita é a
+correção do saldo de partida pedida pela pessoa (`ajustes_saldo_base`, com o
+anterior, para desfazer a última). Os leitores de extrato devolvem o
+saldo no fim de cada dia (`saldos`), guardado no lote
+(`importacoes_extrato.saldos`). Itaú usa as linhas de saldo (o `LEDGERBAL` é o
+do momento da exportação); Nubank OFX usa o `LEDGERBAL`; Nubank CSV não traz;
+OFX de outros bancos não foi conferido e é ignorado.
+
+Saldo do Tenência = saldo-base + receitas, débitos diretos e faturas (no
+vencimento) posteriores à data do saldo-base. A diferença (banco − Tenência) se
+divide em linhas sem efeito, faturas, lançamentos sem linha, linha e lançamento
+que não se anulam no período, e o resto sem explicação. Só o titular e quem
+gerencia a conta.
 
 ## Testes e desenvolvimento
 

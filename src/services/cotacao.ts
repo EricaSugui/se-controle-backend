@@ -21,7 +21,7 @@ const ULTIMA_COMPRA = `
   SELECT c.data::text AS data, c.valor_original,
          (SELECT sum(p.valor) FROM parcelas p WHERE p.compra_id = c.id) AS valor
     FROM compras c
-   WHERE c.casa_id = $1 AND c.moeda_original = $2 AND c.conversao = 'confirmada'
+   WHERE c.casa_id = $1 AND c.moeda_original = $2 AND c.conversao = 'confirmada' AND c.status = 'ativa'
    ORDER BY c.data DESC, c.id DESC
    LIMIT 1`;
 

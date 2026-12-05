@@ -3,7 +3,7 @@
 // CPF, agência, conta) e as seções de futuros, posição e limites são
 // descartados e nunca saem daqui.
 
-import { dataIso, ehLinhaDeSaldo, extrairDataOriginal, finalDaConta, valorEmCentavos } from './normalizar';
+import { dataIso, ehLinhaDeSaldo, extrairDataOriginal, finalDaConta, saldosPorDia, valorEmCentavos } from './normalizar';
 import { nomeProvavel } from './titular';
 import type { LeituraExtrato, LinhaExtrato, LinhaIlegivel } from './tipos';
 
@@ -22,6 +22,7 @@ export function lerItauTxt(texto: string): LeituraExtrato {
   const linhas: LinhaExtrato[] = [];
   const ilegiveis: LinhaIlegivel[] = [];
   let totalSaldos = 0;
+  const saldos: Parameters<typeof saldosPorDia>[0] = [];
   let periodo: LeituraExtrato['periodo'] = null;
   let finalConta: string | null = null;
   let titular: string | null = null;
@@ -69,6 +70,11 @@ export function lerItauTxt(texto: string): LeituraExtrato {
     const descricao = campo('DESCRICAO');
     if (ehLinhaDeSaldo(descricao)) {
       totalSaldos++;
+      saldos.push({
+        data: dataIso(campo('DATA')),
+        centavos: valorEmCentavos(campo('SALDO') || campo('VALOR ASSINADO')),
+        anterior: /ANTERIOR/i.test(descricao),
+      });
       return;
     }
 
@@ -102,6 +108,7 @@ export function lerItauTxt(texto: string): LeituraExtrato {
     conta: { banco: '0341', finalConta },
     linhas,
     totalSaldos,
+    saldos: saldosPorDia(saldos),
     ilegiveis,
   };
 }

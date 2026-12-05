@@ -59,7 +59,16 @@ export interface AcertoContas {
   saldos: SaldoPessoa[];
   meses: AcertoMes[];
   pagamentos: PagamentoAcerto[];
+  /** Excluídas depois de entrar num acerto, até o próximo ser confirmado. */
+  despesas_canceladas: DespesaCancelada[];
   avisos: AvisoAcerto[];
+}
+
+export interface DespesaCancelada {
+  compra_id: number;
+  descricao: string;
+  data: string;
+  valor: number;
 }
 
 interface Share {
@@ -174,6 +183,18 @@ export async function calcularAcerto(casaId: number): Promise<AcertoContas | nul
         [casaId]
       ),
     ]);
+
+  const { rows: canceladas } = await pool.query(
+    `SELECT c.id AS compra_id, COALESCE(NULLIF(c.descricao, ''), cat.nome, 'Despesa') AS descricao, c.data::text AS data,
+            COALESCE((SELECT sum(p.valor) FROM parcelas p WHERE p.compra_id = c.id), 0) AS valor
+       FROM compras c
+       LEFT JOIN categorias cat ON cat.id = c.categoria_id
+      WHERE c.casa_id = $1 AND c.status = 'cancelada'
+        AND c.id IN (SELECT origem_id FROM acerto_ajustes
+                      WHERE casa_id = $1 AND origem_tipo = 'compra' AND aplicado_em_acerto_id IS NULL)
+      ORDER BY c.data DESC, c.id DESC`,
+    [casaId]
+  );
 
   const pagadoresPorCompra = new Map<number, { pessoa_id: number; percentual: number | null }[]>();
   if (compras.length > 0) {
@@ -366,6 +387,7 @@ export async function calcularAcerto(casaId: number): Promise<AcertoContas | nul
       valor: Number(pg.valor),
       tipo: pg.tipo ?? 'pagamento',
     })),
+    despesas_canceladas: canceladas.map((c: any) => ({ ...c, valor: Number(c.valor) })),
     avisos,
   };
 }
