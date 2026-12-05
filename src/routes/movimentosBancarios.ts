@@ -21,13 +21,17 @@ router.put('/:id/decisao', autenticar, async (req, res, next) => {
     if (!id) return res.status(400).json({ erro: 'id inválido' });
 
     const corpo = req.body ?? {};
-    const informados = ['compra_id', 'receita_id', 'motivo', 'estorno_de', 'estorno_a_identificar'].filter((campo) => corpo[campo] !== undefined && corpo[campo] !== null);
+    const informados = ['compra_id', 'receita_id', 'motivo', 'estorno_de', 'estorno_a_identificar', 'acerto_pagamento_id', 'acerto_novo'].filter((campo) => corpo[campo] !== undefined && corpo[campo] !== null);
     if (informados.length !== 1) {
-      return res.status(400).json({ erro: 'Informe exatamente um entre compra_id, receita_id, estorno_de, estorno_a_identificar e motivo' });
+      return res.status(400).json({ erro: 'Informe exatamente um entre compra_id, receita_id, estorno_de, estorno_a_identificar, acerto_pagamento_id, acerto_novo e motivo' });
     }
 
     const entrada =
-      informados[0] === 'estorno_de'
+      informados[0] === 'acerto_pagamento_id'
+        ? { acerto_pagamento_id: corpo.acerto_pagamento_id }
+        : informados[0] === 'acerto_novo'
+        ? { acerto_novo: corpo.acerto_novo }
+        : informados[0] === 'estorno_de'
         ? { estorno_de: corpo.estorno_de }
         : informados[0] === 'estorno_a_identificar'
         ? { estorno_a_identificar: corpo.estorno_a_identificar }

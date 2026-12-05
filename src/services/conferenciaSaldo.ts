@@ -25,7 +25,7 @@ type Consulta = { query: (sql: string, params?: unknown[]) => Promise<{ rows: an
 const BANCO_ITAU = '0341';
 
 export type ItemConferencia = {
-  tipo: 'linha' | 'compra' | 'receita' | 'fatura';
+  tipo: 'linha' | 'compra' | 'receita' | 'fatura' | 'acerto';
   id: number;
   data: string;
   /** Com sinal: entradas positivas, saídas negativas. */
@@ -111,7 +111,8 @@ export function trechosSemCobertura(
 }
 
 type Lancamento = {
-  tipo: 'compra' | 'receita' | 'fatura';
+  // 'acerto': linha do extrato ligada a um pagamento de acerto (id é o da linha)
+  tipo: 'compra' | 'receita' | 'fatura' | 'acerto';
   id: number;
   parcela: number | null;
   data: string;
@@ -131,6 +132,10 @@ async function lancamentosDaConta(db: Consulta, contaId: number, de: string, ate
             COALESCE(p.descricao, 'Despesa')
        FROM parcelas_com_caixa p
       WHERE p.cartao_conta_id = $1 AND p.data_propria > $2 AND p.data_propria <= $3
+     UNION ALL
+     SELECT 'acerto', m.id, NULL, m.data_lancamento::text, m.valor, 'Pagamento de acerto'
+       FROM movimentos_bancarios m
+      WHERE m.cartao_conta_id = $1 AND m.acerto_pagamento_id IS NOT NULL AND m.data_lancamento > $2 AND m.data_lancamento <= $3
      UNION ALL
      SELECT 'fatura', f.id, NULL, f.data_vencimento::text, -SUM(p.valor),
             'Fatura ' || cc.nome || ' (' || f.mes_referencia || ')'
@@ -156,6 +161,7 @@ type Linha = {
   compraParcela: number | null;
   receitaId: number | null;
   motivo: string | null;
+  deAcerto: boolean;
 };
 
 /** Linhas do extrato no período, mais as de fora ligadas a um lançamento de dentro. */
@@ -164,7 +170,7 @@ async function linhasDaConta(db: Consulta, contaId: number, de: string, ate: str
   const receitas = lancamentos.filter((l) => l.tipo === 'receita').map((l) => l.id);
   const { rows } = await db.query(
     `SELECT id, data_lancamento::text AS data, valor, COALESCE(contraparte, descricao) AS descricao, descricao AS texto,
-            acao, compra_id, compra_parcela, receita_id, motivo_sem_lancamento
+            acao, compra_id, compra_parcela, receita_id, motivo_sem_lancamento, acerto_pagamento_id
        FROM movimentos_bancarios
       WHERE cartao_conta_id = $1
         AND ((data_lancamento > $2 AND data_lancamento <= $3) OR compra_id = ANY($4::int[]) OR receita_id = ANY($5::int[]))
@@ -181,6 +187,7 @@ async function linhasDaConta(db: Consulta, contaId: number, de: string, ate: str
     compraParcela: r.compra_parcela,
     receitaId: r.receita_id,
     motivo: r.motivo_sem_lancamento,
+    deAcerto: r.acerto_pagamento_id !== null,
   }));
 }
 
@@ -312,7 +319,7 @@ export async function conferirSaldo(
   const pagasFatura: Linha[] = [];
   const ligadas: Linha[] = [];
   for (const l of linhas) {
-    if (l.compraId !== null || l.receitaId !== null) ligadas.push(l);
+    if (l.compraId !== null || l.receitaId !== null || l.deAcerto) ligadas.push(l);
     else if (!noPeriodo(l.data)) continue;
     else if (l.motivo === 'fatura' || (l.motivo === null && l.acao === 'fatura')) pagasFatura.push(l);
     else semEfeito.push(l);
@@ -326,7 +333,9 @@ export async function conferirSaldo(
     const dele = lancamentos.filter(
       (x) =>
         !cobertos.has(x) &&
-        (l.receitaId !== null
+        (l.deAcerto
+          ? x.tipo === 'acerto' && x.id === l.id
+          : l.receitaId !== null
           ? x.tipo === 'receita' && x.id === l.receitaId
           : x.tipo === 'compra' && x.id === l.compraId && (l.compraParcela === null || x.parcela === l.compraParcela))
     );

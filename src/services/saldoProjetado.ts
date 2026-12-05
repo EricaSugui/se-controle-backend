@@ -2,7 +2,7 @@ import pool from '../db';
 import { adicionarMesesCompetencia, competenciaParaData, dataParaCompetencia, mesesEntre } from '../utils/competencia';
 import { hojeNoFuso } from '../utils/fuso';
 
-export type TipoEvento = 'receita' | 'receita_esperada' | 'parcela_debito' | 'fatura' | 'despesa_esperada';
+export type TipoEvento = 'receita' | 'receita_esperada' | 'parcela_debito' | 'fatura' | 'despesa_esperada' | 'pagamento_acerto';
 
 export interface EventoProjecao {
   data: string;
@@ -130,6 +130,19 @@ export async function calcularSaldoProjetado(
     for (const p of parcelas) {
       adicionarEvento(p.cartao_conta_id, {
         data: p.data, tipo: 'parcela_debito', descricao: p.descricao ?? `Parcela ${p.numero_parcela}`, valor: -p.valor,
+      });
+    }
+
+    // ± pagamentos de acerto vistos no extrato (valor e data da linha da conta)
+    const { rows: acertos } = await pool.query(
+      `SELECT cartao_conta_id, data_lancamento::text AS data, valor
+         FROM movimentos_bancarios
+        WHERE cartao_conta_id = ANY($1) AND acerto_pagamento_id IS NOT NULL AND data_lancamento <= $2`,
+      [contaIds, ate]
+    );
+    for (const a of acertos) {
+      adicionarEvento(a.cartao_conta_id, {
+        data: a.data, tipo: 'pagamento_acerto', descricao: 'Pagamento de acerto', valor: Number(a.valor),
       });
     }
 

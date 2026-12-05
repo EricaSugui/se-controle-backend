@@ -359,7 +359,12 @@ paths:
         registrado), `receita_id` (entrada), `estorno_de` (entrada: cria o
         estorno daquela compra, no mês e na fatura da linha),
         `estorno_a_identificar` (entrada: abate na casa e categoria escolhidas,
-        sem compra) ou `motivo` (não é gasto nem receita). Substitui a decisão
+        sem compra), `acerto_pagamento_id` (liga a um pagamento de acerto já
+        registrado), `acerto_novo` (registra no acerto o pagamento que a linha
+        mostra e liga) ou `motivo` (não é gasto nem receita). Pagamento de
+        acerto só em linha de conta: a titular é quem paga na saída e quem
+        recebe na entrada, e cada lado liga a própria linha ao mesmo pagamento.
+        Substitui a decisão
         anterior; as duas de estorno exigem a linha pendente.
         "Criar despesa" é POST /compras seguido deste PUT. Valor diferente do
         extrato não bloqueia e volta em `avisos`. 409 se a compra ou receita
@@ -429,7 +434,7 @@ schemas:
   ItemConferencia:
     type: object
     properties:
-      tipo: { type: string, enum: [linha, compra, receita, fatura] }
+      tipo: { type: string, enum: [linha, compra, receita, fatura, acerto] }
       id: { type: integer }
       data: { type: string, format: date }
       valor: { type: number, description: "Com sinal: entradas positivas, saídas negativas." }
@@ -539,6 +544,16 @@ schemas:
         properties:
           casa_id: { type: integer }
           categoria_id: { type: integer }
+      acerto_pagamento_id:
+        type: integer
+        description: Pagamento de acerto já registrado, ainda sem linha desse sentido.
+      acerto_novo:
+        type: object
+        description: Registra o pagamento com o valor e a data da linha. `pessoa_id` é a outra pessoa.
+        required: [casa_id, pessoa_id]
+        properties:
+          casa_id: { type: integer }
+          pessoa_id: { type: integer }
       motivo:
         type: string
         enum: [fatura, transferencia, estorno, outro]
@@ -604,7 +619,28 @@ schemas:
           tipo compra (compra_id, parcela quando ligada a uma parcela, e
           registro com descrição, data, valor — o da parcela, se for o caso —,
           categoria e total_parcelas), receita (receita_id e registro com
-          origem) ou sem_lancamento (motivo e nota).
+          origem), acerto (pagamento_id e registro com casa_nome, de_nome,
+          para_nome, valor e data) ou sem_lancamento (motivo e nota). Sem
+          `pagamento-de-acerto` em X-App-Suporta, o acerto vem como
+          sem_lancamento com motivo transferencia.
+      pagamentos_de_acerto:
+        type: array
+        description: >
+          Linha pendente de conta: pagamentos já registrados com o mesmo valor,
+          a titular do lado certo e até 5 dias de diferença. Com um só, vem
+          também a sugestão (decisao acerto, pagamento_id), para quem declara
+          `pagamento-de-acerto`.
+        items:
+          type: object
+          properties:
+            id: { type: integer }
+            casa_id: { type: integer }
+            casa_nome: { type: string }
+            de_nome: { type: string }
+            para_nome: { type: string }
+            valor: { type: number }
+            data: { type: string, format: date }
+            dias_de_diferenca: { type: integer }
       sugestoes:
         type: array
         items:
@@ -671,6 +707,21 @@ schemas:
             type: integer
           resolvidos:
             type: integer
+      casas_para_acerto:
+        type: array
+        description: Casas em que a linha pode virar pagamento de acerto, com as outras pessoas (vazio em fatura).
+        items:
+          type: object
+          properties:
+            casa_id: { type: integer }
+            casa_nome: { type: string }
+            pessoas:
+              type: array
+              items:
+                type: object
+                properties:
+                  id: { type: integer }
+                  nome: { type: string }
       movimentos:
         type: array
         items:
