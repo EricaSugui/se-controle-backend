@@ -3,6 +3,10 @@
 // Plano: se-controle-workspace, docs/planos/importacao-extrato-p4a.md, seção 5.
 
 import { casasParaAcerto, criarPagamentoDaLinha, ErroAcerto, pagamentoParaLigar, pagamentosCandidatos } from './pagamentoDeAcerto';
+import {
+  contasParaTransferencia, criarTransferenciaDaLinha, desfazerTransferencia, ErroTransferencia, podeConta,
+  transferenciaParaLigar, transferenciasCandidatas, ultimaContaUsada,
+} from './transferencia';
 import { ehEstornoSql, ErroEstorno, ESTORNADO_EXPR, PARCELAS_CANCELADAS_EXPR, registrarEstorno, registrarEstornoAIdentificar } from '../estorno';
 
 type Consulta = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
@@ -35,7 +39,10 @@ export type Sugestao =
   | { origem: 'memoria'; decisao: 'receita'; preenchimento: Record<string, unknown> }
   | { origem: 'memoria' | 'fatura' | 'transferencia' | 'estorno'; decisao: 'sem_lancamento'; motivo: string; nota: string | null }
   | { origem: 'candidato'; decisao: 'vinculo'; tipo: 'compra' | 'receita'; id: number; parcela?: number | null }
-  | { origem: 'candidato'; decisao: 'acerto'; pagamento_id: number };
+  | { origem: 'candidato'; decisao: 'acerto'; pagamento_id: number }
+  | { origem: 'candidato'; decisao: 'transferencia'; transferencia_id: number }
+  // conta_id null: parece transferência, mas falta escolher a outra conta
+  | { origem: 'memoria' | 'transferencia'; decisao: 'transferencia'; conta_id: number | null };
 
 const JANELA_DIAS = 3;
 const CATEGORIA_TAXAS = 'Impostos e taxas';
@@ -85,7 +92,7 @@ export function ehParaATitular(m: { contraparte: string | null }, nomeTitular: s
 
 export async function lerLote(db: Consulta, pessoaId: number, importacaoId: number) {
   const { rows } = await db.query(
-    `SELECT ie.id, ie.cartao_conta_id, cc.nome AS conta_nome, ie.formato, ie.nome_arquivo,
+    `SELECT ie.id, ie.cartao_conta_id, cc.nome AS conta_nome, cc.titular_id, ie.formato, ie.nome_arquivo,
             ie.periodo_inicio::text AS periodo_inicio, ie.periodo_fim::text AS periodo_fim,
             ie.total_lidas, ie.total_novas, ie.total_ja_vistas, ie.total_ja_resolvidas,
             ie.total_saldos, ie.total_ilegiveis, ie.linhas_ilegiveis, ie.created_at,
@@ -107,9 +114,9 @@ const COLUNAS_MOVIMENTO = `
   mb.data_original::text AS data_original, mb.valor, mb.descricao, mb.acao, mb.contraparte,
   mb.tipo_banco, mb.chave_memoria, mb.compra_id, mb.receita_id, mb.motivo_sem_lancamento, mb.nota,
   mb.decidido_em, mb.parcela_numero, mb.parcela_total, mb.compra_parcela,
-  mb.moeda_original, mb.valor_original, mb.acerto_pagamento_id,
+  mb.moeda_original, mb.valor_original, mb.acerto_pagamento_id, mb.transferencia_id,
   CASE WHEN mb.compra_id IS NOT NULL OR mb.receita_id IS NOT NULL OR mb.motivo_sem_lancamento IS NOT NULL
-         OR mb.acerto_pagamento_id IS NOT NULL
+         OR mb.acerto_pagamento_id IS NOT NULL OR mb.transferencia_id IS NOT NULL
        THEN 'resolvido' ELSE 'pendente' END AS status`;
 
 export async function listarMovimentos(
@@ -121,7 +128,12 @@ export async function listarMovimentos(
   // como receita e mandaria o id da compra em receita_id
   // comPagamentoDeAcerto false: app que não conhece essa ligação (sem sugestão
   // nem decisão desse tipo, que ele não saberia mostrar)
-  { estornoNasEntradas = true, comPagamentoDeAcerto = true }: { estornoNasEntradas?: boolean; comPagamentoDeAcerto?: boolean } = {}
+  // comTransferencia false: idem para a transferência entre contas
+  {
+    estornoNasEntradas = true,
+    comPagamentoDeAcerto = true,
+    comTransferencia = true,
+  }: { estornoNasEntradas?: boolean; comPagamentoDeAcerto?: boolean; comTransferencia?: boolean } = {}
 ) {
   const lote = await lerLote(db, pessoaId, importacaoId);
   if (!lote) return null;
@@ -137,7 +149,14 @@ export async function listarMovimentos(
               WHERE p.compra_id = c.id AND (mb.compra_parcela IS NULL OR p.numero_parcela = mb.compra_parcela)) AS compra_valor,
             r.observacao AS receita_descricao, r.data::text AS receita_data, r.valor_liquido AS receita_valor,
             o.nome AS receita_origem,
-            apc.nome AS acerto_casa, apd.nome AS acerto_de, app.nome AS acerto_para, ap.valor AS acerto_valor, ap.data::text AS acerto_data
+            apc.nome AS acerto_casa, apd.nome AS acerto_de, app.nome AS acerto_para, ap.valor AS acerto_valor, ap.data::text AS acerto_data,
+            CASE WHEN ${podeConta('tco', '$2')} THEN tco.nome END AS transferencia_outra_nome, tco.tipo AS transferencia_outra_tipo,
+            tcp.nome AS transferencia_outra_titular, tco.titular_id <> tcc.titular_id AS transferencia_repasse,
+            -- aplicação sem extrato nenhum não tem outro lado para chegar
+            tr.id IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM movimentos_bancarios o WHERE o.transferencia_id = tr.id AND o.id <> mb.id)
+              AND (tco.tipo <> 'aplicacao' OR EXISTS (SELECT 1 FROM importacoes_extrato i WHERE i.cartao_conta_id = tco.id))
+              AS transferencia_falta_outro_lado
        FROM importacao_movimentos im
        JOIN movimentos_bancarios mb ON mb.id = im.movimento_id
        LEFT JOIN compras c ON c.id = mb.compra_id
@@ -148,9 +167,14 @@ export async function listarMovimentos(
        LEFT JOIN casas apc ON apc.id = ap.casa_id
        LEFT JOIN pessoas apd ON apd.id = ap.de_pessoa_id
        LEFT JOIN pessoas app ON app.id = ap.para_pessoa_id
+       LEFT JOIN transferencias tr ON tr.id = mb.transferencia_id
+       LEFT JOIN cartoes_contas tco
+              ON tco.id = CASE WHEN mb.valor < 0 THEN tr.conta_destino_id ELSE tr.conta_origem_id END
+       LEFT JOIN pessoas tcp ON tcp.id = tco.titular_id
+       LEFT JOIN cartoes_contas tcc ON tcc.id = mb.cartao_conta_id
       WHERE im.importacao_id = $1
       ORDER BY mb.data_lancamento DESC, mb.hora_lancamento DESC NULLS LAST, mb.id`,
-    [importacaoId]
+    [importacaoId, pessoaId]
   );
 
   const contagem = {
@@ -200,6 +224,30 @@ export async function listarMovimentos(
     : new Map();
   const casasDoAcerto = comPagamentoDeAcerto && !ehCartao ? await casasParaAcerto(db, pessoaId, importacao.cartao_conta_id) : [];
 
+  const comContas = comTransferencia && !ehCartao;
+  const contasDaTransferencia = comContas ? await contasParaTransferencia(db, pessoaId, importacao.cartao_conta_id) : [];
+  // as já resolvidas como "transferência" (sem a outra conta) também podem se ligar a uma
+  const soMarcadas = visiveis.filter((m) => m.motivo_sem_lancamento === 'transferencia');
+  const transferencias = comContas
+    ? await transferenciasCandidatas(db, pessoaId, importacao.cartao_conta_id, [...pendentes, ...soMarcadas].map((m) => m.id))
+    : new Map();
+  const ultimaUsada = comContas ? await ultimaContaUsada(db, importacao.cartao_conta_id) : null;
+  // o que parece transferência é para a própria titular: repasse não se propõe sozinho
+  const proprias = contasDaTransferencia.filter((c) => !c.repasse);
+  const contaProposta = proprias.find((c) => c.id === ultimaUsada)?.id ?? (proprias.length === 1 ? proprias[0].id : null);
+  const comOutraConta = (sugestoes: Sugestao[]): Sugestao[] => {
+    const proposta: Sugestao = { origem: 'transferencia', decisao: 'transferencia', conta_id: contaProposta };
+    const validas = sugestoes.filter(
+      (s) => s.decisao !== 'transferencia' || (comContas && contasDaTransferencia.some((c) => 'conta_id' in s && c.id === s.conta_id))
+    );
+    if (contasDaTransferencia.length === 0 || validas.some((s) => s.decisao === 'transferencia')) return validas;
+    // o que parece (ou já foi marcado como) transferência passa a propor a outra conta
+    const i = validas.findIndex((s) => s.decisao === 'sem_lancamento' && s.motivo === 'transferencia');
+    if (i < 0) return validas;
+    const marca = validas[i];
+    return [...validas.slice(0, i), proposta, ...(marca.origem === 'memoria' ? [marca] : []), ...validas.slice(i + 1)];
+  };
+
   const movimentos = visiveis.map((m) => {
     const base = {
       id: m.id,
@@ -218,24 +266,37 @@ export async function listarMovimentos(
       status: m.status,
     };
     if (m.status === 'resolvido') {
-      return { ...base, decisao: descreverDecisao(m, comPagamentoDeAcerto), sugestoes: [], candidatos: [], pagamentos_de_acerto: [] };
+      return {
+        ...base,
+        decisao: descreverDecisao(m, { comPagamentoDeAcerto, comTransferencia }),
+        sugestoes: [], candidatos: [], pagamentos_de_acerto: [],
+        transferencias_registradas: transferencias.get(m.id) ?? [],
+      };
     }
     const meus = candidatos.get(m.id) ?? [];
     const pagamentos = acertos.get(m.id) ?? [];
-    const sugestoes = sugerir(m, meus, memorias.get(m.chave_memoria) ?? [], titular_nome, categoriaTaxas, ehCartao, valoresParcelados);
+    const registradas = transferencias.get(m.id) ?? [];
+    const sugestoes = comOutraConta(
+      sugerir(m, meus, memorias.get(m.chave_memoria) ?? [], titular_nome, categoriaTaxas, ehCartao, valoresParcelados)
+    );
     return {
       ...base,
       decisao: null,
-      // um pagamento registrado com o mesmo valor é a pista mais forte
-      sugestoes: pagamentos.length === 1
-        ? [{ origem: 'candidato', decisao: 'acerto', pagamento_id: pagamentos[0].id } as Sugestao, ...sugestoes]
-        : sugestoes,
+      // o que já foi registrado com o mesmo valor é a pista mais forte
+      sugestoes: [
+        ...(registradas.length === 1
+          ? [{ origem: 'candidato', decisao: 'transferencia', transferencia_id: registradas[0].id } as Sugestao]
+          : []),
+        ...(pagamentos.length === 1 ? [{ origem: 'candidato', decisao: 'acerto', pagamento_id: pagamentos[0].id } as Sugestao] : []),
+        ...sugestoes,
+      ],
       pagamentos_de_acerto: pagamentos,
+      transferencias_registradas: registradas,
       candidatos: estornoNasEntradas || Number(m.valor) < 0 ? meus : meus.filter((c) => c.tipo !== 'compra'),
     };
   });
 
-  return { importacao, contagem, movimentos, conferencia, casas_para_acerto: casasDoAcerto };
+  return { importacao, contagem, movimentos, conferencia, casas_para_acerto: casasDoAcerto, contas_para_transferencia: contasDaTransferencia };
 }
 
 /**
@@ -458,7 +519,25 @@ async function buscarParcelasCandidatas(db: Consulta, pessoaId: number, contaId:
 
 const numeroOuNull = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 
-function descreverDecisao(m: any, comPagamentoDeAcerto: boolean) {
+function descreverDecisao(m: any, { comPagamentoDeAcerto, comTransferencia }: { comPagamentoDeAcerto: boolean; comTransferencia: boolean }) {
+  if (m.transferencia_id) {
+    const sentido = Number(m.valor) < 0 ? 'para' : 'de';
+    const nome: string | null = m.transferencia_outra_nome;
+    if (!comTransferencia) {
+      const nota = m.transferencia_repasse
+        ? `Repasse ${sentido} ${m.transferencia_outra_titular}`
+        : `Transferência ${sentido} ${nome ?? 'outra conta'}`;
+      return { tipo: 'sem_lancamento', motivo: 'transferencia', nota, decidido_em: m.decidido_em };
+    }
+    return {
+      tipo: 'transferencia', transferencia_id: m.transferencia_id, decidido_em: m.decidido_em,
+      registro: {
+        sentido, outra_conta_nome: nome, outra_conta_tipo: m.transferencia_outra_tipo,
+        outra_titular_nome: m.transferencia_outra_titular, repasse: m.transferencia_repasse === true,
+        falta_outro_lado: m.transferencia_falta_outro_lado === true,
+      },
+    };
+  }
   if (m.acerto_pagamento_id) {
     // app que não conhece a ligação mostra como "não é gasto"
     if (!comPagamentoDeAcerto) return { tipo: 'sem_lancamento', motivo: 'transferencia', nota: 'Pagamento de acerto', decidido_em: m.decidido_em };
@@ -559,6 +638,7 @@ async function buscarCandidatos(db: Consulta, pessoaId: number, contaId: number,
 }
 
 type Memoria =
+  | { decisao: 'transferencia'; conta_id: number }
   | { decisao: 'compra'; preenchimento: Record<string, unknown> }
   | { decisao: 'receita'; preenchimento: Record<string, unknown> }
   | { decisao: 'sem_lancamento'; motivo: string; nota: string | null };
@@ -577,14 +657,17 @@ async function buscarMemorias(db: Consulta, pessoaId: number, pendentes: any[]):
     `SELECT mb.chave_memoria, mb.motivo_sem_lancamento, mb.nota,
             c.casa_id AS c_casa_id, c.categoria_id, c.pessoa_id AS c_pessoa_id, c.forma_pagamento_id, c.descricao AS c_descricao,
             r.casa_id AS r_casa_id, r.origem_id, r.pessoa_id AS r_pessoa_id, r.observacao,
-            mb.compra_id, mb.receita_id
+            mb.compra_id, mb.receita_id,
+            CASE WHEN mb.valor < 0 THEN t.conta_destino_id ELSE t.conta_origem_id END AS outra_conta_id
        FROM movimentos_bancarios mb
+       LEFT JOIN transferencias t ON t.id = mb.transferencia_id
        LEFT JOIN compras c ON c.id = mb.compra_id
        LEFT JOIN receitas r ON r.id = mb.receita_id
       WHERE mb.decidido_por_id = $1
         AND (c.id IS NULL OR NOT ${ehEstornoSql()})
         AND mb.chave_memoria = ANY($2::text[])
-        AND (mb.compra_id IS NOT NULL OR mb.receita_id IS NOT NULL OR mb.motivo_sem_lancamento IS NOT NULL)
+        AND (mb.compra_id IS NOT NULL OR mb.receita_id IS NOT NULL OR mb.motivo_sem_lancamento IS NOT NULL
+             OR mb.transferencia_id IS NOT NULL)
       ORDER BY mb.decidido_em DESC, mb.id DESC
       LIMIT 500`,
     [pessoaId, chaves]
@@ -592,7 +675,9 @@ async function buscarMemorias(db: Consulta, pessoaId: number, pendentes: any[]):
 
   for (const r of rows) {
     let memoria: Memoria;
-    if (r.compra_id) {
+    if (r.outra_conta_id) {
+      memoria = { decisao: 'transferencia', conta_id: r.outra_conta_id };
+    } else if (r.compra_id) {
       memoria = {
         decisao: 'compra',
         preenchimento: {
@@ -691,6 +776,8 @@ export type EntradaDecisao =
   | { receita_id: number }
   | { acerto_pagamento_id: number }
   | { acerto_novo: { casa_id: number; pessoa_id: number } }
+  | { transferencia_id: number }
+  | { transferencia_nova: { conta_id: number } }
   | { motivo: 'fatura' | 'transferencia' | 'estorno' | 'outro'; nota?: string | null };
 
 // Os leitores de extrato e fatura são de bancos brasileiros: só valem para casa em reais.
@@ -707,7 +794,7 @@ const MOTIVOS = ['fatura', 'transferencia', 'estorno', 'outro'];
 /** Linha que a pessoa pode decidir: da conta em que é titular ou que gerencia. */
 async function lerMovimento(db: Consulta, pessoaId: number, movimentoId: number) {
   const { rows } = await db.query(
-    `SELECT mb.id, mb.valor, mb.cartao_conta_id, cc.tipo AS conta_tipo
+    `SELECT mb.id, mb.valor, mb.cartao_conta_id, mb.transferencia_id, cc.tipo AS conta_tipo
        FROM movimentos_bancarios mb
        JOIN cartoes_contas cc ON cc.id = mb.cartao_conta_id
       WHERE mb.id = $1
@@ -721,6 +808,8 @@ async function lerMovimento(db: Consulta, pessoaId: number, movimentoId: number)
 export async function registrarDecisao(db: Consulta, pessoaId: number, movimentoId: number, entrada: EntradaDecisao) {
   const movimento = await lerMovimento(db, pessoaId, movimentoId);
   if (!movimento) throw new ErroDecisao(404, 'Movimento não encontrado');
+  // trocar a decisão por cima deixaria a transferência valendo sem a linha
+  if (movimento.transferencia_id) throw new ErroDecisao(409, 'Esta linha faz parte de uma transferência. Desfaça antes.');
   const saida = Number(movimento.valor) < 0;
   const avisos: string[] = [];
 
@@ -732,8 +821,23 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
   let motivo: string | null = null;
   let nota: string | null = null;
   let pagamentoId: number | null = null;
+  let transferenciaId: number | null = null;
 
-  if ('acerto_pagamento_id' in entrada || 'acerto_novo' in entrada) {
+  if ('transferencia_id' in entrada || 'transferencia_nova' in entrada) {
+    try {
+      if ('transferencia_id' in entrada) {
+        if (!Number.isInteger(entrada.transferencia_id)) throw new ErroDecisao(400, 'transferencia_id inválido');
+        transferenciaId = await transferenciaParaLigar(db, movimentoId, entrada.transferencia_id);
+      } else {
+        const contaId = entrada.transferencia_nova?.conta_id;
+        if (!Number.isInteger(contaId)) throw new ErroDecisao(400, 'Informe a outra conta (conta_id)');
+        transferenciaId = await criarTransferenciaDaLinha(db, pessoaId, movimentoId, contaId);
+      }
+    } catch (err) {
+      if (err instanceof ErroTransferencia) throw new ErroDecisao(err.status, err.message);
+      throw err;
+    }
+  } else if ('acerto_pagamento_id' in entrada || 'acerto_novo' in entrada) {
     try {
       if ('acerto_pagamento_id' in entrada) {
         if (!Number.isInteger(entrada.acerto_pagamento_id)) throw new ErroDecisao(400, 'acerto_pagamento_id inválido');
@@ -824,9 +928,10 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
     await db.query(
       `UPDATE movimentos_bancarios
           SET compra_id = $2, receita_id = $3, motivo_sem_lancamento = $4, nota = $5,
-              decidido_por_id = $6, decidido_em = now(), compra_parcela = $7, acerto_pagamento_id = $8
+              decidido_por_id = $6, decidido_em = now(), compra_parcela = $7, acerto_pagamento_id = $8,
+              transferencia_id = $9
         WHERE id = $1`,
-      [movimentoId, compraId, receitaId, motivo, nota, pessoaId, compraParcela, pagamentoId]
+      [movimentoId, compraId, receitaId, motivo, nota, pessoaId, compraParcela, pagamentoId, transferenciaId]
     );
   } catch (err) {
     if ((err as { code?: string }).code === '23505') {
@@ -885,7 +990,7 @@ async function confirmarConversaoReceita(
 async function linhaParaEstorno(db: Consulta, movimentoId: number) {
   const { rows } = await db.query(
     `SELECT mb.valor, mb.data_lancamento::text AS data, mb.cartao_conta_id, mb.compra_id, mb.receita_id, mb.motivo_sem_lancamento,
-            mb.descricao, mb.contraparte,
+            mb.acerto_pagamento_id, mb.transferencia_id, mb.descricao, mb.contraparte,
             (SELECT ie.fatura_vencimento::text FROM importacao_movimentos im
                JOIN importacoes_extrato ie ON ie.id = im.importacao_id
               WHERE im.movimento_id = mb.id AND ie.fatura_vencimento IS NOT NULL
@@ -895,7 +1000,7 @@ async function linhaParaEstorno(db: Consulta, movimentoId: number) {
   );
   const m = rows[0];
   if (Number(m.valor) <= 0) throw new ErroDecisao(400, 'Só uma entrada de dinheiro pode ser um estorno.');
-  if (m.compra_id || m.receita_id || m.motivo_sem_lancamento) {
+  if (m.compra_id || m.receita_id || m.motivo_sem_lancamento || m.acerto_pagamento_id || m.transferencia_id) {
     throw new ErroDecisao(409, 'Esta linha já foi resolvida. Desfaça a decisão antes.');
   }
   return m;
@@ -1069,6 +1174,15 @@ async function procurarComprasParaEstorno(
 export async function desfazerDecisao(db: Consulta, pessoaId: number, movimentoId: number): Promise<void> {
   const movimento = await lerMovimento(db, pessoaId, movimentoId);
   if (!movimento) throw new ErroDecisao(404, 'Movimento não encontrado');
+  if (movimento.transferencia_id) {
+    try {
+      await desfazerTransferencia(db, pessoaId, movimento.transferencia_id);
+    } catch (err) {
+      if (err instanceof ErroTransferencia) throw new ErroDecisao(err.status, err.message);
+      throw err;
+    }
+    return;
+  }
   // Não exclui a despesa ou receita criada: ela continua existindo e volta a
   // aparecer como candidato.
   await db.query(

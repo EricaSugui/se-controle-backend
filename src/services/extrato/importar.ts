@@ -71,7 +71,7 @@ async function avisosDaConta(db: Consulta, cartaoContaId: number, lido: ExtratoL
 type Existente = { id: number; fitid: string | null; resolvido: boolean };
 
 async function buscarExistente(db: Consulta, cartaoContaId: number, linha: LinhaComChave): Promise<{ existente: Existente | null; chave: string }> {
-  const colunas = `id, fitid, (compra_id IS NOT NULL OR receita_id IS NOT NULL OR motivo_sem_lancamento IS NOT NULL OR acerto_pagamento_id IS NOT NULL) AS resolvido`;
+  const colunas = `id, fitid, (compra_id IS NOT NULL OR receita_id IS NOT NULL OR motivo_sem_lancamento IS NOT NULL OR acerto_pagamento_id IS NOT NULL OR transferencia_id IS NOT NULL) AS resolvido`;
 
   if (linha.fitid) {
     const { rows } = await db.query(
@@ -112,7 +112,7 @@ async function parearComOutroFormato(db: Consulta, cartaoContaId: number, lido: 
   }
 
   const { rows } = await db.query(
-    `SELECT m.id, m.fitid, (m.compra_id IS NOT NULL OR m.receita_id IS NOT NULL OR m.motivo_sem_lancamento IS NOT NULL OR m.acerto_pagamento_id IS NOT NULL) AS resolvido,
+    `SELECT m.id, m.fitid, (m.compra_id IS NOT NULL OR m.receita_id IS NOT NULL OR m.motivo_sem_lancamento IS NOT NULL OR m.acerto_pagamento_id IS NOT NULL OR m.transferencia_id IS NOT NULL) AS resolvido,
             m.data_lancamento::text AS data, m.parcela_numero, round(m.valor * 100)::int AS centavos,
             concat_ws(' ', m.contraparte, m.descricao) AS texto
        FROM movimentos_bancarios m
