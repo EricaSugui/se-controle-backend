@@ -2,6 +2,7 @@
 // sugestões e candidatos. Tudo aqui sugere; nada é decidido sem a pessoa.
 // Plano: se-controle-workspace, docs/planos/importacao-extrato-p4a.md, seção 5.
 
+import { casasParaAcerto, criarPagamentoDaLinha, ErroAcerto, pagamentoParaLigar, pagamentosCandidatos } from './pagamentoDeAcerto';
 import { ehEstornoSql, ErroEstorno, ESTORNADO_EXPR, PARCELAS_CANCELADAS_EXPR, registrarEstorno, registrarEstornoAIdentificar } from '../estorno';
 
 type Consulta = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
@@ -33,7 +34,8 @@ export type Sugestao =
   | { origem: 'memoria' | 'juros'; decisao: 'compra'; preenchimento: Record<string, unknown> }
   | { origem: 'memoria'; decisao: 'receita'; preenchimento: Record<string, unknown> }
   | { origem: 'memoria' | 'fatura' | 'transferencia' | 'estorno'; decisao: 'sem_lancamento'; motivo: string; nota: string | null }
-  | { origem: 'candidato'; decisao: 'vinculo'; tipo: 'compra' | 'receita'; id: number; parcela?: number | null };
+  | { origem: 'candidato'; decisao: 'vinculo'; tipo: 'compra' | 'receita'; id: number; parcela?: number | null }
+  | { origem: 'candidato'; decisao: 'acerto'; pagamento_id: number };
 
 const JANELA_DIAS = 3;
 const CATEGORIA_TAXAS = 'Impostos e taxas';
@@ -105,8 +107,9 @@ const COLUNAS_MOVIMENTO = `
   mb.data_original::text AS data_original, mb.valor, mb.descricao, mb.acao, mb.contraparte,
   mb.tipo_banco, mb.chave_memoria, mb.compra_id, mb.receita_id, mb.motivo_sem_lancamento, mb.nota,
   mb.decidido_em, mb.parcela_numero, mb.parcela_total, mb.compra_parcela,
-  mb.moeda_original, mb.valor_original,
+  mb.moeda_original, mb.valor_original, mb.acerto_pagamento_id,
   CASE WHEN mb.compra_id IS NOT NULL OR mb.receita_id IS NOT NULL OR mb.motivo_sem_lancamento IS NOT NULL
+         OR mb.acerto_pagamento_id IS NOT NULL
        THEN 'resolvido' ELSE 'pendente' END AS status`;
 
 export async function listarMovimentos(
@@ -116,7 +119,9 @@ export async function listarMovimentos(
   filtro: Filtro,
   // false para o app anterior ao estorno: ele trata todo candidato de entrada
   // como receita e mandaria o id da compra em receita_id
-  { estornoNasEntradas = true }: { estornoNasEntradas?: boolean } = {}
+  // comPagamentoDeAcerto false: app que não conhece essa ligação (sem sugestão
+  // nem decisão desse tipo, que ele não saberia mostrar)
+  { estornoNasEntradas = true, comPagamentoDeAcerto = true }: { estornoNasEntradas?: boolean; comPagamentoDeAcerto?: boolean } = {}
 ) {
   const lote = await lerLote(db, pessoaId, importacaoId);
   if (!lote) return null;
@@ -131,13 +136,18 @@ export async function listarMovimentos(
             (SELECT sum(p.valor) FROM parcelas p
               WHERE p.compra_id = c.id AND (mb.compra_parcela IS NULL OR p.numero_parcela = mb.compra_parcela)) AS compra_valor,
             r.observacao AS receita_descricao, r.data::text AS receita_data, r.valor_liquido AS receita_valor,
-            o.nome AS receita_origem
+            o.nome AS receita_origem,
+            apc.nome AS acerto_casa, apd.nome AS acerto_de, app.nome AS acerto_para, ap.valor AS acerto_valor, ap.data::text AS acerto_data
        FROM importacao_movimentos im
        JOIN movimentos_bancarios mb ON mb.id = im.movimento_id
        LEFT JOIN compras c ON c.id = mb.compra_id
        LEFT JOIN categorias cat ON cat.id = c.categoria_id
        LEFT JOIN receitas r ON r.id = mb.receita_id
        LEFT JOIN origens_receita o ON o.id = r.origem_id
+       LEFT JOIN acerto_pagamentos ap ON ap.id = mb.acerto_pagamento_id
+       LEFT JOIN casas apc ON apc.id = ap.casa_id
+       LEFT JOIN pessoas apd ON apd.id = ap.de_pessoa_id
+       LEFT JOIN pessoas app ON app.id = ap.para_pessoa_id
       WHERE im.importacao_id = $1
       ORDER BY mb.data_lancamento DESC, mb.hora_lancamento DESC NULLS LAST, mb.id`,
     [importacaoId]
@@ -185,6 +195,11 @@ export async function listarMovimentos(
     ? await conferirFatura(db, importacao.cartao_conta_id, importacao.fatura_vencimento, importacao.fatura_total)
     : null;
 
+  const acertos = comPagamentoDeAcerto && !ehCartao
+    ? await pagamentosCandidatos(db, pessoaId, importacao.cartao_conta_id, pendentes.map((m) => m.id))
+    : new Map();
+  const casasDoAcerto = comPagamentoDeAcerto && !ehCartao ? await casasParaAcerto(db, pessoaId, importacao.cartao_conta_id) : [];
+
   const movimentos = visiveis.map((m) => {
     const base = {
       id: m.id,
@@ -203,18 +218,24 @@ export async function listarMovimentos(
       status: m.status,
     };
     if (m.status === 'resolvido') {
-      return { ...base, decisao: descreverDecisao(m), sugestoes: [], candidatos: [] };
+      return { ...base, decisao: descreverDecisao(m, comPagamentoDeAcerto), sugestoes: [], candidatos: [], pagamentos_de_acerto: [] };
     }
     const meus = candidatos.get(m.id) ?? [];
+    const pagamentos = acertos.get(m.id) ?? [];
+    const sugestoes = sugerir(m, meus, memorias.get(m.chave_memoria) ?? [], titular_nome, categoriaTaxas, ehCartao, valoresParcelados);
     return {
       ...base,
       decisao: null,
-      sugestoes: sugerir(m, meus, memorias.get(m.chave_memoria) ?? [], titular_nome, categoriaTaxas, ehCartao, valoresParcelados),
+      // um pagamento registrado com o mesmo valor é a pista mais forte
+      sugestoes: pagamentos.length === 1
+        ? [{ origem: 'candidato', decisao: 'acerto', pagamento_id: pagamentos[0].id } as Sugestao, ...sugestoes]
+        : sugestoes,
+      pagamentos_de_acerto: pagamentos,
       candidatos: estornoNasEntradas || Number(m.valor) < 0 ? meus : meus.filter((c) => c.tipo !== 'compra'),
     };
   });
 
-  return { importacao, contagem, movimentos, conferencia };
+  return { importacao, contagem, movimentos, conferencia, casas_para_acerto: casasDoAcerto };
 }
 
 /**
@@ -437,7 +458,15 @@ async function buscarParcelasCandidatas(db: Consulta, pessoaId: number, contaId:
 
 const numeroOuNull = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 
-function descreverDecisao(m: any) {
+function descreverDecisao(m: any, comPagamentoDeAcerto: boolean) {
+  if (m.acerto_pagamento_id) {
+    // app que não conhece a ligação mostra como "não é gasto"
+    if (!comPagamentoDeAcerto) return { tipo: 'sem_lancamento', motivo: 'transferencia', nota: 'Pagamento de acerto', decidido_em: m.decidido_em };
+    return {
+      tipo: 'acerto', pagamento_id: m.acerto_pagamento_id, decidido_em: m.decidido_em,
+      registro: { casa_nome: m.acerto_casa, de_nome: m.acerto_de, para_nome: m.acerto_para, valor: Number(m.acerto_valor), data: m.acerto_data },
+    };
+  }
   if (m.compra_id) {
     return {
       tipo: 'compra', compra_id: m.compra_id, parcela: m.compra_parcela ?? null, decidido_em: m.decidido_em,
@@ -660,6 +689,8 @@ export type EntradaDecisao =
   | { estorno_a_identificar: { casa_id: number; categoria_id: number } }
   | { compra_id: number; parcela?: number | null }
   | { receita_id: number }
+  | { acerto_pagamento_id: number }
+  | { acerto_novo: { casa_id: number; pessoa_id: number } }
   | { motivo: 'fatura' | 'transferencia' | 'estorno' | 'outro'; nota?: string | null };
 
 // Os leitores de extrato e fatura são de bancos brasileiros: só valem para casa em reais.
@@ -700,8 +731,28 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
   let confirmarReceita: { receitaId: number; valorBanco: number; valorReceita: number } | null = null;
   let motivo: string | null = null;
   let nota: string | null = null;
+  let pagamentoId: number | null = null;
 
-  if ('estorno_de' in entrada) {
+  if ('acerto_pagamento_id' in entrada || 'acerto_novo' in entrada) {
+    try {
+      if ('acerto_pagamento_id' in entrada) {
+        if (!Number.isInteger(entrada.acerto_pagamento_id)) throw new ErroDecisao(400, 'acerto_pagamento_id inválido');
+        const pagamento = await pagamentoParaLigar(db, pessoaId, movimentoId, entrada.acerto_pagamento_id);
+        pagamentoId = pagamento.id;
+        avisos.push(...pagamento.avisos);
+      } else {
+        const { casa_id, pessoa_id } = entrada.acerto_novo ?? ({} as { casa_id: number; pessoa_id: number });
+        if (!Number.isInteger(casa_id) || !Number.isInteger(pessoa_id)) throw new ErroDecisao(400, 'Informe casa_id e pessoa_id');
+        // linha já decidida não cria pagamento novo (ficaria um solto no acerto)
+        const { rows } = await db.query('SELECT 1 FROM movimentos_bancarios WHERE id = $1 AND acerto_pagamento_id IS NOT NULL', [movimentoId]);
+        if (rows.length > 0) throw new ErroDecisao(409, 'Esta linha já está ligada a um pagamento de acerto.');
+        pagamentoId = await criarPagamentoDaLinha(db, pessoaId, movimentoId, { casaId: casa_id, outraPessoaId: pessoa_id });
+      }
+    } catch (err) {
+      if (err instanceof ErroAcerto) throw new ErroDecisao(err.status, err.message);
+      throw err;
+    }
+  } else if ('estorno_de' in entrada) {
     compraId = await criarEstornoDaLinha(db, pessoaId, movimentoId, entrada.estorno_de);
   } else if ('estorno_a_identificar' in entrada) {
     compraId = await criarEstornoAIdentificar(db, pessoaId, movimentoId, entrada.estorno_a_identificar);
@@ -773,9 +824,9 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
     await db.query(
       `UPDATE movimentos_bancarios
           SET compra_id = $2, receita_id = $3, motivo_sem_lancamento = $4, nota = $5,
-              decidido_por_id = $6, decidido_em = now(), compra_parcela = $7
+              decidido_por_id = $6, decidido_em = now(), compra_parcela = $7, acerto_pagamento_id = $8
         WHERE id = $1`,
-      [movimentoId, compraId, receitaId, motivo, nota, pessoaId, compraParcela]
+      [movimentoId, compraId, receitaId, motivo, nota, pessoaId, compraParcela, pagamentoId]
     );
   } catch (err) {
     if ((err as { code?: string }).code === '23505') {
@@ -1023,6 +1074,7 @@ export async function desfazerDecisao(db: Consulta, pessoaId: number, movimentoI
   await db.query(
     `UPDATE movimentos_bancarios
         SET compra_id = NULL, compra_parcela = NULL, receita_id = NULL, motivo_sem_lancamento = NULL, nota = NULL,
+            acerto_pagamento_id = NULL,
             decidido_por_id = NULL, decidido_em = NULL
       WHERE id = $1`,
     [movimentoId]
