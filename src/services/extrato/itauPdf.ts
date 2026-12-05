@@ -8,7 +8,7 @@
 // "Descrição" é o favorecido (o IMPACTO do TXT). A descrição curta que o TXT
 // e o OFX trazem não está no PDF: ver entreFormatos.ts.
 
-import { finalDaConta, valorEmCentavos } from './normalizar';
+import { finalDaConta, saldosPorDia, valorEmCentavos } from './normalizar';
 import { nomeAcimaDe } from './titular';
 import type { ItemPdf } from './pdf';
 import type { LeituraExtrato, LinhaExtrato, LinhaIlegivel } from './tipos';
@@ -33,6 +33,7 @@ export function lerItauPdf(itens: ItemPdf[]): LeituraExtrato {
   const linhas: LinhaExtrato[] = [];
   const ilegiveis: LinhaIlegivel[] = [];
   let totalSaldos = 0;
+  const saldos: Parameters<typeof saldosPorDia>[0] = [];
   let posicao = 0;
 
   const cabecalho = (texto: string, padrao: number) => itens.find((i) => i.texto === texto)?.x ?? padrao;
@@ -85,6 +86,9 @@ export function lerItauPdf(itens: ItemPdf[]): LeituraExtrato {
     // data com saldo e mais nada: linha de saldo do dia
     if (!acao && !favorecido && !valorTexto) {
       totalSaldos++;
+      const [, d, m, a] = ancora.texto.match(DATA)!;
+      const saldo = pedacos.find((p) => p.x >= xSaldo && VALOR.test(p.texto))?.texto;
+      saldos.push({ data: `${a}-${m}-${d}`, centavos: saldo ? valorEmCentavos(saldo) : null });
       return;
     }
     posicao++;
@@ -119,6 +123,7 @@ export function lerItauPdf(itens: ItemPdf[]): LeituraExtrato {
     conta: { banco: '0341', finalConta: finalDaConta(conta?.[1]) },
     linhas,
     totalSaldos,
+    saldos: saldosPorDia(saldos),
     ilegiveis,
   };
 }

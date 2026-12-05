@@ -588,7 +588,7 @@ export async function sugerirDespesas(db: Consulta, pessoaId: number, id: number
             EXISTS (SELECT 1 FROM comprovantes x WHERE x.compra_id = c.id AND x.ativo) AS ja_tem_comprovante
        FROM compras c
        LEFT JOIN categorias cat ON cat.id = c.categoria_id
-      WHERE c.casa_id = $1 AND c.id IS DISTINCT FROM $2 AND ${janela}`,
+      WHERE c.casa_id = $1 AND c.status = 'ativa' AND c.id IS DISTINCT FROM $2 AND ${janela}`,
     params
   );
   const despesas: DespesaParaConciliar[] = rows.map((r) => ({

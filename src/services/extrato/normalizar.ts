@@ -1,7 +1,7 @@
 // Funções puras compartilhadas pelos leitores: decodificação, valores, datas
 // e a chave natural que identifica a mesma linha em arquivos diferentes.
 
-import type { LinhaComChave, LinhaExtrato } from './tipos';
+import type { LinhaComChave, LinhaExtrato, SaldoInformado } from './tipos';
 
 /**
  * Decodifica o arquivo. Tenta UTF-8 estrito e só cai para Windows-1252 se os
@@ -116,6 +116,21 @@ export function atribuirChaves(linhas: LinhaExtrato[]): LinhaComChave[] {
 /** Linhas de saldo que alguns bancos misturam com os movimentos. */
 export function ehLinhaDeSaldo(descricao: string): boolean {
   return /^SALDO (ANTERIOR|TOTAL|DO DIA|DISPON|DI[AÁ]RIO)/i.test(descricao.trim());
+}
+
+/**
+ * Um saldo por dia, em ordem de data. "Saldo anterior" só vale se não houver
+ * outro saldo no mesmo dia; entre os demais, o último lido.
+ */
+export function saldosPorDia(lidos: { data: string | null; centavos: number | null; anterior?: boolean }[]): SaldoInformado[] {
+  const porDia = new Map<string, { centavos: number; anterior: boolean }>();
+  for (const s of lidos) {
+    if (!s.data || s.centavos === null) continue;
+    const atual = porDia.get(s.data);
+    if (atual && !atual.anterior && s.anterior) continue;
+    porDia.set(s.data, { centavos: s.centavos, anterior: s.anterior === true });
+  }
+  return [...porDia].sort(([a], [b]) => a.localeCompare(b)).map(([data, s]) => ({ data, centavos: s.centavos }));
 }
 
 /** Só os 4 últimos dígitos da conta: o suficiente para conferir, sem guardar o número. */

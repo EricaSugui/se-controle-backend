@@ -158,8 +158,8 @@ export async function importarExtrato(
     `INSERT INTO importacoes_extrato
        (cartao_conta_id, importado_por_id, formato, nome_arquivo, banco, final_conta,
         periodo_inicio, periodo_fim, total_saldos, total_ilegiveis, linhas_ilegiveis,
-        fatura_vencimento, fatura_total)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        fatura_vencimento, fatura_total, saldos)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
      RETURNING id`,
     [
       // o nome do arquivo (pode trazer o nome do titular) e o texto das linhas ilegíveis
@@ -169,6 +169,7 @@ export async function importarExtrato(
       lido.totalSaldos, lido.ilegiveis.length, JSON.stringify(lido.ilegiveis.map(({ posicao, motivo }) => ({ posicao, motivo }))),
       lido.fatura?.vencimento ?? null,
       lido.fatura?.totalCentavos != null ? emReais(lido.fatura.totalCentavos) : null,
+      JSON.stringify(lido.saldos ?? []),
     ]
   );
   const importacaoId: number = loteRows[0].id;

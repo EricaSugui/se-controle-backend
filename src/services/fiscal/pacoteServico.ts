@@ -50,7 +50,7 @@ export async function prepararPacoteFiscal(db: Consulta, pessoaId: number, f: Fi
        LEFT JOIN pessoas pe ON pe.id = c.pessoa_id
        LEFT JOIN pessoas be ON be.id = c.beneficiario_id
        LEFT JOIN comprovantes cm ON cm.compra_id = c.id AND cm.ativo AND (cm.visibilidade = 'casa' OR cm.enviado_por_id = $4)
-      WHERE c.casa_id = $1 AND c.fiscal_status = 'dedutivel' AND c.data BETWEEN $2 AND $3${filtro}
+      WHERE c.casa_id = $1 AND c.status = 'ativa' AND c.fiscal_status = 'dedutivel' AND c.data BETWEEN $2 AND $3${filtro}
       ORDER BY be.nome NULLS FIRST, n.nome, c.data, c.id, cm.id`,
     params
   );

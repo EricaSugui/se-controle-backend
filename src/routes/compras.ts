@@ -206,6 +206,7 @@ router.get('/', autenticar, async (req, res, next) => {
              ${podeEditarExpr(1)}
       ${FROM_BASE}
       WHERE c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1)
+        AND c.status = 'ativa'
     `;
 
     if (despesa_fixa_id !== undefined) {

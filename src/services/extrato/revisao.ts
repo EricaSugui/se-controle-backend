@@ -226,7 +226,7 @@ async function conferirFatura(db: Consulta, contaId: number, vencimento: string 
   if (!vencimento) return null;
   const { rows } = await db.query(
     `SELECT f.id, f.mes_referencia, f.data_vencimento::text AS data_vencimento,
-            COALESCE((SELECT sum(p.valor) FROM parcelas p WHERE p.fatura_id = f.id), 0) AS total
+            COALESCE((SELECT sum(p.valor) FROM parcelas_com_caixa p WHERE p.fatura_id = f.id), 0) AS total
        FROM faturas f
       WHERE f.cartao_conta_id = $1
         AND date_trunc('month', f.data_vencimento) = date_trunc('month', $2::date)
@@ -271,7 +271,7 @@ async function buscarComprasEmOutraMoeda(db: Consulta, pessoaId: number, contaId
        FROM compras c
        JOIN casas ca ON ca.id = c.casa_id
        LEFT JOIN categorias cat ON cat.id = c.categoria_id
-      WHERE c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1) AND ca.moeda = 'BRL'
+      WHERE c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1) AND ca.moeda = 'BRL' AND c.status = 'ativa'
         AND c.moeda_original IS NOT NULL
         AND c.total_parcelas = 1
         AND (c.cartao_conta_id = $2 OR c.cartao_conta_id IS NULL)
@@ -396,7 +396,7 @@ async function buscarParcelasCandidatas(db: Consulta, pessoaId: number, contaId:
        JOIN parcelas p ON p.compra_id = c.id
        JOIN casas ca ON ca.id = c.casa_id
        LEFT JOIN categorias cat ON cat.id = c.categoria_id
-      WHERE c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1) AND ca.moeda = 'BRL'
+      WHERE c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1) AND ca.moeda = 'BRL' AND c.status = 'ativa'
         AND c.cartao_conta_id = $2
         AND c.total_parcelas + ${PARCELAS_CANCELADAS_EXPR} > 1
         AND NOT ${ehEstornoSql()}
@@ -476,7 +476,7 @@ async function buscarCandidatos(db: Consulta, pessoaId: number, contaId: number,
          FROM compras c
          JOIN casas ca ON ca.id = c.casa_id
          LEFT JOIN categorias cat ON cat.id = c.categoria_id
-        WHERE c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1) AND ca.moeda = 'BRL'
+        WHERE c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1) AND ca.moeda = 'BRL' AND c.status = 'ativa'
           AND c.total_parcelas = 1
           AND (c.cartao_conta_id = $2 OR c.cartao_conta_id IS NULL)
           AND c.data BETWEEN $3 AND $4
@@ -716,7 +716,7 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
               (SELECT sum(p.valor) FROM parcelas p
                 WHERE p.compra_id = c.id AND ($3::int IS NULL OR p.numero_parcela = $3)) AS valor
          FROM compras c
-        WHERE c.id = $1 AND c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $2)`,
+        WHERE c.id = $1 AND c.status = 'ativa' AND c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $2)`,
       [entrada.compra_id, pessoaId, parcela]
     );
     if (rows.length === 0) throw new ErroDecisao(404, 'Despesa não encontrada');

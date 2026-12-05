@@ -43,6 +43,9 @@ export type LinhaIlegivel = {
   motivo: string;
 };
 
+/** Saldo que o banco informa no FIM do dia. */
+export type SaldoInformado = { data: string; centavos: number };
+
 export type LeituraExtrato = {
   formato: FormatoExtrato;
   periodo: { inicio: string; fim: string } | null;
@@ -51,8 +54,10 @@ export type LeituraExtrato = {
   linhas: LinhaExtrato[];
   /** Nome no cabeçalho do arquivo, quando há. Só para a conferência (titular.ts): nunca é gravado. */
   titular?: string | null;
-  /** Linhas de saldo descartadas (não são movimentos). */
+  /** Linhas de saldo (não são movimentos). */
   totalSaldos: number;
+  /** Saldo por dia, quando o formato informa e foi conferido em amostra. */
+  saldos?: SaldoInformado[];
   ilegiveis: LinhaIlegivel[];
   /** Fatura de cartão: vencimento e total segundo o banco. */
   fatura?: { vencimento: string | null; totalCentavos: number | null } | null;

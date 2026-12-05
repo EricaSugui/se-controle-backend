@@ -148,6 +148,146 @@ paths:
         "404":
           $ref: "../components/responses.yml#/responses/NaoEncontrado"
 
+  importacoes-extrato-id-conferencia-saldo:
+    get:
+      tags: [Importação de Extrato]
+      summary: Conferência com o saldo informado no arquivo do lote
+      description: >
+        Compara, no último dia com saldo que o arquivo informa, o saldo do banco
+        com o saldo do Tenência (saldo-base mais o que está lançado na conta,
+        com a fatura no vencimento; fixas previstas ficam fora). Só leitura. Só
+        o titular da conta ou quem a gerencia.
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200":
+          description: A conferência, ou o motivo de não haver
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  cartao_conta_id: { type: integer }
+                  conferencia:
+                    type: object
+                    allOf: [{ $ref: "#/schemas/ConferenciaSaldo" }]
+                    nullable: true
+                  motivo: { type: string, enum: [fatura, arquivo_sem_saldo], nullable: true }
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          description: Importação não encontrada ou sem acesso
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
+
+  cartoes-contas-id-conferencia-saldo:
+    get:
+      tags: [Importação de Extrato]
+      summary: Conferência com um saldo digitado
+      description: Mesmo cálculo da conferência do lote, com o saldo e a data informados pela pessoa. Nada é gravado.
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: data, in: query, required: true, schema: { type: string, format: date }, description: Fim de que dia; não pode ser futura. }
+        - { name: saldo, in: query, required: true, schema: { type: string }, description: 'Saldo do banco, ex.: "1250.00" ou "-10,50".' }
+      responses:
+        "200":
+          description: A conferência
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/ConferenciaSaldo"
+        "400":
+          description: Data ou saldo inválidos, ou conta de crédito
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          description: Conta não encontrada ou sem acesso
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
+
+  cartoes-contas-id-correcoes-de-saldo:
+    post:
+      tags: [Importação de Extrato]
+      summary: Corrige o saldo de partida da conta pelo saldo do banco
+      description: >
+        Troca saldo_base e saldo_base_data, guardando os anteriores. Nenhum
+        lançamento é criado ou alterado. Só o titular ou quem gerencia a conta.
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [opcao, data, saldo]
+              properties:
+                opcao: { type: string, enum: [inicio_extrato, dia_conferido] }
+                data: { type: string, format: date }
+                saldo: { type: number }
+      responses:
+        "204": { description: Corrigido }
+        "400":
+          description: Dados inválidos ou conta de crédito
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          description: Conta não encontrada ou sem acesso
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
+        "409":
+          description: O saldo de partida já é esse
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
+
+  cartoes-contas-id-correcoes-de-saldo-id:
+    delete:
+      tags: [Importação de Extrato]
+      summary: Desfaz a última correção do saldo de partida
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: correcaoId, in: path, required: true, schema: { type: integer } }
+      responses:
+        "204": { description: Desfeita }
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          description: Conta não encontrada ou sem acesso
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
+        "409":
+          description: Não é a última correção, ou o saldo mudou depois
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
+
   movimentos-bancarios-id-compras-para-estorno:
     get:
       tags: [Importação de Extrato]
@@ -286,6 +426,95 @@ paths:
           $ref: "../components/responses.yml#/responses/NaoEncontrado"
 
 schemas:
+  ItemConferencia:
+    type: object
+    properties:
+      tipo: { type: string, enum: [linha, compra, receita, fatura] }
+      id: { type: integer }
+      data: { type: string, format: date }
+      valor: { type: number, description: "Com sinal: entradas positivas, saídas negativas." }
+      descricao: { type: string }
+      situacao: { type: string, description: "Linha sem efeito: pendente, transferencia, estorno ou outro." }
+  GrupoConferencia:
+    type: object
+    properties:
+      total: { type: number, description: "Quanto o grupo pesa na diferença (banco − Tenência)." }
+      itens: { type: array, items: { $ref: "#/schemas/ItemConferencia" } }
+  ConferenciaSaldo:
+    type: object
+    properties:
+      conta:
+        type: object
+        properties:
+          id: { type: integer }
+          nome: { type: string }
+          saldo_base: { type: number, nullable: true }
+          saldo_base_data: { type: string, format: date, nullable: true }
+      data: { type: string, format: date }
+      saldo_banco: { type: number }
+      situacao: { type: string, enum: [ok, sem_saldo_base, antes_do_saldo_base] }
+      saldo_tenencia: { type: number, nullable: true }
+      diferenca: { type: number, nullable: true, description: "Banco − Tenência." }
+      linhas_sem_efeito: { $ref: "#/schemas/GrupoConferencia" }
+      faturas:
+        type: object
+        properties:
+          total: { type: number }
+          pagas: { type: array, items: { $ref: "#/schemas/ItemConferencia" } }
+          contadas: { type: array, items: { $ref: "#/schemas/ItemConferencia" } }
+      lancamentos_sem_linha: { $ref: "#/schemas/GrupoConferencia" }
+      datas_ou_valores: { $ref: "#/schemas/GrupoConferencia" }
+      sem_explicacao: { type: number }
+      dias:
+        type: array
+        items:
+          type: object
+          properties:
+            data: { type: string, format: date }
+            banco: { type: number }
+            tenencia: { type: number }
+            diferenca: { type: number }
+      primeiro_dia_diferente: { type: string, format: date, nullable: true }
+      dias_sao_pista: { type: boolean, description: "Banco cujo saldo de alguns dias não fecha com os próprios movimentos." }
+      sem_extrato:
+        type: array
+        items:
+          type: object
+          properties:
+            de: { type: string, format: date }
+            ate: { type: string, format: date }
+      dia_em_aberto: { type: boolean }
+      no_inicio:
+        type: object
+        nullable: true
+        description: Comparação no primeiro saldo do extrato revisado.
+        properties:
+          data: { type: string, format: date }
+          banco: { type: number }
+          tenencia: { type: number }
+          diferenca: { type: number }
+      opcoes_de_acerto:
+        type: array
+        items:
+          type: object
+          properties:
+            opcao: { type: string, enum: [inicio_extrato, dia_conferido] }
+            data: { type: string, format: date }
+            saldo: { type: number }
+            diferenca_depois: { type: number }
+      ultimo_ajuste:
+        type: object
+        nullable: true
+        properties:
+          id: { type: integer }
+          saldo_anterior: { type: number, nullable: true }
+          data_anterior: { type: string, format: date, nullable: true }
+          saldo_novo: { type: number }
+          data_nova: { type: string, format: date }
+          feito_por_nome: { type: string, nullable: true }
+          criado_em: { type: string, format: date-time }
+          pode_desfazer: { type: boolean }
+
   DecisaoMovimentoInput:
     type: object
     properties:

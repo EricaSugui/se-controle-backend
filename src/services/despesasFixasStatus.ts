@@ -91,7 +91,7 @@ export async function calcularStatusDespesasFixas(
             COUNT(*)::int AS lancamentos
      FROM compras c
      JOIN (SELECT compra_id, SUM(valor) AS total FROM parcelas GROUP BY compra_id) t ON t.compra_id = c.id
-     WHERE c.despesa_fixa_id = ANY($1)
+     WHERE c.despesa_fixa_id = ANY($1) AND c.status = 'ativa'
      GROUP BY c.despesa_fixa_id, c.competencia_referencia`,
     [despesas.map((d) => d.id)]
   );

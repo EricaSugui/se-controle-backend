@@ -508,6 +508,14 @@ export async function cancelarCompra(
          WHERE id = $3`,
         [pessoaId, motivo?.trim() || null, compraId]
       );
+      // o que apontava para a despesa é solto, como acontece quando ela é apagada
+      await client.query(
+        `UPDATE movimentos_bancarios
+            SET compra_id = NULL, compra_parcela = NULL, nota = NULL, decidido_por_id = NULL, decidido_em = NULL
+          WHERE compra_id = $1`,
+        [compraId]
+      );
+      await client.query('UPDATE comprovantes SET compra_id = NULL WHERE compra_id = $1', [compraId]);
       for (const ajuste of ajustes) {
         await client.query(
           `INSERT INTO acerto_ajustes

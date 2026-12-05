@@ -139,7 +139,7 @@ export async function calcularSaldoProjetado(
               cc.nome AS cartao_nome, f.mes_referencia, COALESCE(SUM(p.valor), 0) AS valor
        FROM faturas f
        JOIN cartoes_contas cc ON cc.id = f.cartao_conta_id
-       LEFT JOIN parcelas p ON p.fatura_id = f.id
+       LEFT JOIN parcelas_com_caixa p ON p.fatura_id = f.id
        WHERE cc.conta_debito_id = ANY($1) AND f.data_vencimento <= $2
        GROUP BY cc.conta_debito_id, f.id, f.data_vencimento, cc.nome, f.mes_referencia`,
       [contaIds, ate]
@@ -202,7 +202,7 @@ export async function calcularSaldoProjetado(
     if (despesasFixas.length > 0) {
       const ids = despesasFixas.map((d) => d.id);
       const { rows: pagas } = await pool.query(
-        'SELECT DISTINCT despesa_fixa_id, competencia_referencia FROM compras WHERE despesa_fixa_id = ANY($1)', [ids]
+        "SELECT DISTINCT despesa_fixa_id, competencia_referencia FROM compras WHERE despesa_fixa_id = ANY($1) AND status = 'ativa'", [ids]
       );
       const { rows: excecoes } = await pool.query(
         'SELECT despesa_fixa_id, competencia_referencia FROM despesa_fixa_excecoes WHERE despesa_fixa_id = ANY($1)', [ids]
@@ -305,7 +305,7 @@ export async function valorEsperadoDaDespesaFixa(df: {
   const { rows } = await db.query(
     `SELECT (SELECT sum(p.valor) FROM parcelas p WHERE p.compra_id = c.id) / c.valor_original AS cotacao
        FROM compras c
-      WHERE c.moeda_original = $1 AND c.conversao = 'confirmada'
+      WHERE c.moeda_original = $1 AND c.conversao = 'confirmada' AND c.status = 'ativa'
         AND ($2::int IS NOT NULL AND c.casa_id = $2 OR $2::int IS NULL AND c.pessoa_id = $3)
       ORDER BY c.data DESC, c.id DESC
       LIMIT 1`,

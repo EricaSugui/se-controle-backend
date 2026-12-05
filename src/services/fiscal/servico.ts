@@ -82,7 +82,7 @@ export async function decidir(db: Consulta, pessoaId: number, compraId: number, 
        FROM compras c
        JOIN casas casa ON casa.id = c.casa_id
        JOIN casa_pessoas cp ON cp.casa_id = c.casa_id AND cp.pessoa_id = $2
-      WHERE c.id = $1`,
+      WHERE c.id = $1 AND c.status = 'ativa'`,
     [compraId, pessoaId]
   );
   if (rows.length === 0) throw new ErroFiscal(404, 'Despesa não encontrada');
@@ -156,7 +156,7 @@ export async function revisao(db: Consulta, pessoaId: number, f: FiltroRevisao) 
        LEFT JOIN categorias cat ON cat.id = c.categoria_id
        LEFT JOIN pessoas pe ON pe.id = c.pessoa_id
        LEFT JOIN pessoas be ON be.id = c.beneficiario_id
-      WHERE c.casa_id = $1 AND c.data BETWEEN $3 AND $4${filtro}
+      WHERE c.casa_id = $1 AND c.status = 'ativa' AND c.data BETWEEN $3 AND $4${filtro}
         AND c.estorno_de_id IS NULL AND NOT c.estorno_a_identificar
         AND (c.fiscal_status IS NOT NULL OR EXISTS (
               SELECT 1 FROM categorias_naturezas_fiscais l JOIN naturezas_fiscais n ON n.id = l.natureza_fiscal_id
