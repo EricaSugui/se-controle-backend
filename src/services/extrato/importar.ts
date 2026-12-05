@@ -153,11 +153,9 @@ async function parearComOutroFormato(db: Consulta, cartaoContaId: number, lido: 
 async function filtroDaOutraConta(db: Consulta, pessoaId: number, cartaoContaId: number, lido: ExtratoLido) {
   if (!lido.linhas.some((l) => l.outraConta)) return () => null;
   const { rows: pessoa } = await db.query('SELECT nome FROM pessoas WHERE id = $1', [pessoaId]);
-  const { rows: contas } = await db.query(
-    `SELECT cc.id FROM cartoes_contas cc WHERE cc.id <> $2 AND ${podeConta('cc', '$1')}`,
-    [pessoaId, cartaoContaId]
-  );
-  const minhas = new Set([...(await contasConhecidas(db, contas.map((c) => c.id))).values()].flatMap((chaves) => [...chaves]));
+  const { rows: contas } = await db.query(`SELECT cc.id FROM cartoes_contas cc WHERE ${podeConta('cc', '$1')}`, [pessoaId]);
+  const conhecidas = await contasConhecidas(db, contas.map((c) => c.id));
+  const minhas = new Set([...conhecidas].filter(([conta]) => conta !== cartaoContaId).flatMap(([, chaves]) => [...chaves]));
   return (linha: LinhaComChave) =>
     linha.outraConta && (ehParaATitular(linha, pessoa[0]?.nome ?? null) || minhas.has(chaveDaConta(linha.outraConta.banco, linha.outraConta.final)))
       ? linha.outraConta

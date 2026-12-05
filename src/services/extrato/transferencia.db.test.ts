@@ -21,6 +21,7 @@ import { conferirSaldo } from '../conferenciaSaldo';
 import { calcularSaldoProjetado } from '../saldoProjetado';
 import { lerExtrato } from '.';
 import { importarExtrato } from './importar';
+import { contasConhecidas } from './paresDeTransferencia';
 import { desfazerDecisao, listarMovimentos, registrarDecisao } from './revisao';
 
 // um Pix de 500 entre as contas da Ana, como cada banco mostra
@@ -256,6 +257,55 @@ descrever('transferência entre contas (banco real)', () => {
     const entrou = await lote(outra, pix('Transferência recebida pelo Pix', '60.00', 'nu-b', '1111-1'));
     expect((await revisar(saiu)).movimentos[0].pares_de_transferencia).toMatchObject([{ conta_id: outra, unico: true, repasse: false }]);
     expect((await revisar(entrou)).movimentos[0].pares_de_transferencia).toMatchObject([{ conta_id: corrente, unico: true }]);
+  });
+
+  it('aprende o número com a transferência confirmada, e esquece quando é desfeita', async () => {
+    await mockDb.query(`UPDATE pessoas SET nome = 'Ana Lima Teste' WHERE id = $1`, [ana]);
+    const pix = async (dia: string, id: string, favorecido: string, final: string, valor = '-33.00') => {
+      const r = await importarExtrato(mockDb, { pessoaId: ana, cartaoContaId: corrente, lido: nubank([
+        `${dia}/09/2026,${valor},${id},Transferência enviada pelo Pix - ${favorecido} - •••.000.000-•• - BANCO (0260) Agência: 1 Conta: ${final}`,
+      ]) });
+      const loteId = (r as any).importacao.id as number;
+      return { loteId, movimento: (await revisar(loteId)).movimentos[0] };
+    };
+    const sugerida = async (loteId: number) => {
+      const s = (await revisar(loteId)).movimentos[0].sugestoes[0];
+      return s?.decisao === 'transferencia' && 'conta_id' in s ? s.conta_id : null;
+    };
+
+    // "Outro banco" nunca informou número (como o CSV do Nubank)
+    const primeira = await pix('05', 'a-1', 'Ana Lima Teste', '1234-5');
+    await registrarDecisao(mockDb, ana, primeira.movimento.id, { transferencia_nova: { conta_id: outra } });
+    // agora o número é conhecido, mesmo com outro nome na linha
+    const segunda = await pix('12', 'a-2', 'Apelido', '1234-5', '-34.00');
+    expect(await sugerida(segunda.loteId)).toBe(outra);
+
+    // o mesmo número ligado a duas contas: não sugere nenhuma
+    const terceira = await pix('19', 'a-3', 'Ana Lima Teste', '1234-5', '-35.00');
+    await registrarDecisao(mockDb, ana, terceira.movimento.id, { transferencia_nova: { conta_id: cofrinho } });
+    expect(await sugerida(segunda.loteId)).not.toBe(outra);
+    await desfazerDecisao(mockDb, ana, terceira.movimento.id);
+    expect(await sugerida(segunda.loteId)).toBe(outra);
+
+    // desfeita a que ensinou, esquece
+    await desfazerDecisao(mockDb, ana, primeira.movimento.id);
+    expect(await sugerida(segunda.loteId)).not.toBe(outra);
+  });
+
+  it('não aprende para conta cujo arquivo informou outro número, nem toma o de outra conta', async () => {
+    await mockDb.query(`UPDATE pessoas SET nome = 'Ana Lima Teste' WHERE id = $1`, [ana]);
+    await importar(outra, '1.00', '20260901');
+    const r = await importarExtrato(mockDb, { pessoaId: ana, cartaoContaId: corrente, lido: nubank([
+      '05/09/2026,-33.00,b-1,Transferência enviada pelo Pix - Ana Lima Teste - •••.000.000-•• - BANCO (0260) Agência: 1 Conta: 1234-5',
+    ]) });
+    const linha = (await revisar((r as any).importacao.id)).movimentos[0];
+    await registrarDecisao(mockDb, ana, linha.id, { transferencia_nova: { conta_id: outra } });
+    expect((await contasConhecidas(mockDb, [outra, cofrinho])).get(outra)).toEqual(new Set([`341|${`888800${outra}`.slice(-4)}`]));
+
+    await desfazerDecisao(mockDb, ana, linha.id);
+    await mockDb.query(`UPDATE movimentos_bancarios SET outro_banco = '0341', outra_conta_final = $2 WHERE id = $1`, [linha.id, `888800${outra}`.slice(-4)]);
+    await registrarDecisao(mockDb, ana, linha.id, { transferencia_nova: { conta_id: cofrinho } });
+    expect((await contasConhecidas(mockDb, [outra, cofrinho])).get(cofrinho)).toBeUndefined();
   });
 
   it('app sem a transferência não recebe a proposta e vê a linha como "não é gasto"', async () => {

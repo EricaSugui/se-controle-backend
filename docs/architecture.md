@@ -179,7 +179,9 @@ pista (nome de quem é titular da outra conta, banco e conta informados, ou linh
 marcada como transferência). Confirmar é a decisão `transferencia_par`, que liga
 as duas linhas. O Nubank informa banco e conta do outro lado;
 `movimentos_bancarios.outro_banco` e `outra_conta_final` só são gravados quando
-essa conta é de quem importa.
+essa conta é de quem importa. O número de uma conta vem dos arquivos dela ou é
+aprendido das transferências ativas cuja linha o informava (`contasConhecidas`);
+o aprendido nunca grava nada, e sai quando a transferência é desfeita.
 
 ## Testes e desenvolvimento
 

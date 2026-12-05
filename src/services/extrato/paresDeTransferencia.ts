@@ -43,19 +43,40 @@ type Linha = {
 /** "0341" e "341" são o mesmo banco. */
 export const chaveDaConta = (banco: string, final: string) => `${Number(banco)}|${final}`;
 
-/** Banco e final de cada conta, pelo que os arquivos dela já informaram. */
+/**
+ * Banco e final de cada conta: o que os arquivos dela informaram e o que se
+ * aprendeu com as transferências confirmadas (a linha informava o número e a
+ * pessoa disse qual era a conta; é o único jeito para o CSV do Nubank). O
+ * aprendido sai quando a transferência é desfeita, e não vale se a conta
+ * informou outro número, se o número é de arquivo de outra conta ou se foi
+ * ligado a duas. Peça de uma vez todas as contas que podem disputar um número.
+ */
 export async function contasConhecidas(db: Consulta, contaIds: number[]): Promise<Map<number, Set<string>>> {
   const porConta = new Map<number, Set<string>>();
   if (contaIds.length === 0) return porConta;
-  const { rows } = await db.query(
-    `SELECT DISTINCT cartao_conta_id, banco, final_conta FROM importacoes_extrato
+  const juntar = (conta: number, chave: string) => porConta.set(conta, (porConta.get(conta) ?? new Set<string>()).add(chave));
+  const { rows: dosArquivos } = await db.query(
+    `SELECT DISTINCT cartao_conta_id AS conta, banco, final_conta AS final FROM importacoes_extrato
       WHERE cartao_conta_id = ANY($1::int[]) AND banco IS NOT NULL AND final_conta IS NOT NULL`,
     [contaIds]
   );
-  for (const r of rows) {
-    const chaves = porConta.get(r.cartao_conta_id) ?? new Set<string>();
-    chaves.add(chaveDaConta(r.banco, r.final_conta));
-    porConta.set(r.cartao_conta_id, chaves);
+  for (const r of dosArquivos) juntar(r.conta, chaveDaConta(r.banco, r.final));
+
+  const { rows: confirmadas } = await db.query(
+    `SELECT DISTINCT CASE WHEN m.valor < 0 THEN t.conta_destino_id ELSE t.conta_origem_id END AS conta,
+            m.outro_banco AS banco, m.outra_conta_final AS final
+       FROM movimentos_bancarios m
+       JOIN transferencias t ON t.id = m.transferencia_id AND t.desfeita_em IS NULL
+      WHERE m.outro_banco IS NOT NULL
+        AND CASE WHEN m.valor < 0 THEN t.conta_destino_id ELSE t.conta_origem_id END = ANY($1::int[])`,
+    [contaIds]
+  );
+  const aprendidas = confirmadas.map((r) => ({ conta: r.conta as number, chave: chaveDaConta(r.banco, r.final) }));
+  const comNumeroProprio = new Set(porConta.keys());
+  const deArquivo = new Set([...porConta.values()].flatMap((chaves) => [...chaves]));
+  for (const a of aprendidas) {
+    const disputada = aprendidas.some((b) => b.chave === a.chave && b.conta !== a.conta);
+    if (!comNumeroProprio.has(a.conta) && !deArquivo.has(a.chave) && !disputada) juntar(a.conta, a.chave);
   }
   return porConta;
 }
@@ -105,7 +126,8 @@ export async function paresDeTransferencia(
   const linhas: Linha[] = rows.map((r) => ({ ...r, centavos: Number(r.centavos) }));
   if (linhas.length < 2) return porMovimento;
 
-  const conhecidas = await contasConhecidas(db, [...new Set(linhas.map((l) => l.conta_id))]);
+  const { rows: minhas } = await db.query(`SELECT cc.id FROM cartoes_contas cc WHERE ${podeConta('cc', '$1')}`, [pessoaId]);
+  const conhecidas = await contasConhecidas(db, minhas.map((c) => c.id));
   const { rows: desfeitas } = await db.query(
     'SELECT linhas_ao_desfazer AS linhas FROM transferencias WHERE desfeita_em IS NOT NULL AND linhas_ao_desfazer && $1::int[]',
     [linhas.map((l) => l.id)]
