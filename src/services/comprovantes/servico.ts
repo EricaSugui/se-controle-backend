@@ -52,6 +52,7 @@ function apenasExistencia(r: any) {
     privado_de_outro: true,
     sou_dono: false,
     pode_editar: false,
+    pode_apagar: false,
   };
 }
 
@@ -119,22 +120,32 @@ export function lerSugestao(corpo: Record<string, unknown>): Sugestao {
   return saida as Sugestao;
 }
 
-type Acesso = { casa_id: number; enviado_por_id: number | null; visibilidade: string; descartado_em: string | null; papel: string; ativo: boolean; compra_id: number | null; chave_arquivo: string; tipo_conteudo: string; nome_original: string | null };
+type Acesso = { casa_id: number; enviado_por_id: number | null; visibilidade: string; descartado_em: string | null; papel: string | null; ativo: boolean; compra_id: number | null; chave_arquivo: string; tipo_conteudo: string; nome_original: string | null };
 
-/** Comprovante que a pessoa pode ver (membro da casa). 404 também sem acesso: não revela que existe. */
-async function acessar(db: Consulta, pessoaId: number, id: number): Promise<Acesso & { podeEditar: boolean }> {
+/**
+ * Comprovante que a pessoa pode ver: membro da casa ou quem enviou. 404 sem
+ * acesso: não revela que existe. O comprovante é de quem enviou, mas quem saiu
+ * da casa só vê, baixa, torna privado e apaga: o resto mexe nas coisas da casa
+ * e pede `mesmoDeFora` ausente.
+ */
+async function acessar(db: Consulta, pessoaId: number, id: number, opcoes: { mesmoDeFora?: boolean } = {}): Promise<Acesso & { podeEditar: boolean }> {
   const { rows } = await db.query(
     `SELECT c.casa_id, c.enviado_por_id, c.visibilidade, c.descartado_em, c.ativo, c.compra_id, c.chave_arquivo, c.tipo_conteudo, c.nome_original, cp.papel
        FROM comprovantes c
-       JOIN casa_pessoas cp ON cp.casa_id = c.casa_id AND cp.pessoa_id = $2
+       LEFT JOIN casa_pessoas cp ON cp.casa_id = c.casa_id AND cp.pessoa_id = $2
       WHERE c.id = $1`,
     [id, pessoaId]
   );
   if (rows.length === 0) throw new ErroComprovante(404, 'Comprovante não encontrado');
   const r = rows[0] as Acesso;
+  const enviou = r.enviado_por_id === pessoaId;
+  if (r.papel === null) {
+    if (!enviou) throw new ErroComprovante(404, 'Comprovante não encontrado');
+    if (!opcoes.mesmoDeFora) throw new ErroComprovante(403, 'Você saiu desta casa: o comprovante continua seu para ver, baixar e apagar', 'fora_da_casa');
+  }
   // privado de outra pessoa: 404, nem o admin abre (não revela que existe)
   if (!podeVer(r, pessoaId)) throw new ErroComprovante(404, 'Comprovante não encontrado');
-  return { ...r, podeEditar: r.enviado_por_id === pessoaId || r.papel === 'admin' };
+  return { ...r, podeEditar: r.papel !== null && (enviou || r.papel === 'admin') };
 }
 
 async function exigirMembro(db: Consulta, pessoaId: number, casaId: number) {
@@ -246,9 +257,41 @@ export async function enviar(db: Consulta, armazenamento: Armazenamento, pessoaI
 }
 
 export async function obter(db: Consulta, pessoaId: number, id: number) {
-  const acesso = await acessar(db, pessoaId, id);
+  const acesso = await acessar(db, pessoaId, id, { mesmoDeFora: true });
   const { rows } = await db.query(`SELECT ${COLUNAS} FROM comprovantes c WHERE c.id = $1`, [id]);
-  return { ...rows[0], privado_de_outro: false, sou_dono: rows[0].enviado_por_id === pessoaId, pode_editar: acesso.podeEditar };
+  const dono = rows[0].enviado_por_id === pessoaId;
+  // quem saiu da casa não vê mais a despesa
+  const despesa = acesso.papel === null ? { compra_id: null } : {};
+  return { ...rows[0], ...despesa, privado_de_outro: false, sou_dono: dono, pode_editar: acesso.podeEditar, pode_apagar: dono };
+}
+
+/**
+ * Tudo o que a pessoa enviou e ainda tem arquivo (arquivados inclusive), de
+ * todas as casas. Das casas de onde saiu vêm o arquivo, o nome da casa e o que
+ * está na própria nota; a despesa não.
+ */
+export async function listarMeus(db: Consulta, pessoaId: number) {
+  const { rows } = await db.query(
+    `SELECT ${COLUNAS}, ca.nome AS casa_nome, (cp.pessoa_id IS NOT NULL) AS sou_membro,
+            CASE WHEN cp.pessoa_id IS NOT NULL THEN COALESCE(NULLIF(d.descricao, ''), cat.nome) END AS despesa_descricao,
+            CASE WHEN cp.pessoa_id IS NOT NULL THEN d.data::text END AS despesa_data
+       FROM comprovantes c
+       JOIN casas ca ON ca.id = c.casa_id
+       LEFT JOIN casa_pessoas cp ON cp.casa_id = c.casa_id AND cp.pessoa_id = $1
+       LEFT JOIN compras d ON d.id = c.compra_id
+       LEFT JOIN categorias cat ON cat.id = d.categoria_id
+      WHERE c.enviado_por_id = $1 AND c.descartado_em IS NULL
+      ORDER BY c.created_at DESC, c.id DESC`,
+    [pessoaId]
+  );
+  return rows.map((r) => ({
+    ...r,
+    compra_id: r.sou_membro ? r.compra_id : null,
+    privado_de_outro: false,
+    sou_dono: true,
+    pode_editar: r.sou_membro,
+    pode_apagar: true,
+  }));
 }
 
 export type FiltroLista = { casaId: number; compraId?: number; caixa?: boolean; ligados?: boolean; incluirInativos?: boolean; etiqueta?: string };
@@ -281,7 +324,7 @@ export async function listar(db: Consulta, pessoaId: number, f: FiltroLista) {
     .filter((r) => podeVer(r, pessoaId) || (r.compra_id !== null && !f.ligados))
     // por etiqueta: só o que a pessoa pode ver (o privado de outro não tem etiqueta para mostrar)
     .filter((r) => !f.etiqueta || (podeVer(r, pessoaId) && (r.etiquetas as string[]).some((t) => chaveDaEtiqueta(t) === chaveDaEtiqueta(f.etiqueta!))))
-    .map((r) => (podeVer(r, pessoaId) ? { ...r, privado_de_outro: false, sou_dono: r.enviado_por_id === pessoaId, pode_editar: r.enviado_por_id === pessoaId || papel === 'admin' } : apenasExistencia(r)));
+    .map((r) => (podeVer(r, pessoaId) ? { ...r, privado_de_outro: false, sou_dono: r.enviado_por_id === pessoaId, pode_editar: r.enviado_por_id === pessoaId || papel === 'admin', pode_apagar: r.enviado_por_id === pessoaId } : apenasExistencia(r)));
 }
 
 /**
@@ -392,7 +435,7 @@ export async function descartarLeitura(db: Consulta, pessoaId: number, id: numbe
 
 /** URL pré-assinada de poucos minutos, depois de checar a casa. */
 export async function urlDoArquivo(db: Consulta, armazenamento: Armazenamento, pessoaId: number, id: number) {
-  const a = await acessar(db, pessoaId, id);
+  const a = await acessar(db, pessoaId, id, { mesmoDeFora: true });
   if (a.descartado_em) throw new ErroComprovante(410, 'O arquivo deste comprovante foi apagado');
   const extensao = a.chave_arquivo.split('.').pop() ?? 'bin';
   const url = await armazenamento.urlParaVer(a.chave_arquivo, nomeParaDownload(a.nome_original, extensao), a.tipo_conteudo);
@@ -465,13 +508,13 @@ async function apagarArquivoEDados(
 }
 
 /**
- * Descarte definitivo pedido pela pessoa. Quem enviou ou admin da casa (o
- * privado de outro membro nem aparece). Não tem volta: o app oferece a
- * exportação antes.
+ * Descarte definitivo pedido pela pessoa. Só quem enviou, mesmo fora da casa;
+ * quem administra a casa pode arquivar (tirar da lista). Não tem volta: o app
+ * oferece a exportação antes.
  */
 export async function descartar(db: Consulta, armazenamento: Armazenamento, pessoaId: number, id: number) {
-  const a = await acessar(db, pessoaId, id);
-  if (!a.podeEditar) throw new ErroComprovante(403, 'Você não tem permissão para apagar este comprovante');
+  const a = await acessar(db, pessoaId, id, { mesmoDeFora: true });
+  if (a.enviado_por_id !== pessoaId) throw new ErroComprovante(403, 'Só quem enviou apaga o arquivo para sempre. Quem administra a casa pode arquivar, para tirar da lista.');
   await apagarArquivoEDados(db, armazenamento, id, 'usuario', pessoaId);
 }
 
@@ -551,8 +594,9 @@ export async function definirVisibilidade(db: Consulta, pessoaId: number, id: nu
   if (typeof visibilidade !== 'string' || !(VISIBILIDADES as readonly string[]).includes(visibilidade)) {
     throw new ErroComprovante(400, `visibilidade deve ser uma de: ${VISIBILIDADES.join(', ')}`);
   }
-  const a = await acessar(db, pessoaId, id);
+  const a = await acessar(db, pessoaId, id, { mesmoDeFora: true });
   if (a.enviado_por_id !== pessoaId) throw new ErroComprovante(403, 'Só quem enviou o comprovante decide quem pode vê-lo');
+  if (a.papel === null && visibilidade !== 'privado') throw new ErroComprovante(403, 'Você saiu desta casa: só dá para tornar o comprovante privado', 'fora_da_casa');
   await db.query('UPDATE comprovantes SET visibilidade = $2 WHERE id = $1', [id, visibilidade]);
   return obter(db, pessoaId, id);
 }
@@ -645,21 +689,56 @@ export async function prepararExportacao(db: Consulta, pessoaId: number, f: Filt
     params
   );
   const chavesPedidas = new Set((f.etiquetas ?? []).map(chaveDaEtiqueta));
-  const linhas: LinhaExportacao[] = rows
+  const linhas = comoLinhas(rows
     // filtro por etiqueta: a nota entra se tem pelo menos uma das pedidas
-    .filter((r) => chavesPedidas.size === 0 || (r.etiquetas as string[]).some((t) => chavesPedidas.has(chaveDaEtiqueta(t))))
-    .map((r) => ({
+    .filter((r) => chavesPedidas.size === 0 || (r.etiquetas as string[]).some((t) => chavesPedidas.has(chaveDaEtiqueta(t)))));
+  if (linhas.length === 0) throw new ErroComprovante(404, 'Nenhum comprovante neste período.');
+  return dentroDoLimite(linhas, 'Escolha um período menor.');
+}
+
+const comoLinhas = (rows: any[]): LinhaExportacao[] =>
+  rows.map((r) => ({
     ...r,
     valor: r.valor == null ? null : Number(r.valor),
     despesa_valor: r.despesa_valor == null ? null : Number(r.despesa_valor),
     valor_original: r.valor_original == null ? null : Number(r.valor_original),
   }));
-  if (linhas.length === 0) throw new ErroComprovante(404, 'Nenhum comprovante neste período.');
+
+function dentroDoLimite(linhas: LinhaExportacao[], saida: string) {
   const bytes = linhas.reduce((t, l) => t + l.tamanho_bytes, 0);
   if (linhas.length > LIMITE_ARQUIVOS || bytes > LIMITE_BYTES) {
-    throw new ErroComprovante(413, `São ${linhas.length} comprovantes (${Math.round(bytes / 1024 / 1024)} MB): o pacote aceita até ${LIMITE_ARQUIVOS} arquivos e ${LIMITE_BYTES / 1024 / 1024} MB. Escolha um período menor.`);
+    throw new ErroComprovante(413, `São ${linhas.length} comprovantes (${Math.round(bytes / 1024 / 1024)} MB): o pacote aceita até ${LIMITE_ARQUIVOS} arquivos e ${LIMITE_BYTES / 1024 / 1024} MB. ${saida}`);
   }
   return linhas;
+}
+
+/**
+ * Tudo o que a pessoa enviou (arquivados inclusive), de uma casa ou de todas.
+ * Das casas de onde saiu, sem os dados da despesa.
+ */
+export async function prepararExportacaoDosMeus(db: Consulta, pessoaId: number, casaId?: number): Promise<LinhaExportacao[]> {
+  const { rows } = await db.query(
+    `SELECT cm.id, cm.chave_arquivo, cm.nome_original, cm.tipo_conteudo, cm.tamanho_bytes, cm.sha256,
+            cm.valor, cm.moeda, cm.data_documento::text AS data_documento, cm.estabelecimento, cm.documento_emitente, cm.observacao, cm.chave_acesso, cm.etiquetas,
+            (cm.created_at AT TIME ZONE 'America/Sao_Paulo')::date::text AS enviado_em, up.nome AS enviado_por, cm.ativo, ca.nome AS casa,
+            c.id AS despesa_id, c.data::text AS despesa_data, c.descricao AS despesa_descricao, cat.nome AS categoria, pe.nome AS responsavel,
+            (SELECT sum(p.valor) FROM parcelas p WHERE p.compra_id = c.id) AS despesa_valor,
+            c.moeda_original, c.valor_original, c.conversao,
+            COALESCE(c.data, cm.data_documento, (cm.created_at AT TIME ZONE 'America/Sao_Paulo')::date)::text AS data_referencia
+       FROM comprovantes cm
+       JOIN casas ca ON ca.id = cm.casa_id
+       LEFT JOIN casa_pessoas cp ON cp.casa_id = cm.casa_id AND cp.pessoa_id = $1
+       -- a despesa só vem de casa onde a pessoa ainda está
+       LEFT JOIN compras c ON c.id = cm.compra_id AND cp.pessoa_id IS NOT NULL
+       LEFT JOIN categorias cat ON cat.id = c.categoria_id
+       LEFT JOIN pessoas pe ON pe.id = c.pessoa_id
+       LEFT JOIN pessoas up ON up.id = cm.enviado_por_id
+      WHERE cm.enviado_por_id = $1 AND cm.descartado_em IS NULL AND ($2::int IS NULL OR cm.casa_id = $2)
+      ORDER BY data_referencia, cm.id`,
+    [pessoaId, casaId ?? null]
+  );
+  if (rows.length === 0) throw new ErroComprovante(404, 'Você não tem comprovantes guardados.');
+  return dentroDoLimite(comoLinhas(rows), 'Baixe uma casa de cada vez.');
 }
 
 /**

@@ -5,6 +5,9 @@
 
 ## Entregue recentemente
 
+- 🟡 **Comprovante é de quem enviou, envio por grupo e CPF fora da importação** (2026-12-05,
+  contrato 3.34.0, **fora de PROD**; migration `1785300000031` e, depois dela,
+  `mascararCpfImportado --aplicar`).
 - 🟡 **Relatório de acerto por período** (2026-12-05, contrato 3.33.0, **fora de PROD**, sem
   migration) — cada acerto confirmado mostra as contas do seu período; `docs/acerto-contas.md`.
 - ✅ **Transferências: pares, casos difíceis e repasse entre pessoas** (em PROD em 2026-12-05,

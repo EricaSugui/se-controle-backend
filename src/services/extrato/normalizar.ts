@@ -1,6 +1,7 @@
 // Funções puras compartilhadas pelos leitores: decodificação, valores, datas
 // e a chave natural que identifica a mesma linha em arquivos diferentes.
 
+import { mascararCpf } from './cpf';
 import type { LinhaComChave, LinhaExtrato, SaldoInformado } from './tipos';
 
 /**
@@ -100,7 +101,14 @@ export function normalizarDescricao(descricao: string): string {
  */
 export function atribuirChaves(linhas: LinhaExtrato[]): LinhaComChave[] {
   const vistas = new Map<string, number>();
-  return linhas.map((linha) => {
+  return linhas.map((lida) => {
+    // daqui em diante o CPF não existe mais: nem no texto, nem nas chaves
+    const linha = {
+      ...lida,
+      descricao: mascararCpf(lida.descricao),
+      acao: lida.acao === null ? null : mascararCpf(lida.acao),
+      contraparte: lida.contraparte === null ? null : mascararCpf(lida.contraparte),
+    };
     const descricaoNormalizada = normalizarDescricao(linha.descricao);
     const quando = linha.horaLancamento ? `${linha.dataLancamento} ${linha.horaLancamento}` : linha.dataLancamento;
     // na fatura, a mesma compra volta todo mês com a data original: o número

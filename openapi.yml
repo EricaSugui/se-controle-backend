@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: SeControle - Controle Financeiro Familiar API
   description: API para gerenciar transações, receitas, metas e cadastros de apoio do controle financeiro familiar.
-  version: "3.33.0"
+  version: "3.34.0"
 
 servers:
   - url: http://localhost:3000
@@ -66,6 +66,10 @@ paths:
     $ref: './openapi/resources/comprovantes.yml#/paths/comprovantes-recursos'
   /comprovantes/{id}/ler:
     $ref: './openapi/resources/comprovantes.yml#/paths/comprovantes-ler'
+  /comprovantes/meus:
+    $ref: './openapi/resources/comprovantes.yml#/paths/comprovantes-meus'
+  /comprovantes/meus/exportacao:
+    $ref: './openapi/resources/comprovantes.yml#/paths/comprovantes-meus-exportacao'
   /comprovantes/exportacao:
     $ref: './openapi/resources/comprovantes.yml#/paths/comprovantes-exportacao'
   /comprovantes/{id}:
