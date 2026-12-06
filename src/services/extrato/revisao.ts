@@ -12,6 +12,7 @@ import {
   transferenciaParaLigar, transferenciasCandidatas, ultimaContaUsada,
 } from './transferencia';
 import { ehEstornoSql, ErroEstorno, ESTORNADO_EXPR, PARCELAS_CANCELADAS_EXPR, registrarEstorno, registrarEstornoAIdentificar } from '../estorno';
+import { lerVinculos, resumirVinculos, type Vinculo } from './vinculos';
 
 export { ehParaATitular };
 
@@ -127,11 +128,14 @@ export async function listarMovimentos(
   // comPagamentoDeAcerto false: app que não conhece essa ligação (sem sugestão
   // nem decisão desse tipo, que ele não saberia mostrar)
   // comTransferencia false: idem para a transferência entre contas
+  // comConciliacaoMultipla false: app que só conhece uma despesa por linha vê o
+  // primeiro vínculo, no formato de antes (P6)
   {
     estornoNasEntradas = true,
     comPagamentoDeAcerto = true,
     comTransferencia = true,
-  }: { estornoNasEntradas?: boolean; comPagamentoDeAcerto?: boolean; comTransferencia?: boolean } = {}
+    comConciliacaoMultipla = false,
+  }: { estornoNasEntradas?: boolean; comPagamentoDeAcerto?: boolean; comTransferencia?: boolean; comConciliacaoMultipla?: boolean } = {}
 ) {
   const lote = await lerLote(db, pessoaId, importacaoId);
   if (!lote) return null;
@@ -179,6 +183,10 @@ export async function listarMovimentos(
       ORDER BY mb.data_lancamento DESC, mb.hora_lancamento DESC NULLS LAST, mb.id`,
     [importacaoId, pessoaId]
   );
+
+  const vinculosDasLinhas = comConciliacaoMultipla
+    ? await lerVinculos(db, todos.filter((m) => m.status === 'resolvido' && m.compra_id).map((m) => m.id))
+    : new Map<number, Vinculo[]>();
 
   const contagem = {
     todos: todos.length,
@@ -294,7 +302,7 @@ export async function listarMovimentos(
     if (m.status === 'resolvido') {
       return {
         ...base,
-        decisao: descreverDecisao(m, { comPagamentoDeAcerto, comTransferencia }),
+        decisao: descreverDecisao(m, { comPagamentoDeAcerto, comTransferencia, vinculos: vinculosDasLinhas.get(m.id) }),
         sugestoes: [], candidatos: [], pagamentos_de_acerto: [],
         transferencias_registradas: transferencias.get(m.id) ?? [],
         pares_de_transferencia: pares.get(m.id) ?? [],
@@ -391,7 +399,7 @@ async function buscarComprasEmOutraMoeda(db: Consulta, pessoaId: number, contaId
         AND c.total_parcelas = 1
         AND (c.cartao_conta_id = $2 OR c.cartao_conta_id IS NULL)
         AND c.data BETWEEN $3 AND $4
-        AND NOT EXISTS (SELECT 1 FROM movimentos_bancarios mb WHERE mb.compra_id = c.id)`,
+        AND NOT EXISTS (SELECT 1 FROM movimento_compras mc WHERE mc.compra_id = c.id)`,
     [pessoaId, contaId, de, ate]
   );
 
@@ -517,7 +525,7 @@ async function buscarParcelasCandidatas(db: Consulta, pessoaId: number, contaId:
         AND NOT ${ehEstornoSql()}
         AND c.data BETWEEN $3 AND $4
         AND NOT EXISTS (
-          SELECT 1 FROM movimentos_bancarios mb WHERE mb.compra_id = c.id AND mb.compra_parcela = p.numero_parcela
+          SELECT 1 FROM movimento_compras mc WHERE mc.compra_id = c.id AND mc.compra_parcela = p.numero_parcela
         )`,
     [pessoaId, contaId, de, ate]
   );
@@ -552,7 +560,10 @@ async function buscarParcelasCandidatas(db: Consulta, pessoaId: number, contaId:
 
 const numeroOuNull = (v: unknown) => (v === null || v === undefined ? null : Number(v));
 
-function descreverDecisao(m: any, { comPagamentoDeAcerto, comTransferencia }: { comPagamentoDeAcerto: boolean; comTransferencia: boolean }) {
+function descreverDecisao(
+  m: any,
+  { comPagamentoDeAcerto, comTransferencia, vinculos }: { comPagamentoDeAcerto: boolean; comTransferencia: boolean; vinculos?: Vinculo[] }
+) {
   if (m.transferencia_id) {
     const sentido = Number(m.valor) < 0 ? 'para' : 'de';
     const nome: string | null = m.transferencia_outra_nome;
@@ -584,6 +595,10 @@ function descreverDecisao(m: any, { comPagamentoDeAcerto, comTransferencia }: { 
       tipo: 'acerto', pagamento_id: m.acerto_pagamento_id, decidido_em: m.decidido_em,
       registro: { casa_nome: m.acerto_casa, de_nome: m.acerto_de, para_nome: m.acerto_para, valor: Number(m.acerto_valor), data: m.acerto_data },
     };
+  }
+  if (m.compra_id && vinculos) {
+    // app que conhece a conciliação múltipla: todas as despesas e quanto falta
+    return { tipo: 'compras', decidido_em: m.decidido_em, vinculos, ...resumirVinculos(Number(m.valor), vinculos) };
   }
   if (m.compra_id) {
     return {
@@ -627,7 +642,7 @@ async function buscarCandidatos(db: Consulta, pessoaId: number, contaId: number,
           AND c.total_parcelas = 1
           AND (c.cartao_conta_id = $2 OR c.cartao_conta_id IS NULL)
           AND c.data BETWEEN $3 AND $4
-          AND NOT EXISTS (SELECT 1 FROM movimentos_bancarios mb WHERE mb.compra_id = c.id)`,
+          AND NOT EXISTS (SELECT 1 FROM movimento_compras mc WHERE mc.compra_id = c.id)`,
       [pessoaId, contaId, de, ate]
   );
   const { rows: receitas } = await db.query(
@@ -696,19 +711,21 @@ async function buscarMemorias(db: Consulta, pessoaId: number, pendentes: any[]):
     `SELECT mb.chave_memoria, mb.motivo_sem_lancamento, mb.nota,
             c.casa_id AS c_casa_id, c.categoria_id, c.pessoa_id AS c_pessoa_id, c.forma_pagamento_id, c.descricao AS c_descricao,
             r.casa_id AS r_casa_id, r.origem_id, r.pessoa_id AS r_pessoa_id, r.observacao,
-            mb.compra_id, mb.receita_id,
+            mc.compra_id, mb.receita_id,
             CASE WHEN mb.valor < 0 THEN t.conta_destino_id ELSE t.conta_origem_id END AS outra_conta_id,
             mb.transferencia_id IS NOT NULL AS em_transferencia
        FROM movimentos_bancarios mb
        LEFT JOIN transferencias t ON t.id = mb.transferencia_id
-       LEFT JOIN compras c ON c.id = mb.compra_id
+       -- uma lembrança por despesa ligada: "da última vez: casa da mãe e casa dela"
+       LEFT JOIN movimento_compras mc ON mc.movimento_id = mb.id
+       LEFT JOIN compras c ON c.id = mc.compra_id
        LEFT JOIN receitas r ON r.id = mb.receita_id
       WHERE mb.decidido_por_id = $1
         AND (c.id IS NULL OR NOT ${ehEstornoSql()})
         AND mb.chave_memoria = ANY($2::text[])
-        AND (mb.compra_id IS NOT NULL OR mb.receita_id IS NOT NULL OR mb.motivo_sem_lancamento IS NOT NULL
+        AND (mc.compra_id IS NOT NULL OR mb.receita_id IS NOT NULL OR mb.motivo_sem_lancamento IS NOT NULL
              OR mb.transferencia_id IS NOT NULL)
-      ORDER BY mb.decidido_em DESC, mb.id DESC
+      ORDER BY mb.decidido_em DESC, mb.id DESC, mc.ordem
       LIMIT 500`,
     [pessoaId, chaves]
   );
@@ -850,7 +867,46 @@ async function lerMovimento(db: Consulta, pessoaId: number, movimentoId: number)
   return rows[0] ?? null;
 }
 
-export async function registrarDecisao(db: Consulta, pessoaId: number, movimentoId: number, entrada: EntradaDecisao) {
+/**
+ * A despesa (ou parcela) que a pessoa quer ligar à linha: existe, é de uma casa
+ * dela, em reais, e combina com o sentido da linha. Devolve a parcela validada e a
+ * despesa com o valor da parcela ligada ou, à vista, o total.
+ */
+async function lerDespesaParaLinha(db: Consulta, pessoaId: number, saida: boolean, compraId: unknown, parcelaInformada: unknown) {
+  if (!Number.isInteger(compraId)) throw new ErroDecisao(400, 'compra_id inválido');
+  const parcela = (parcelaInformada ?? null) as number | null;
+  if (parcela !== null && (!Number.isInteger(parcela) || parcela < 1)) throw new ErroDecisao(400, 'parcela inválida');
+  const { rows } = await db.query(
+    `SELECT c.id, c.total_parcelas, c.moeda_original, c.valor_original, c.conversao, ${ehEstornoSql()} AS eh_estorno,
+            (SELECT moeda FROM casas WHERE id = c.casa_id) AS casa_moeda,
+            (SELECT sum(p.valor) FROM parcelas p
+              WHERE p.compra_id = c.id AND ($3::int IS NULL OR p.numero_parcela = $3)) AS valor
+       FROM compras c
+      WHERE c.id = $1 AND c.status = 'ativa' AND c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $2)`,
+    [compraId, pessoaId, parcela]
+  );
+  if (rows.length === 0) throw new ErroDecisao(404, 'Despesa não encontrada');
+  const despesa = rows[0];
+  if (despesa.casa_moeda !== 'BRL') throw new ErroDecisao(400, ERRO_CASA_NAO_BRL);
+  // entrada de dinheiro só liga a um estorno; saída, nunca a um
+  if (!saida && !despesa.eh_estorno) {
+    throw new ErroDecisao(400, 'Uma entrada de dinheiro não pode virar despesa. Use estorno, receita ou "não é gasto nem receita".');
+  }
+  if (saida && despesa.eh_estorno) throw new ErroDecisao(400, 'Uma saída de dinheiro não pode ser ligada a um estorno.');
+  if (parcela !== null && parcela > Number(despesa.total_parcelas)) {
+    throw new ErroDecisao(400, `A despesa tem ${despesa.total_parcelas} parcelas; não existe a parcela ${parcela}.`);
+  }
+  return { parcela, despesa };
+}
+
+export async function registrarDecisao(
+  db: Consulta,
+  pessoaId: number,
+  movimentoId: number,
+  entrada: EntradaDecisao,
+  // semAvisoDeValor: quem liga várias despesas vê a diferença na tela, sem aviso
+  opcoes: { semAvisoDeValor?: boolean } = {}
+) {
   const movimento = await lerMovimento(db, pessoaId, movimentoId);
   if (!movimento) throw new ErroDecisao(404, 'Movimento não encontrado');
   // trocar a decisão por cima deixaria a transferência valendo sem a linha
@@ -931,36 +987,14 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
   } else if ('estorno_a_identificar' in entrada) {
     compraId = await criarEstornoAIdentificar(db, pessoaId, movimentoId, entrada.estorno_a_identificar);
   } else if ('compra_id' in entrada) {
-    if (!Number.isInteger(entrada.compra_id)) throw new ErroDecisao(400, 'compra_id inválido');
-    const parcela = entrada.parcela ?? null;
-    if (parcela !== null && (!Number.isInteger(parcela) || parcela < 1)) throw new ErroDecisao(400, 'parcela inválida');
-    // ligada a uma parcela: compara com o valor dela; à vista: com o total
-    const { rows } = await db.query(
-      `SELECT c.id, c.total_parcelas, c.moeda_original, c.valor_original, c.conversao, ${ehEstornoSql()} AS eh_estorno,
-              (SELECT moeda FROM casas WHERE id = c.casa_id) AS casa_moeda,
-              (SELECT sum(p.valor) FROM parcelas p
-                WHERE p.compra_id = c.id AND ($3::int IS NULL OR p.numero_parcela = $3)) AS valor
-         FROM compras c
-        WHERE c.id = $1 AND c.status = 'ativa' AND c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $2)`,
-      [entrada.compra_id, pessoaId, parcela]
-    );
-    if (rows.length === 0) throw new ErroDecisao(404, 'Despesa não encontrada');
-    if (rows[0].casa_moeda !== 'BRL') throw new ErroDecisao(400, ERRO_CASA_NAO_BRL);
-    // entrada de dinheiro só liga a um estorno; saída, nunca a um
-    if (!saida && !rows[0].eh_estorno) {
-      throw new ErroDecisao(400, 'Uma entrada de dinheiro não pode virar despesa. Use estorno, receita ou "não é gasto nem receita".');
-    }
-    if (saida && rows[0].eh_estorno) throw new ErroDecisao(400, 'Uma saída de dinheiro não pode ser ligada a um estorno.');
-    if (parcela !== null && parcela > Number(rows[0].total_parcelas)) {
-      throw new ErroDecisao(400, `A despesa tem ${rows[0].total_parcelas} parcelas; não existe a parcela ${parcela}.`);
-    }
+    const { parcela, despesa } = await lerDespesaParaLinha(db, pessoaId, saida, entrada.compra_id, entrada.parcela ?? null);
     compraParcela = parcela;
     const valorBanco = Math.abs(Math.round(Number(movimento.valor) * 100));
-    const valorCompra = Math.abs(Math.round(Number(rows[0].valor) * 100));
-    if (rows[0].moeda_original && rows[0].conversao === 'estimada' && parcela === null) {
+    const valorCompra = Math.abs(Math.round(Number(despesa.valor) * 100));
+    if (despesa.moeda_original && despesa.conversao === 'estimada' && parcela === null) {
       // compra em outra moeda com valor estimado: o banco confirma (depois de gravar o vínculo)
       confirmar = { compraId: entrada.compra_id, valorBanco, valorCompra };
-    } else if (valorCompra !== valorBanco) {
+    } else if (valorCompra !== valorBanco && !opcoes.semAvisoDeValor) {
       avisos.push('O valor da despesa é diferente do valor do extrato.');
     }
     compraId = entrada.compra_id;
@@ -995,14 +1029,23 @@ export async function registrarDecisao(db: Consulta, pessoaId: number, movimento
   }
 
   try {
+    // o vínculo de despesa mora em movimento_compras; as colunas antigas
+    // (compra_id, compra_parcela) são o espelho do primeiro, mantido por trigger
     await db.query(
       `UPDATE movimentos_bancarios
-          SET compra_id = $2, receita_id = $3, motivo_sem_lancamento = $4, nota = $5,
-              decidido_por_id = $6, decidido_em = now(), compra_parcela = $7, acerto_pagamento_id = $8,
-              transferencia_id = $9
+          SET compra_id = NULL, compra_parcela = NULL, receita_id = $2, motivo_sem_lancamento = $3, nota = $4,
+              decidido_por_id = $5, decidido_em = now(), acerto_pagamento_id = $6,
+              transferencia_id = $7
         WHERE id = $1`,
-      [movimentoId, compraId, receitaId, motivo, nota, pessoaId, compraParcela, pagamentoId, transferenciaId]
+      [movimentoId, receitaId, motivo, nota, pessoaId, pagamentoId, transferenciaId]
     );
+    await db.query('DELETE FROM movimento_compras WHERE movimento_id = $1', [movimentoId]);
+    if (compraId !== null) {
+      await db.query(
+        `INSERT INTO movimento_compras (movimento_id, compra_id, compra_parcela, ordem, criado_por_id) VALUES ($1, $2, $3, 1, $4)`,
+        [movimentoId, compraId, compraParcela, pessoaId]
+      );
+    }
   } catch (err) {
     if ((err as { code?: string }).code === '23505') {
       throw new ErroDecisao(409, 'Este registro já está vinculado a outro movimento do extrato.');
@@ -1305,7 +1348,7 @@ async function procurarComprasParaEstorno(
                  LEFT JOIN cartoes_contas ec ON ec.id = e.cartao_conta_id
                 WHERE e.estorno_de_id = c.id AND e.status = 'ativa' AND $6::boolean
                   AND (SELECT round(sum(p.valor) * 100) FROM parcelas p WHERE p.compra_id = e.id) = -$5::int
-                  AND NOT EXISTS (SELECT 1 FROM movimentos_bancarios mb WHERE mb.compra_id = e.id)) AS estornos_iguais
+                  AND NOT EXISTS (SELECT 1 FROM movimento_compras mc WHERE mc.compra_id = e.id)) AS estornos_iguais
          FROM compras c
          JOIN casas ca ON ca.id = c.casa_id
          JOIN casa_pessoas cp ON cp.casa_id = c.casa_id AND cp.pessoa_id = $1
@@ -1362,7 +1405,8 @@ export async function desfazerDecisao(db: Consulta, pessoaId: number, movimentoI
     return;
   }
   // Não exclui a despesa ou receita criada: ela continua existindo e volta a
-  // aparecer como candidato.
+  // aparecer como candidato. Solta todas as despesas ligadas (P6).
+  await db.query('DELETE FROM movimento_compras WHERE movimento_id = $1', [movimentoId]);
   await db.query(
     `UPDATE movimentos_bancarios
         SET compra_id = NULL, compra_parcela = NULL, receita_id = NULL, motivo_sem_lancamento = NULL, nota = NULL,
@@ -1371,4 +1415,202 @@ export async function desfazerDecisao(db: Consulta, pessoaId: number, movimentoI
       WHERE id = $1`,
     [movimentoId]
   );
+}
+
+// ---------------------------------------------------------------------------
+// Conciliar uma linha com várias despesas (P6). Plano: se-controle-workspace,
+// docs/planos/conciliacao-1n.md. O primeiro vínculo entra pela decisão da linha
+// (PUT); os seguintes, por aqui. Precisam de transação (a rota abre).
+// ---------------------------------------------------------------------------
+
+/** As despesas ligadas à linha, quanto elas explicam e quanto falta. */
+async function resumoDaLinha(db: Consulta, movimentoId: number, valorDaLinha: number, avisos: string[] = []) {
+  const vinculos = (await lerVinculos(db, [movimentoId])).get(movimentoId) ?? [];
+  return { vinculos, ...resumirVinculos(valorDaLinha, vinculos), avisos };
+}
+
+/**
+ * Liga mais uma despesa (ou parcela) a uma linha de saída. Linha pendente: é o
+ * primeiro vínculo, como a decisão de sempre. Linha só com "não é gasto nem
+ * receita": o vínculo substitui o motivo. Receita, transferência e pagamento de
+ * acerto pedem para desfazer antes. Despesa já ligada a esta linha: sem efeito.
+ */
+export async function ligarDespesaALinha(
+  db: Consulta,
+  pessoaId: number,
+  movimentoId: number,
+  entrada: { compra_id: number; parcela?: number | null }
+) {
+  const movimento = await lerMovimento(db, pessoaId, movimentoId);
+  if (!movimento) throw new ErroDecisao(404, 'Movimento não encontrado');
+  if (movimento.transferencia_id) throw new ErroDecisao(409, 'Esta linha faz parte de uma transferência. Desfaça antes.');
+  if (Number(movimento.valor) >= 0) {
+    throw new ErroDecisao(400, 'Só uma saída de dinheiro pode ser explicada por várias despesas.');
+  }
+  const { rows: atuais } = await db.query(
+    `SELECT receita_id, acerto_pagamento_id, motivo_sem_lancamento FROM movimentos_bancarios WHERE id = $1 FOR UPDATE`,
+    [movimentoId]
+  );
+  const atual = atuais[0];
+  if (atual.receita_id || atual.acerto_pagamento_id) {
+    throw new ErroDecisao(409, 'Esta linha já foi resolvida como receita ou pagamento de acerto. Desfaça a decisão antes.');
+  }
+
+  const valorDaLinha = Number(movimento.valor);
+  const { rows: ligadas } = await db.query(
+    'SELECT compra_id, compra_parcela, ordem FROM movimento_compras WHERE movimento_id = $1 ORDER BY ordem',
+    [movimentoId]
+  );
+
+  // primeiro vínculo: a decisão de sempre, com a confirmação do valor em outra moeda
+  if (ligadas.length === 0) {
+    const { avisos } = await registrarDecisao(
+      db, pessoaId, movimentoId, { compra_id: entrada.compra_id, parcela: entrada.parcela ?? null }, { semAvisoDeValor: true }
+    );
+    return resumoDaLinha(db, movimentoId, valorDaLinha, await comAvisoDeExcesso(db, movimentoId, valorDaLinha, avisos));
+  }
+
+  const { parcela, despesa } = await lerDespesaParaLinha(db, pessoaId, true, entrada.compra_id, entrada.parcela ?? null);
+  if (ligadas.some((l) => l.compra_id === entrada.compra_id && (l.compra_parcela ?? 0) === (parcela ?? 0))) {
+    return resumoDaLinha(db, movimentoId, valorDaLinha); // já estava ligada: sem efeito
+  }
+
+  const avisos: string[] = [];
+  if (despesa.moeda_original && despesa.conversao === 'estimada' && parcela === null) {
+    avisos.push('A despesa está em outra moeda com valor estimado; a conversão só se confirma quando a linha tem uma despesa só.');
+  }
+  try {
+    await db.query(
+      `INSERT INTO movimento_compras (movimento_id, compra_id, compra_parcela, ordem, criado_por_id)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [movimentoId, entrada.compra_id, parcela, Math.max(...ligadas.map((l) => Number(l.ordem))) + 1, pessoaId]
+    );
+  } catch (err) {
+    if ((err as { code?: string }).code === '23505') {
+      throw new ErroDecisao(409, 'Este registro já está vinculado a outro movimento do extrato.');
+    }
+    throw err;
+  }
+  return resumoDaLinha(db, movimentoId, valorDaLinha, await comAvisoDeExcesso(db, movimentoId, valorDaLinha, avisos));
+}
+
+/** Acrescenta o aviso quando as despesas ligadas passam do valor da linha. */
+async function comAvisoDeExcesso(db: Consulta, movimentoId: number, valorDaLinha: number, avisos: string[]): Promise<string[]> {
+  const vinculos = (await lerVinculos(db, [movimentoId])).get(movimentoId) ?? [];
+  return resumirVinculos(valorDaLinha, vinculos).diferenca < 0
+    ? [...avisos, 'A soma das despesas é maior que o valor do extrato.']
+    : avisos;
+}
+
+/** Solta uma despesa da linha, sem apagá-la. Soltar a última devolve a linha a pendente. */
+export async function soltarDespesaDaLinha(
+  db: Consulta,
+  pessoaId: number,
+  movimentoId: number,
+  compraId: number,
+  parcela: number | null = null
+) {
+  const movimento = await lerMovimento(db, pessoaId, movimentoId);
+  if (!movimento) throw new ErroDecisao(404, 'Movimento não encontrado');
+  await db.query('SELECT 1 FROM movimentos_bancarios WHERE id = $1 FOR UPDATE', [movimentoId]);
+  const { rows } = await db.query(
+    `DELETE FROM movimento_compras WHERE movimento_id = $1 AND compra_id = $2 AND COALESCE(compra_parcela, 0) = $3 RETURNING id`,
+    [movimentoId, compraId, parcela ?? 0]
+  );
+  if (rows.length === 0) throw new ErroDecisao(404, 'Esta despesa não está ligada a esta linha.');
+  const { rows: restam } = await db.query('SELECT 1 FROM movimento_compras WHERE movimento_id = $1 LIMIT 1', [movimentoId]);
+  if (restam.length === 0) {
+    await db.query(
+      'UPDATE movimentos_bancarios SET nota = NULL, decidido_por_id = NULL, decidido_em = NULL WHERE id = $1',
+      [movimentoId]
+    );
+  }
+  return resumoDaLinha(db, movimentoId, Number(movimento.valor));
+}
+
+/** Janela, em dias, em torno da linha para a busca sem texto. Com texto, só ordena. */
+const JANELA_BUSCA_DIAS = 60;
+const LIMITE_BUSCA = 30;
+
+/** "49,90", "1.234,50" ou "200" viram número; qualquer outro texto não é valor. */
+function valorDaBusca(texto: string): number | null {
+  const s = texto.replace(/\s/g, '');
+  if (/^\d+([.,]\d{1,2})?$/.test(s)) return Number(s.replace(',', '.'));
+  if (/^\d{1,3}(\.\d{3})+,\d{1,2}$/.test(s)) return Number(s.replace(/\./g, '').replace(',', '.'));
+  return null;
+}
+
+/**
+ * Despesas das casas da pessoa que ainda podem explicar parte desta linha de
+ * saída: sem vínculo (parcela a parcela, nas parceladas) e em reais. Sem texto,
+ * as de até 60 dias da data da linha; com texto ou valor, qualquer data, as mais
+ * próximas primeiro. As de valor igual à diferença que falta vêm primeiro.
+ */
+export async function despesasParaVincular(db: Consulta, pessoaId: number, movimentoId: number, busca: string | null) {
+  const movimento = await lerMovimento(db, pessoaId, movimentoId);
+  if (!movimento) throw new ErroDecisao(404, 'Movimento não encontrado');
+  if (Number(movimento.valor) >= 0) throw new ErroDecisao(400, 'Só uma saída de dinheiro pode ser explicada por despesas.');
+
+  const { rows: linhas } = await db.query(
+    'SELECT COALESCE(data_original, data_lancamento)::text AS data, parcela_numero FROM movimentos_bancarios WHERE id = $1',
+    [movimentoId]
+  );
+  const { data: dataDaLinha, parcela_numero: parcelaDaLinha } = linhas[0];
+  const ligadas = (await lerVinculos(db, [movimentoId])).get(movimentoId) ?? [];
+  const falta = resumirVinculos(Number(movimento.valor), ligadas).diferenca;
+
+  const texto = busca?.trim() || null;
+  const valorBuscado = texto ? valorDaBusca(texto) : null;
+  const { rows } = await db.query(
+    `SELECT c.id, c.data::text AS data, c.descricao, c.total_parcelas, ca.nome AS casa_nome, cat.nome AS categoria_nome,
+            c.moeda_original, c.valor_original, c.conversao,
+            (SELECT sum(p.valor) FROM parcelas p WHERE p.compra_id = c.id) AS valor,
+            (SELECT coalesce(json_agg(json_build_object('numero', p.numero_parcela, 'valor', p.valor) ORDER BY p.numero_parcela), '[]')
+               FROM parcelas p
+              WHERE p.compra_id = c.id
+                AND NOT EXISTS (SELECT 1 FROM movimento_compras mc
+                                 WHERE mc.compra_id = c.id AND (mc.compra_parcela IS NULL OR mc.compra_parcela = p.numero_parcela))) AS livres
+       FROM compras c
+       JOIN casas ca ON ca.id = c.casa_id
+       LEFT JOIN categorias cat ON cat.id = c.categoria_id
+      WHERE c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1)
+        AND ca.moeda = 'BRL' AND c.status = 'ativa' AND NOT ${ehEstornoSql()}
+        AND NOT EXISTS (SELECT 1 FROM movimento_compras mc WHERE mc.compra_id = c.id AND mc.movimento_id = $2)
+        AND ($3::text IS NOT NULL OR c.data BETWEEN $4::date - $5::int AND $4::date + $5::int)
+        AND ($3::text IS NULL
+             OR c.descricao ILIKE '%' || $3 || '%'
+             OR ($6::numeric IS NOT NULL
+                 AND ((SELECT sum(p.valor) FROM parcelas p WHERE p.compra_id = c.id) = $6
+                      OR EXISTS (SELECT 1 FROM parcelas p WHERE p.compra_id = c.id AND p.valor = $6))))
+      ORDER BY abs(c.data - $4::date), c.id
+      LIMIT 200`,
+    [pessoaId, movimentoId, texto ? texto.replace(/[\\%_]/g, '\\$&') : null, dataDaLinha, JANELA_BUSCA_DIAS, valorBuscado]
+  );
+
+  const alvo = Math.round(falta * 100);
+  return rows
+    .filter((r) => r.livres.length > 0)
+    .map((r) => {
+      const livres: { numero: number; valor: string }[] = r.livres;
+      const sugerida = parcelaDaLinha && Number(r.total_parcelas) > 1 && livres.some((p) => p.numero === parcelaDaLinha) ? parcelaDaLinha : null;
+      const valorLigavel = sugerida ? Number(livres.find((p) => p.numero === sugerida)!.valor) : Number(r.valor);
+      return {
+        id: r.id,
+        data: r.data,
+        descricao: r.descricao,
+        casa_nome: r.casa_nome,
+        categoria_nome: r.categoria_nome,
+        valor: Number(r.valor),
+        total_parcelas: Number(r.total_parcelas),
+        parcelas_livres: livres.map((p) => p.numero),
+        parcela_sugerida: sugerida,
+        dias_de_diferenca: diasEntre(r.data, dataDaLinha),
+        valor_igual_a_diferenca: alvo > 0 && Math.round(valorLigavel * 100) === alvo,
+        ...(r.moeda_original
+          ? { moeda_original: r.moeda_original, valor_original: Number(r.valor_original), conversao: r.conversao }
+          : {}),
+      };
+    })
+    .sort((a, b) => Number(b.valor_igual_a_diferenca) - Number(a.valor_igual_a_diferenca) || a.dias_de_diferenca - b.dias_de_diferenca || a.id - b.id)
+    .slice(0, LIMITE_BUSCA);
 }
