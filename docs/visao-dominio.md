@@ -102,7 +102,7 @@ caixa. Os totais convergem no acumulado.
 Para casas geridas por mais de uma pessoa (ex.: filhas que custeiam a casa
 da mãe):
 
-- **Combinado** — percentual de custeio por casa+mês ("Karina banca 100%").
+- **Combinado** — percentual de custeio por casa+mês ("a irmã banca 100%").
 - **Exceção pontual** — uma compra específica pode ter rateio próprio
   ("esse remédio é por minha conta").
 - **Acerto de contas** — uma conta corrente entre as pessoas: o sistema

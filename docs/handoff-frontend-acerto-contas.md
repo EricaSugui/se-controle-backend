@@ -2,7 +2,7 @@
 
 > Backend entregue em 2026-07-25. Contexto de produto em
 > `acerto-contas.md`. Caso de uso imediato: Casa da Mamãe (casa 2) — a
-> Karina banca 100% e reembolsa a Erica pelo que ela desembolsa.
+> a irmã banca 100% e reembolsa a autora pelo que ela desembolsa.
 
 ## Tela nova: Acerto de contas (por casa)
 
@@ -10,7 +10,7 @@
 
 - **`saldos`** — o resumo principal: por pessoa, `devido`, `desembolsado`,
   pagamentos enviados/recebidos e `saldo` (positivo = a receber; a soma
-  entre as pessoas fecha em zero). É o "Karina te deve R$ X".
+  entre as pessoas fecha em zero). É o "Sua irmã te deve R$ X".
 - **`meses`** — extrato mensal derivado (mais recente primeiro), com
   devido/desembolsado/acerto por pessoa. Bom para o drill-down "de onde
   veio esse valor".
@@ -52,7 +52,7 @@ O acerto exige o combinado registrado por competência —
 `POST /casas/:id/percentual-custeio` (já existia). Sem linha do mês, as
 compras daquele mês ficam fora e chega o aviso `meses_sem_combinado` —
 sugerir na UI o cadastro do percentual ao ver esse aviso. Já cadastrado em
-produção: JUL-26 da casa 2 (Karina 100 / Erica 0). Karina existe como
+produção: JUL-26 da casa 2 (irmã 100 / autora 0). A irmã existe como
 pessoa (id 39, admin da casa 2) SEM login — quando ela criar conta, usar o
 fluxo existente `POST /auth/vincular`.
 

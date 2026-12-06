@@ -74,10 +74,10 @@
   GET /casas/:id/acerto (conta corrente entre pessoas) + POST/DELETE de
   pagamentos/adiantamentos; eixo competência|caixa com precedência
   casa→compra. Implementa em código a regra de `regra-rateio-custeio.md`.
-  Dados de produção: Karina criada (pessoa 39, admin da casa 2, inicialmente
+  Dados de produção: a irmã criada (pessoa 39, admin da casa 2, inicialmente
   sem e-mail). Quando o acesso for ativado, manter `auth.users.email` e
   `pessoas.email` sincronizados antes de usar a recuperação de senha.
-  Combinado JUL-26 registrado (Karina 100 / Erica 0). **Frontend concluído**
+  Combinado JUL-26 registrado (irmã 100 / autora 0). **Frontend concluído**
   (PR #37 do se-controle-rn, jul/2026).
 - ✅ **Convites internos e por e-mail** (PR #50, contrato 3.9.x) — o
   backend decide o tipo consultando o Supabase Auth e vincula a pessoa já
