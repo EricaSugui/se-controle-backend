@@ -223,6 +223,9 @@ confirmação, e desfazer o remove.
   e `GET .../despesas-para-vincular`. A capability `conciliacao-multipla` em
   `X-App-Suporta` troca a decisão `compra` por `compras` (lista + total + diferença);
   sem ela, o formato antigo com a primeira despesa.
+- `GET .../combinacoes-por-soma` (`somaDeDespesas.ts` + `sugerirPorSoma`) sugere pares e
+  trios de despesas sem vínculo, da mesma conta e até 15 dias da linha, que somam o que
+  falta. Só sugere; o app liga uma a uma pelo POST.
 - Cancelar uma despesa solta só o vínculo dela; a linha volta a pendente se era o último.
 
 ## CPF na importação

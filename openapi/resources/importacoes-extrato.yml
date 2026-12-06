@@ -402,6 +402,53 @@ paths:
         "404":
           $ref: "../components/responses.yml#/responses/NaoEncontrado"
 
+  movimentos-bancarios-id-combinacoes-por-soma:
+    get:
+      tags: [Importação de Extrato]
+      summary: Pares e trios de despesas que somam o que falta na linha
+      description: >
+        Só para linha de saída (400 em entrada). Despesas em reais, ativas, das casas
+        da pessoa, da mesma conta da linha (ou sem conta), até 15 dias da data dela e
+        ainda sem vínculo, cuja soma é exatamente o que falta (valor da linha menos o
+        que já está ligado). Até 3 combinações, pares antes de trios. Só sugere; quem
+        liga é a pessoa, uma a uma, em POST /movimentos-bancarios/{id}/vinculos. Em
+        fatura, a linha "Parcela N" entra com a parcela N das compras parceladas.
+        Lista vazia se nada fecha, ou se a linha é receita, acerto ou transferência.
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200":
+          description: Combinações, possivelmente vazias
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    total: { type: number, description: "O que falta na linha; é a soma de cada combinação." }
+                    despesas:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          id: { type: integer, description: "compra_id ao ligar." }
+                          parcela: { type: integer, nullable: true, description: "Só nas parceladas." }
+                          descricao: { type: string, nullable: true }
+                          data: { type: string, format: date }
+                          valor: { type: number }
+                          casa_nome: { type: string }
+                          categoria_nome: { type: string, nullable: true }
+                          total_parcelas: { type: integer }
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+
   movimentos-bancarios-id-compras-para-estorno:
     get:
       tags: [Importação de Extrato]

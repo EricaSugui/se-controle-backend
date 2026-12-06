@@ -9,7 +9,7 @@ import { Client } from 'pg';
 import { lerExtrato } from './index';
 import { importarExtrato } from './importar';
 import {
-  desfazerDecisao, despesasParaVincular, ligarDespesaALinha, listarMovimentos, registrarDecisao, soltarDespesaDaLinha,
+  desfazerDecisao, despesasParaVincular, ligarDespesaALinha, listarMovimentos, registrarDecisao, soltarDespesaDaLinha, sugerirPorSoma,
 } from './revisao';
 
 const URL = process.env.TESTE_DB_URL;
@@ -357,4 +357,45 @@ descrever('conciliação de uma linha com várias despesas (banco real)', () => 
       await expect(despesasParaVincular(db, estranhoId, ml.id, null)).rejects.toMatchObject({ status: 404 });
     });
   });
+  describe('sugestão por soma', () => {
+    it('acha as duas despesas que somam a linha (as das duas casas)', async () => {
+      const mae = await compra(casaMaeId, '2026-08-12', '200.00', 'Fone');
+      const dela = await compra(casaDelaId, '2026-08-13', '160.00', 'Capa');
+      await compra(casaDelaId, '2026-08-13', '35.00', 'Outra');
+      const lote = await importar([MERCADO_LIVRE]);
+      const ml = await linha(lote, ML);
+
+      const s = await sugerirPorSoma(db, pessoaId, ml.id);
+      expect(s).toHaveLength(1);
+      expect(s[0].total).toBe(360);
+      expect(s[0].despesas.map((d: any) => d.id).sort()).toEqual([mae, dela].sort());
+      expect(s[0].despesas[0]).toMatchObject({ parcela: null });
+    });
+
+    it('já ligada, só considera o que falta; despesa de outra conta ou longe não entra', async () => {
+      const mae = await compra(casaMaeId, '2026-08-12', '200.00', 'Fone');
+      const a = await compra(casaDelaId, '2026-08-12', '100.00', 'A');
+      const b = await compra(casaDelaId, '2026-08-12', '60.00', 'B');
+      const outraConta = (await db.query(`INSERT INTO cartoes_contas (nome, tipo, titular_id) VALUES ('BTG', 'debito', $1) RETURNING id`, [pessoaId])).rows[0].id;
+      await compra(casaDelaId, '2026-08-12', '160.00', 'Em outra conta', outraConta);
+      await compra(casaDelaId, '2026-05-01', '160.00', 'Longe');
+      const lote = await importar([MERCADO_LIVRE]);
+      const ml = await linha(lote, ML);
+      await ligarDespesaALinha(db, pessoaId, ml.id, { compra_id: mae });
+
+      const s = await sugerirPorSoma(db, pessoaId, ml.id);
+      expect(s).toHaveLength(1);
+      expect(s[0].total).toBe(160);
+      expect(s[0].despesas.map((d: any) => d.id).sort()).toEqual([a, b].sort());
+    });
+
+    it('sem combinação, entrada ou linha resolvida por outra decisão: nada', async () => {
+      await compra(casaMaeId, '2026-08-12', '200.00');
+      const lote = await importar([MERCADO_LIVRE, SALARIO]);
+      expect(await sugerirPorSoma(db, pessoaId, (await linha(lote, ML)).id)).toEqual([]);
+      await expect(sugerirPorSoma(db, pessoaId, (await linha(lote, 'PAGTO SALARIO')).id)).rejects.toMatchObject({ status: 400 });
+      await expect(sugerirPorSoma(db, estranhoId, (await linha(lote, ML)).id)).rejects.toMatchObject({ status: 404 });
+    });
+  });
+
 });

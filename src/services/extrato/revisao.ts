@@ -13,6 +13,7 @@ import {
 } from './transferencia';
 import { ehEstornoSql, ErroEstorno, ESTORNADO_EXPR, PARCELAS_CANCELADAS_EXPR, registrarEstorno, registrarEstornoAIdentificar } from '../estorno';
 import { lerVinculos, resumirVinculos, type Vinculo } from './vinculos';
+import { combinacoesQueSomam } from './somaDeDespesas';
 
 export { ehParaATitular };
 
@@ -1613,4 +1614,73 @@ export async function despesasParaVincular(db: Consulta, pessoaId: number, movim
     })
     .sort((a, b) => Number(b.valor_igual_a_diferenca) - Number(a.valor_igual_a_diferenca) || a.dias_de_diferenca - b.dias_de_diferenca || a.id - b.id)
     .slice(0, LIMITE_BUSCA);
+}
+
+/** Janela, em dias, em torno da linha para as despesas da sugestão por soma. */
+const JANELA_SOMA_DIAS = 15;
+
+/**
+ * Sugestão por soma: pares e trios de despesas sem vínculo, da mesma conta (ou sem
+ * conta) e perto da data da linha, cuja soma fecha o que ainda falta na linha de
+ * saída. Só sugere; quem liga é a pessoa. Em fatura, a linha "Parcela N" entra com
+ * a parcela N das compras parceladas.
+ */
+export async function sugerirPorSoma(db: Consulta, pessoaId: number, movimentoId: number) {
+  const movimento = await lerMovimento(db, pessoaId, movimentoId);
+  if (!movimento) throw new ErroDecisao(404, 'Movimento não encontrado');
+  if (Number(movimento.valor) >= 0) throw new ErroDecisao(400, 'Só uma saída de dinheiro pode ser explicada por despesas.');
+
+  const { rows: linhas } = await db.query(
+    `SELECT COALESCE(data_original, data_lancamento)::text AS data, parcela_numero, receita_id, acerto_pagamento_id, motivo_sem_lancamento
+       FROM movimentos_bancarios WHERE id = $1`,
+    [movimentoId]
+  );
+  const linha = linhas[0];
+  if (linha.receita_id || linha.acerto_pagamento_id || movimento.transferencia_id) return [];
+
+  const ligadas = (await lerVinculos(db, [movimentoId])).get(movimentoId) ?? [];
+  const falta = Math.round(resumirVinculos(Number(movimento.valor), ligadas).diferenca * 100);
+  if (falta <= 0) return [];
+
+  const { rows } = await db.query(
+    `SELECT c.id, p.numero_parcela, c.total_parcelas, c.data::text AS data, c.descricao, ca.nome AS casa_nome, cat.nome AS categoria_nome, p.valor
+       FROM compras c
+       JOIN casas ca ON ca.id = c.casa_id
+       LEFT JOIN categorias cat ON cat.id = c.categoria_id
+       JOIN parcelas p ON p.compra_id = c.id
+      WHERE c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1)
+        AND ca.moeda = 'BRL' AND c.status = 'ativa' AND NOT ${ehEstornoSql()}
+        AND (c.cartao_conta_id = $2 OR c.cartao_conta_id IS NULL)
+        AND c.data BETWEEN $3::date - $4::int AND $3::date + $4::int
+        AND (CASE WHEN c.total_parcelas = 1 THEN true ELSE p.numero_parcela = $5::int END)
+        AND NOT EXISTS (SELECT 1 FROM movimento_compras mc
+                         WHERE mc.compra_id = c.id AND (mc.compra_parcela IS NULL OR mc.compra_parcela = p.numero_parcela))
+      ORDER BY abs(c.data - $3::date), c.id
+      LIMIT 200`,
+    [pessoaId, movimento.cartao_conta_id, linha.data, JANELA_SOMA_DIAS, linha.parcela_numero ?? null]
+  );
+
+  const porChave = new Map<string, any>();
+  const itens = rows.map((r) => {
+    const chave = `${r.id}-${r.total_parcelas > 1 ? r.numero_parcela : 0}`;
+    porChave.set(chave, r);
+    return { chave, centavos: Math.round(Number(r.valor) * 100), dias: diasEntre(r.data, linha.data) };
+  });
+
+  return combinacoesQueSomam(itens, falta).map((chaves) => {
+    const despesas = chaves.map((chave) => {
+      const r = porChave.get(chave);
+      return {
+        id: r.id,
+        parcela: r.total_parcelas > 1 ? r.numero_parcela : null,
+        descricao: r.descricao,
+        data: r.data,
+        valor: Number(r.valor),
+        casa_nome: r.casa_nome,
+        categoria_nome: r.categoria_nome,
+        total_parcelas: Number(r.total_parcelas),
+      };
+    });
+    return { despesas, total: falta / 100 };
+  });
 }

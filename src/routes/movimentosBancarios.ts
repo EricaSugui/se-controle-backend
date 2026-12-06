@@ -7,7 +7,7 @@ import pool from '../db';
 import { autenticar } from '../middleware/auth';
 import {
   comprasParaEstorno, desfazerDecisao, despesasParaVincular, ErroDecisao, ligarDespesaALinha, opcoesDeTransferencia, registrarDecisao,
-  soltarDaTransferencia, soltarDespesaDaLinha,
+  soltarDaTransferencia, soltarDespesaDaLinha, sugerirPorSoma,
 } from '../services/extrato/revisao';
 
 const router = Router();
@@ -144,6 +144,18 @@ router.get('/:id/despesas-para-vincular', autenticar, async (req, res, next) => 
   }
 });
 
+// Pares e trios de despesas sem vínculo que, somados, fecham o que falta na linha.
+router.get('/:id/combinacoes-por-soma', autenticar, async (req, res, next) => {
+  try {
+    const pessoaId = (req as any).usuario.id;
+    const id = lerId(req.params.id);
+    if (!id) return res.status(400).json({ erro: 'id inválido' });
+    res.json(await sugerirPorSoma(pool, pessoaId, id));
+  } catch (err) {
+    if (err instanceof ErroDecisao) return res.status(err.status).json({ erro: err.message });
+    next(err);
+  }
+});
 
 router.get('/:id/compras-para-estorno', autenticar, async (req, res, next) => {
   try {

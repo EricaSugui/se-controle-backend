@@ -98,6 +98,8 @@ paths:
     $ref: './openapi/resources/importacoes-extrato.yml#/paths/movimentos-bancarios-id-vinculos'
   /movimentos-bancarios/{id}/vinculos/{compraId}:
     $ref: './openapi/resources/importacoes-extrato.yml#/paths/movimentos-bancarios-id-vinculos-compraId'
+  /movimentos-bancarios/{id}/combinacoes-por-soma:
+    $ref: './openapi/resources/importacoes-extrato.yml#/paths/movimentos-bancarios-id-combinacoes-por-soma'
   /movimentos-bancarios/{id}/despesas-para-vincular:
     $ref: './openapi/resources/importacoes-extrato.yml#/paths/movimentos-bancarios-id-despesas-para-vincular'
   /movimentos-bancarios/{id}/opcoes-de-transferencia:

@@ -7,13 +7,13 @@ jest.mock('../services/extrato/revisao', () => {
   return {
     ...real,
     registrarDecisao: jest.fn(), desfazerDecisao: jest.fn(),
-    ligarDespesaALinha: jest.fn(), soltarDespesaDaLinha: jest.fn(), despesasParaVincular: jest.fn(),
+    ligarDespesaALinha: jest.fn(), soltarDespesaDaLinha: jest.fn(), despesasParaVincular: jest.fn(), sugerirPorSoma: jest.fn(),
   };
 });
 
 import {
   desfazerDecisao, despesasParaVincular, ErroDecisao, ehPagamentoDeFatura, ehParaATitular, ehTarifaOuJuros, ligarDespesaALinha, registrarDecisao,
-  soltarDespesaDaLinha,
+  soltarDespesaDaLinha, sugerirPorSoma,
 } from '../services/extrato/revisao';
 import router from './movimentosBancarios';
 
@@ -212,6 +212,29 @@ describe('várias despesas para uma linha (P6)', () => {
       await get({ params: { id: 'x' }, query: {}, usuario }, res, jest.fn());
       expect(res.status).toHaveBeenCalledWith(400);
       buscar.mockRejectedValueOnce(new ErroDecisao(404, 'Movimento não encontrado'));
+      const res2 = criarRes();
+      await get({ params: { id: '5' }, query: {}, usuario }, res2, jest.fn());
+      expect(res2.status).toHaveBeenCalledWith(404);
+    });
+  });
+
+  describe('GET /:id/combinacoes-por-soma', () => {
+    const get = handler('/:id/combinacoes-por-soma', 'get');
+    const somar = sugerirPorSoma as jest.Mock;
+
+    it('devolve as combinações', async () => {
+      somar.mockResolvedValueOnce([{ total: 360, despesas: [] }]);
+      const res = criarRes();
+      await get({ params: { id: '5' }, query: {}, usuario }, res, jest.fn());
+      expect(somar).toHaveBeenCalledWith(expect.anything(), 7, 5);
+      expect(res.json).toHaveBeenCalledWith([{ total: 360, despesas: [] }]);
+    });
+
+    it('recusa id inválido e traduz o erro', async () => {
+      const res = criarRes();
+      await get({ params: { id: 'x' }, query: {}, usuario }, res, jest.fn());
+      expect(res.status).toHaveBeenCalledWith(400);
+      somar.mockRejectedValueOnce(new ErroDecisao(404, 'Movimento não encontrado'));
       const res2 = criarRes();
       await get({ params: { id: '5' }, query: {}, usuario }, res2, jest.fn());
       expect(res2.status).toHaveBeenCalledWith(404);
