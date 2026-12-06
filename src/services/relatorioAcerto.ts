@@ -427,6 +427,20 @@ export async function cancelarCompra(
         [pessoaId, motivo?.trim() || null, compraId]
       );
       // o que apontava para a despesa é solto, como acontece quando ela é apagada
+      // (P6: a linha pode ter outras despesas ligadas; só a que ficou sem nenhuma volta a pendente)
+      const { rows: soltas } = await client.query(
+        'DELETE FROM movimento_compras WHERE compra_id = $1 RETURNING movimento_id',
+        [compraId]
+      );
+      if (soltas.length > 0) {
+        await client.query(
+          `UPDATE movimentos_bancarios
+              SET nota = NULL, decidido_por_id = NULL, decidido_em = NULL
+            WHERE id = ANY($1::int[]) AND compra_id IS NULL`,
+          [soltas.map((s: { movimento_id: number }) => s.movimento_id)]
+        );
+      }
+      // vínculo que só existe nas colunas antigas (feito pelo código anterior à migration 032)
       await client.query(
         `UPDATE movimentos_bancarios
             SET compra_id = NULL, compra_parcela = NULL, nota = NULL, decidido_por_id = NULL, decidido_em = NULL
