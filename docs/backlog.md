@@ -130,9 +130,12 @@ ponta no TCC. Procedimento: `se-controle-workspace/docs/ambiente/backup-restaura
 
 ## Próximos candidatos
 
-- **Retenção dos comprovantes em PROD, antes de janeiro** — a rotina
+- **Urgente: retenção dos comprovantes em PROD, antes de janeiro** — a rotina
   `comprovantesRetencao` precisa do banco e das variáveis do R2, e o console do
-  Railway não acha o `node`: definir onde ela roda.
+  Railway não acha o `node`: definir onde ela roda (GitHub Actions em
+  repositório privado, serviço agendado no Railway ou à mão). Opções no
+  workspace, `docs/produto/backlog.md`.
+- **Rever a Ajuda dentro do app** — faltam estorno e conferência de saldo.
 - **Excluir a própria conta pelo app, antes da Galaxy Store** — quem é a única
   admin de uma casa compartilhada indica outra; a pessoa pode baixar o que enviou
   antes. Detalhes no workspace, `docs/produto/backlog.md`.
