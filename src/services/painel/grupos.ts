@@ -7,7 +7,10 @@
 
 type Consulta = { query: (sql: string, valores?: unknown[]) => Promise<{ rows: any[] }> };
 
-export const RECURSOS = [{ codigo: 'leitura_nota', nome: 'Leitura da nota' }] as const;
+export const RECURSOS = [
+  { codigo: 'leitura_nota', nome: 'Leitura da nota' },
+  { codigo: 'envio_comprovante', nome: 'Envio de comprovantes' },
+] as const;
 export type Recurso = (typeof RECURSOS)[number]['codigo'];
 export const ehRecurso = (valor: unknown): valor is Recurso => RECURSOS.some((r) => r.codigo === valor);
 

@@ -84,6 +84,12 @@ paths:
           schema:
             type: string
             enum: [pdf, csv]
+        - name: completo
+          in: query
+          required: false
+          description: Por padrão o arquivo traz só o período do acerto; true traz a conta desde o começo.
+          schema:
+            type: boolean
       responses:
         "200":
           description: Arquivo do relatório
@@ -219,13 +225,23 @@ schemas:
         format: decimal
       nome_arquivo_base:
         type: string
+      total_periodo:
+        type: number
+        description: Só na lista. Despesas que entraram neste acerto.
+      anterior_em:
+        type: string
+        format: date-time
+        nullable: true
+        description: Só na lista. Confirmação do acerto anterior; nulo no primeiro.
 
   AcertoRelatorio:
     allOf:
       - $ref: "#/schemas/AcertoRelatorioResumo"
       - type: object
-        required: [participantes, meses, despesas, transferencias, eventos]
+        required: [periodo, participantes, meses, despesas, transferencias, eventos]
         properties:
+          periodo:
+            $ref: "#/schemas/AcertoPeriodo"
           participantes:
             type: array
             items:
@@ -246,6 +262,64 @@ schemas:
             type: array
             items:
               $ref: "#/schemas/AcertoRelatorioEvento"
+
+  AcertoPeriodo:
+    type: object
+    description: >
+      O que é deste acerto, calculado na leitura em relação aos anteriores da
+      casa. Os campos fora de periodo continuam trazendo a conta desde o começo.
+    required: [anterior, total, participantes, despesas, mudancas, pagamentos, pagamentos_excluidos, meses]
+    properties:
+      anterior:
+        type: object
+        nullable: true
+        description: Nulo no primeiro acerto da casa.
+        properties:
+          id: { type: integer }
+          confirmado_em: { type: string, format: date-time }
+      total:
+        type: number
+      participantes:
+        type: array
+        items:
+          type: object
+          description: saldo = saldo_anterior + desembolsado - devido + pagamentos.
+          properties:
+            pessoa_id: { type: integer }
+            nome: { type: string }
+            saldo_anterior: { type: number }
+            desembolsado: { type: number }
+            devido: { type: number }
+            pagamentos: { type: number, description: Enviados menos recebidos. }
+            saldo: { type: number }
+      despesas:
+        type: array
+        description: As que não estavam em nenhum acerto anterior, mesmo com data antiga.
+        items:
+          $ref: "#/schemas/AcertoRelatorioDespesa"
+      mudancas:
+        type: array
+        description: Despesas já acertadas que mudaram de valor ou saíram (valor nulo).
+        items:
+          type: object
+          properties:
+            descricao: { type: string }
+            data: { type: string, format: date }
+            nome_pessoa: { type: string }
+            valor_anterior: { type: number }
+            valor: { type: number, nullable: true }
+      pagamentos:
+        type: array
+        items:
+          $ref: "#/schemas/AcertoRelatorioTransferencia"
+      pagamentos_excluidos:
+        type: array
+        items:
+          $ref: "#/schemas/AcertoRelatorioTransferencia"
+      meses:
+        type: array
+        items:
+          $ref: "#/schemas/AcertoRelatorioMes"
 
   AcertoRelatorioParticipante:
     type: object

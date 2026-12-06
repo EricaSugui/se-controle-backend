@@ -96,6 +96,21 @@ recuperação, convites e exibição.
 - `GET /casas/:id/acertos/:acertoId/arquivo?formato=pdf|csv` — gera novamente
   um arquivo a partir do snapshot.
 
+### Período de cada acerto (contrato 3.33.0)
+
+O snapshot guarda a conta corrente inteira; o que é **daquele acerto** é
+calculado na leitura (`services/relatorioAcertoPeriodo.ts`), por diferença
+para os anteriores da casa. Por isso vale também para os já confirmados, sem
+migration.
+
+- Despesas: as que não estavam em nenhum acerto anterior, mesmo com data
+  antiga. Parcelada entra uma vez, pelo valor cheio.
+- Por pessoa: saldo anterior, quanto pagou, a parte dela, acertos feitos e
+  saldo agora.
+- Despesa já acertada que mudou de valor ou foi excluída aparece à parte, com o
+  antes e o depois. Pagamento apagado também.
+- PDF e CSV saem do período; `?completo=true` traz a conta desde o começo.
+
 Cada confirmação persiste o snapshot em `acertos`; repetir a mesma chave de
 idempotência não cria um segundo relatório. Gerações de PDF/CSV são
 registradas em `acerto_arquivos` e seus sucessos ou falhas em

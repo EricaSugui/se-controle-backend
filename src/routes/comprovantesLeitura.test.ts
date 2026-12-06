@@ -37,13 +37,24 @@ describe('leitura da nota só para quem foi liberado', () => {
   ])('GET /recursos para %s: %s', async (emailDoLogin, esperado) => {
     const res = criarRes();
     await handler('/recursos', 'get')({ emailDoLogin }, res, jest.fn());
-    expect(res.json).toHaveBeenCalledWith({ leitura: esperado });
+    expect(res.json).toHaveBeenCalledWith({ envio: false, leitura: esperado });
   });
 
   it('o e-mail do cadastro não vale: só o do login', async () => {
     const res = criarRes();
     await handler('/recursos', 'get')({ usuario: { id: 7, email: 'fulana@exemplo.test' }, emailDoLogin: 'cicrana@exemplo.test' }, res, jest.fn());
-    expect(res.json).toHaveBeenCalledWith({ leitura: false });
+    expect(res.json).toHaveBeenCalledWith({ envio: false, leitura: false });
+  });
+
+  it('envio de comprovante: fora do grupo, 403; no grupo, aparece em /recursos', async () => {
+    const res = criarRes();
+    await handler('/', 'post')({ body: {}, usuario: { id: 7 }, emailDoLogin: 'cicrana@exemplo.test' }, res, jest.fn());
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(res.json.mock.calls[0][0]).toMatchObject({ codigo: 'envio_nao_liberado' });
+    (pool.query as jest.Mock).mockResolvedValue({ rows: [{}] });
+    const liberado = criarRes();
+    await handler('/recursos', 'get')({ emailDoLogin: 'cicrana@exemplo.test' }, liberado, jest.fn());
+    expect(liberado.json).toHaveBeenCalledWith({ envio: true, leitura: true });
   });
 
   it('quem não foi liberado recebe 403 e nada vai para a leitura', async () => {

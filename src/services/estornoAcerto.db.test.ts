@@ -17,7 +17,7 @@ jest.mock('../db', () => {
 });
 
 import { calcularAcerto } from './acertoContas';
-import { cancelarCompra } from './relatorioAcerto';
+import { cancelarCompra, confirmarAcerto, listarAcertos, obterAcerto } from './relatorioAcerto';
 import { registrarEstorno } from './estorno';
 
 descrever('estorno no acerto (banco real)', () => {
@@ -53,6 +53,31 @@ descrever('estorno no acerto (banco real)', () => {
   afterEach(() => mockDb.query('ROLLBACK'));
 
   const deveBia = async () => (await calcularAcerto(casaId))!.saldos.find((s) => s.pessoa_id === bia)!;
+
+  it('cada acerto confirmado mostra só as suas contas', async () => {
+    const primeiro = await confirmarAcerto(casaId, ana, 'p1');
+    // o BEGIN dos serviços é ignorado aqui; sem isto os dois teriam o mesmo now()
+    await mockDb.query(`UPDATE acertos SET confirmado_em = now() - interval '1 day' WHERE id = $1`, [primeiro.id]);
+    await mockDb.query('INSERT INTO acerto_pagamentos (casa_id, de_pessoa_id, para_pessoa_id, valor, data, lancado_por_id) VALUES ($1, $2, $3, 50, $4, $2)', [casaId, bia, ana, '2026-09-01']);
+    const nova = (await um(
+      `INSERT INTO compras (casa_id, pessoa_id, lancado_por_id, categoria_id, data, competencia, total_parcelas, cartao_conta_id, descricao)
+       SELECT casa_id, pessoa_id, lancado_por_id, categoria_id, '2026-07-20', 'JUL-26', 1, cartao_conta_id, 'Vestido' FROM compras WHERE id = $1 RETURNING id`,
+      [compraId]
+    )).id;
+    await mockDb.query(`INSERT INTO parcelas (compra_id, numero_parcela, valor, data_propria) VALUES ($1, 1, 200, '2026-07-20')`, [nova]);
+    const segundo = await confirmarAcerto(casaId, ana, 'p2');
+
+    const p = (await obterAcerto(casaId, segundo.id)).periodo;
+    expect(p.anterior?.id).toBe(primeiro.id);
+    expect(p.total).toBe(200);
+    expect(p.despesas.map((d) => d.descricao)).toEqual(['Vestido']);
+    expect(p.pagamentos.map((t) => t.valor)).toEqual([50]);
+    expect(p.mudancas).toEqual([]);
+    const daBia = p.participantes.find((x) => x.pessoa_id === bia)!;
+    expect(daBia.saldo).toBeCloseTo(daBia.saldo_anterior + daBia.desembolsado - daBia.devido + daBia.pagamentos, 2);
+    expect((await obterAcerto(casaId, primeiro.id)).periodo).toMatchObject({ anterior: null, total: 100.01 });
+    expect((await listarAcertos(casaId)).map((a) => a.total_periodo)).toEqual([200, 100.01]);
+  });
 
   it('o estorno abate a parte de cada um', async () => {
     expect((await deveBia()).devido).toBeCloseTo(50, 1);

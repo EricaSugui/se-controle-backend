@@ -8,7 +8,7 @@ import { chaveSintetica } from '../../testes/chaveSintetica';
 import { PassThrough } from 'stream';
 import { lerZip } from '../../testes/lerZip';
 import type { Armazenamento } from './armazenamento';
-import { LIMITE_DE_LEITURAS_POR_HORA, descartarLeitura, lerNota, aplicarRetencao, atualizarSugestao, definirEtiquetas, etiquetasUsadas, definirPreferenciaDeVisibilidade, desarquivar, descartar, vencidosPelaRetencao, definirVisibilidade, desativar, enviar, ErroComprovante, escreverPacote, lerSugestao, listar, obter, preferenciaDeVisibilidade, prepararExportacao, sugerirDespesas, urlDoArquivo, vincular } from './servico';
+import { listarMeus, prepararExportacaoDosMeus, LIMITE_DE_LEITURAS_POR_HORA, descartarLeitura, lerNota, aplicarRetencao, atualizarSugestao, definirEtiquetas, etiquetasUsadas, definirPreferenciaDeVisibilidade, desarquivar, descartar, vencidosPelaRetencao, definirVisibilidade, desativar, enviar, ErroComprovante, escreverPacote, lerSugestao, listar, obter, preferenciaDeVisibilidade, prepararExportacao, sugerirDespesas, urlDoArquivo, vincular } from './servico';
 
 
 const URL = process.env.TESTE_DB_URL;
@@ -473,7 +473,7 @@ descrever('comprovantes (banco real)', () => {
       expect(vistos).toHaveLength(1);
       expect(vistos[0]).toEqual({
         id: ligado, casa_id: casaId, compra_id: compraId, enviado_por_id: membro, ativo: true, created_at: expect.anything(),
-        visibilidade: 'privado', privado_de_outro: true, sou_dono: false, pode_editar: false,
+        visibilidade: 'privado', privado_de_outro: true, sou_dono: false, pode_editar: false, pode_apagar: false,
       });
       expect((await listar(db, membro, { casaId, caixa: true })).map((c) => c.id)).toEqual([solto]);
       expect((await listar(db, membro, { casaId, compraId }))[0]).toMatchObject({ id: ligado, privado_de_outro: false, estabelecimento: 'Clínica' });
@@ -763,6 +763,45 @@ descrever('comprovantes (banco real)', () => {
     });
   });
 
+  describe('o comprovante é de quem enviou, mesmo fora da casa', () => {
+    const sair = () => db.query('DELETE FROM casa_pessoas WHERE casa_id = $1 AND pessoa_id = $2', [casaId, membro]);
+
+    it('quem saiu vê, baixa, torna privado e apaga, sem ver a despesa', async () => {
+      const id = (await enviar(db, armazenamento, membro, envio({ compraId, sugestao: { valor: 80, estabelecimento: 'Clínica' } }))).comprovante.id;
+      await sair();
+      expect(await obter(db, membro, id)).toMatchObject({ compra_id: null, estabelecimento: 'Clínica', pode_editar: false, pode_apagar: true });
+      expect((await urlDoArquivo(db, armazenamento, membro, id)).url).toContain('assinatura');
+      const [meu] = await listarMeus(db, membro);
+      expect(meu).toMatchObject({ id, sou_membro: false, compra_id: null, despesa_descricao: null, despesa_data: null });
+      expect(meu.casa_nome).toMatch(/^Casa /);
+      const [linha] = await prepararExportacaoDosMeus(db, membro);
+      expect(linha).toMatchObject({ id, despesa_id: null, despesa_data: null, categoria: null, responsavel: null, despesa_valor: null });
+      await expect(vincular(db, membro, id, null)).rejects.toMatchObject({ status: 403 });
+      await expect(sugerirDespesas(db, membro, id)).rejects.toMatchObject({ status: 403 });
+      await expect(atualizarSugestao(db, membro, id, { valor: 1 })).rejects.toMatchObject({ status: 403 });
+      await expect(desativar(db, membro, id)).rejects.toMatchObject({ status: 403 });
+      // continua visível para a casa até quem enviou decidir
+      expect((await obter(db, admin, id)).compra_id).toBe(compraId);
+      await definirVisibilidade(db, membro, id, 'privado');
+      await expect(definirVisibilidade(db, membro, id, 'casa')).rejects.toMatchObject({ status: 403 });
+      await expect(obter(db, admin, id)).rejects.toMatchObject({ status: 404 });
+      await descartar(db, armazenamento, membro, id);
+      expect(await listarMeus(db, membro)).toEqual([]);
+    });
+
+    it('quem não enviou continua sem acesso de fora', async () => {
+      const id = (await enviar(db, armazenamento, membro, envio())).comprovante.id;
+      await expect(obter(db, fora, id)).rejects.toMatchObject({ status: 404 });
+      expect(await listarMeus(db, fora)).toEqual([]);
+      await expect(prepararExportacaoDosMeus(db, fora)).rejects.toMatchObject({ status: 404 });
+    });
+
+    it('na casa onde ainda está, a lista própria diz qual é a despesa', async () => {
+      await enviar(db, armazenamento, membro, envio({ compraId }));
+      expect((await listarMeus(db, membro))[0]).toMatchObject({ sou_membro: true, compra_id: compraId, despesa_data: '2026-11-10' });
+    });
+  });
+
   describe('descarte e retenção (LGPD)', () => {
     it('arquivar tira da lista e guarda tudo; desarquivar devolve; o apagado para sempre não volta nem aparece nos arquivados', async () => {
       const id = (await enviar(db, armazenamento, membro, envio({ sugestao: { valor: 12, estabelecimento: 'Padaria' } }))).comprovante.id;
@@ -802,10 +841,13 @@ descrever('comprovantes (banco real)', () => {
       await expect(urlDoArquivo(db, armazenamento, membro, id)).rejects.toMatchObject({ status: 410 });
     });
 
-    it('quem pode apagar: quem enviou ou o admin do que foi compartilhado; o privado de outro nem aparece', async () => {
+    it('apagar para sempre é só de quem enviou; o admin arquiva; o privado de outro nem aparece', async () => {
       const doMembro = (await enviar(db, armazenamento, membro, envio())).comprovante.id; // compartilhado
       await expect(descartar(db, armazenamento, fora, doMembro)).rejects.toMatchObject({ status: 404 });
-      await descartar(db, armazenamento, admin, doMembro); // admin da casa
+      await expect(descartar(db, armazenamento, admin, doMembro)).rejects.toMatchObject({ status: 403 });
+      expect(await obter(db, admin, doMembro)).toMatchObject({ pode_editar: true, pode_apagar: false });
+      await desativar(db, admin, doMembro);
+      await descartar(db, armazenamento, membro, doMembro);
       const privado = (await enviar(db, armazenamento, membro, envio({ bytes: PDF, visibilidade: 'privado' }))).comprovante.id;
       await expect(descartar(db, armazenamento, admin, privado)).rejects.toMatchObject({ status: 404 });
     });

@@ -25,6 +25,8 @@ export type LinhaExportacao = {
   etiquetas?: string[];
   enviado_em: string; // AAAA-MM-DD, no fuso de São Paulo
   enviado_por: string | null;
+  /** Só no pacote "meus comprovantes", que junta casas. */
+  casa?: string | null;
   /** false = arquivado (só entra no pacote com "incluir arquivados"). */
   ativo?: boolean;
   despesa_id: number | null;
@@ -94,6 +96,9 @@ export const CABECALHO_CSV = [
  * dada.
  */
 export function csvDoIndice(linhas: { linha: LinhaExportacao; arquivo: string; conferencia: Conferencia; pastas?: string[] }[]): string {
+  // a coluna da casa só existe no pacote que junta casas
+  const comCasa = linhas.some(({ linha }) => linha.casa);
+  const cabecalho = comCasa ? [...CABECALHO_CSV, 'Casa'] : CABECALHO_CSV;
   const registros = linhas.map(({ linha: l, arquivo, conferencia, pastas }) =>
     [
       arquivo,
@@ -119,9 +124,10 @@ export function csvDoIndice(linhas: { linha: LinhaExportacao; arquivo: string; c
       l.chave_acesso ?? '',
       (l.etiquetas ?? []).join(' | '),
       (pastas ?? []).join(' | '),
+      ...(comCasa ? [l.casa ?? ''] : []),
     ].map(campoCsv).join(';')
   );
-  return `﻿${[CABECALHO_CSV.map(campoCsv).join(';'), ...registros].join('\r\n')}\r\n`;
+  return `﻿${[cabecalho.map(campoCsv).join(';'), ...registros].join('\r\n')}\r\n`;
 }
 
 /** "comprovantes-casa-2026-11-01-a-2026-11-30.zip" */
