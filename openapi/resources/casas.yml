@@ -94,6 +94,51 @@ paths:
               schema:
                 $ref: "../components/common-schemas.yml#/schemas/Erro"
 
+  casas-id-moeda:
+    patch:
+      tags: [Casas]
+      summary: Trocar a moeda da casa
+      description: >
+        Só admin, e só enquanto a casa não tem despesa, receita ou conta
+        recorrente.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [moeda]
+              properties:
+                moeda: { type: string, enum: [BRL, USD, EUR, GBP, JPY] }
+      responses:
+        "200":
+          description: id e moeda da casa
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: integer }
+                  moeda: { type: string }
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "409":
+          description: A casa já tem lançamentos
+
   casas-id-ativar:
     patch:
       tags: [Casas]

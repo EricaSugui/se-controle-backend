@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: SeControle - Controle Financeiro Familiar API
   description: API para gerenciar transações, receitas, metas e cadastros de apoio do controle financeiro familiar.
-  version: "3.34.0"
+  version: "3.34.1"
 
 servers:
   - url: http://localhost:3000
@@ -64,6 +64,20 @@ paths:
     $ref: './openapi/resources/comprovantes.yml#/paths/comprovantes'
   /comprovantes/recursos:
     $ref: './openapi/resources/comprovantes.yml#/paths/comprovantes-recursos'
+  /comprovantes/preferencia:
+    $ref: './openapi/resources/comprovantes.yml#/paths/comprovantes-preferencia'
+  /comprovantes/etiquetas:
+    $ref: './openapi/resources/comprovantes.yml#/paths/comprovantes-etiquetas'
+  /comprovantes/{id}/etiquetas:
+    $ref: './openapi/resources/comprovantes.yml#/paths/comprovantes-id-etiquetas'
+  /comprovantes/{id}/leitura:
+    $ref: './openapi/resources/comprovantes.yml#/paths/comprovantes-id-leitura'
+  /comprovantes/{id}/definitivo:
+    $ref: './openapi/resources/comprovantes.yml#/paths/comprovantes-id-definitivo'
+  /comprovantes/{id}/visibilidade:
+    $ref: './openapi/resources/comprovantes.yml#/paths/comprovantes-id-visibilidade'
+  /comprovantes/{id}/desarquivar:
+    $ref: './openapi/resources/comprovantes.yml#/paths/comprovantes-id-desarquivar'
   /comprovantes/{id}/ler:
     $ref: './openapi/resources/comprovantes.yml#/paths/comprovantes-ler'
   /comprovantes/meus:
@@ -126,6 +140,8 @@ paths:
     $ref: './openapi/resources/casas.yml#/paths/casas'
   /casas/{id}:
     $ref: './openapi/resources/casas.yml#/paths/casas-id'
+  /casas/{id}/moeda:
+    $ref: './openapi/resources/casas.yml#/paths/casas-id-moeda'
   /casas/{id}/pais:
     $ref: './openapi/resources/fiscal.yml#/paths/casas-id-pais'
   /compras/{compraId}/fiscal:

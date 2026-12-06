@@ -133,6 +133,20 @@ release do workspace (`se-controle-workspace`, `docs/ambiente/release.md`).
 Toda tabela nova precisa de `ENABLE ROW LEVEL SECURITY` na própria
 migration (`src/migrations.rls.test.ts` falha se faltar).
 
+Rotinas à mão (contam sem `--aplicar`):
+`npm run comprovantes:retencao` (apaga comprovantes vencidos) e
+`src/scripts/mascararCpfImportado.ts` (CPF no que foi importado antes da
+máscara; já aplicada em PROD em 05/12/2026). O console do Railway não acha o
+`node`: o que só precisa do banco roda daqui, com a `DATABASE_URL` colada na
+hora (workspace, `docs/conhecimento/operacao.md`).
+
+## Comprovantes no DEV
+
+`npm run comprovantes:start` sobe um S3 local em Docker, grava as variáveis
+`COMPROVANTES_S3_*` no `.env.dev` e cria o bucket. Sem isso as rotas de
+comprovante respondem 503. Para enviar, a conta precisa estar num grupo do
+painel com o envio de comprovantes ligado.
+
 Histórico: as migrations de onboarding e casa principal são
 `1785030000005`, `1785030000006` e `1785030000007`; a última adiciona
 `casas.usa_custeio`, habilitada por padrão. A migration `1785100000000`

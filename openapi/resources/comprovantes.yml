@@ -26,8 +26,18 @@ paths:
             type: boolean
         - name: inativos
           in: query
+          description: Inclui os arquivados.
           schema:
             type: boolean
+        - name: ligados
+          in: query
+          description: Só os ligados a despesas, com despesa_descricao e despesa_data.
+          schema:
+            type: boolean
+        - name: etiqueta
+          in: query
+          schema:
+            type: string
       responses:
         "200":
           description: Comprovantes, do mais recente ao mais antigo
@@ -78,6 +88,11 @@ paths:
           $ref: "../components/responses.yml#/responses/NaoAutenticado"
         "403":
           $ref: "../components/responses.yml#/responses/SemPermissao"
+        "409":
+          description: >
+            Só com perguntar_repetido: parece repetido (codigo
+            comprovante_repetido ou comprovante_apagado, com titulo e erro).
+            Nada foi guardado; o app reenvia sem o campo se a pessoa quiser.
         "413":
           description: O arquivo passa de 10 MB
           content:
@@ -196,6 +211,21 @@ paths:
           in: query
           schema:
             type: integer
+        - name: arquivados
+          in: query
+          description: Inclui os arquivados.
+          schema:
+            type: boolean
+        - name: etiquetas
+          in: query
+          description: Separadas por vírgula; entra a nota com pelo menos uma.
+          schema:
+            type: string
+        - name: pastas
+          in: query
+          description: Organiza o ZIP em uma pasta por etiqueta.
+          schema:
+            type: boolean
       responses:
         "200":
           description: O pacote
@@ -281,9 +311,9 @@ paths:
           $ref: "#/responses/ComprovantesIndisponiveis"
     delete:
       tags: [Comprovantes]
-      summary: Excluir (desativar) o comprovante
+      summary: Arquivar o comprovante
       description: >
-        Desativa: some das listas, mas o arquivo original continua guardado.
+        Arquiva (desativa): some das listas, mas o arquivo original continua guardado.
         Quem enviou ou admin da casa. Repetir não dá erro.
       security:
         - bearerAuth: []
@@ -405,6 +435,255 @@ paths:
         "503":
           $ref: "#/responses/ComprovantesIndisponiveis"
 
+  comprovantes-preferencia:
+    get:
+      tags: [Comprovantes]
+      summary: Visibilidade dos envios novos de quem consulta, nesta casa
+      description: >
+        Padrão privado. Só membro da casa.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: casa_id
+          in: query
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: A preferência
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  visibilidade_padrao: { type: string, enum: [privado, casa] }
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "503":
+          $ref: "#/responses/ComprovantesIndisponiveis"
+    put:
+      tags: [Comprovantes]
+      summary: Mudar a visibilidade dos envios novos
+      description: >
+        Vale só para o que for enviado depois.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: casa_id
+          in: query
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [visibilidade_padrao], properties: { visibilidade_padrao: { type: string, enum: [privado, casa] } } }
+      responses:
+        "200":
+          description: A preferência
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  visibilidade_padrao: { type: string, enum: [privado, casa] }
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "503":
+          $ref: "#/responses/ComprovantesIndisponiveis"
+
+  comprovantes-etiquetas:
+    get:
+      tags: [Comprovantes]
+      summary: Etiquetas que a pessoa já usou
+      description: >
+        Só as dela, da mais usada para a menos. casa_id restringe a uma casa; ativos=true ignora arquivados.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: casa_id
+          in: query
+          schema:
+            type: integer
+        - name: ativos
+          in: query
+          schema:
+            type: boolean
+      responses:
+        "200":
+          description: Etiquetas e quantas vezes cada uma aparece
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    etiqueta: { type: string }
+                    total: { type: integer }
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "503":
+          $ref: "#/responses/ComprovantesIndisponiveis"
+
+  comprovantes-id-etiquetas:
+    put:
+      tags: [Comprovantes]
+      summary: Definir as etiquetas do comprovante (a lista inteira)
+      description: >
+        Só quem enviou, estando na casa. Até 5, de até 30 caracteres, sem vírgula, ponto e vírgula, barra ou |.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/parameters/ComprovanteId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [etiquetas], properties: { etiquetas: { type: array, items: { type: string } } } }
+      responses:
+        "200":
+          description: Comprovante atualizado
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/Comprovante"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "410":
+          description: O arquivo foi apagado
+        "503":
+          $ref: "#/responses/ComprovantesIndisponiveis"
+
+  comprovantes-id-leitura:
+    delete:
+      tags: [Comprovantes]
+      summary: Descartar a leitura da nota
+      description: >
+        Apaga o que a leitura preencheu, antes de a pessoa conferir. A nota continua marcada como lida.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/parameters/ComprovanteId"
+      responses:
+        "200":
+          description: Comprovante atualizado
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/Comprovante"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "409":
+          description: Não há leitura a descartar
+        "503":
+          $ref: "#/responses/ComprovantesIndisponiveis"
+
+  comprovantes-id-definitivo:
+    delete:
+      tags: [Comprovantes]
+      summary: Apagar o arquivo para sempre
+      description: >
+        Apaga o arquivo e os dados lidos da nota; a despesa continua. Só quem enviou, mesmo fora da casa. Não tem volta.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/parameters/ComprovanteId"
+      responses:
+        "204":
+          description: Apagado
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "503":
+          $ref: "#/responses/ComprovantesIndisponiveis"
+
+  comprovantes-id-visibilidade:
+    put:
+      tags: [Comprovantes]
+      summary: Compartilhar com a casa ou voltar para privado
+      description: >
+        Só quem enviou (nem o admin). Quem saiu da casa só pode tornar privado (403 fora_da_casa).
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/parameters/ComprovanteId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [visibilidade], properties: { visibilidade: { type: string, enum: [privado, casa] } } }
+      responses:
+        "200":
+          description: Comprovante atualizado
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/Comprovante"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "503":
+          $ref: "#/responses/ComprovantesIndisponiveis"
+
+  comprovantes-id-desarquivar:
+    post:
+      tags: [Comprovantes]
+      summary: Desarquivar
+      description: >
+        Volta para a lista. Quem enviou ou admin da casa.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/parameters/ComprovanteId"
+      responses:
+        "200":
+          description: Comprovante de volta
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/Comprovante"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "410":
+          description: O arquivo foi apagado e não volta
+        "503":
+          $ref: "#/responses/ComprovantesIndisponiveis"
+
   comprovantes-recursos:
     get:
       tags: [Comprovantes]
@@ -511,6 +790,14 @@ schemas:
         type: string
         nullable: true
         maxLength: 500
+      chave_acesso:
+        type: string
+        nullable: true
+        description: Chave de acesso da NFC-e (44 dígitos), lida do QR code no aparelho.
+      url_consulta:
+        type: string
+        nullable: true
+        description: Link de consulta num portal .gov.br (https).
 
   ComprovanteInput:
     allOf:
@@ -533,6 +820,12 @@ schemas:
           conteudo_base64:
             type: string
             description: Foto ou PDF em base64 (até 10 MB já decodificado); aceita o prefixo `data:...;base64,`.
+          visibilidade:
+            type: string
+            enum: [privado, casa]
+            description: Sem o campo, vale a preferência da pessoa na casa (padrão privado).
+          perguntar_repetido:
+            type: boolean
 
   Comprovante:
     allOf:
@@ -566,6 +859,40 @@ schemas:
           created_at:
             type: string
             format: date-time
+          visibilidade:
+            type: string
+            enum: [privado, casa]
+          privado_de_outro:
+            type: boolean
+            description: >
+              Comprovante privado de outra pessoa, visto dentro da despesa: só
+              id, casa_id, compra_id, enviado_por_id, ativo, created_at e as
+              marcas de permissão vêm.
+          sou_dono:
+            type: boolean
+          etiquetas:
+            type: array
+            items: { type: string }
+          lido_em:
+            type: string
+            format: date-time
+            nullable: true
+          leitura_a_conferir:
+            type: boolean
+          casa_nome:
+            type: string
+            description: Só em /comprovantes/meus.
+          sou_membro:
+            type: boolean
+            description: Só em /comprovantes/meus.
+          despesa_descricao:
+            type: string
+            nullable: true
+            description: Só em /comprovantes/meus e na lista com ligados=true.
+          despesa_data:
+            type: string
+            format: date
+            nullable: true
           pode_editar:
             type: boolean
             description: Verdadeiro se quem pediu enviou o comprovante ou é admin da casa, e está na casa.

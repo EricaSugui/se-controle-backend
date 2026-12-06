@@ -1,6 +1,6 @@
 # Visão de domínio — o modelo mental do produto
 
-> Escrito em 2026-07-26 (atualizado em 2026-11-26: espaço pessoal) para servir de FONTE em conversas de negócio
+> Escrito em 2026-07-26 (atualizado em 2026-12-05) para servir de FONTE em conversas de negócio
 > (inclusive com IAs externas ao repositório). Descreve o que o produto É
 > hoje, em linguagem de negócio — sem detalhes de implementação. Kit
 > recomendado para pensar negócio: este documento + `tenencia.md`
@@ -53,9 +53,24 @@ mudar. Detalhes de marca e posicionamento em `tenencia.md`.
   de um arquivo do banco. Cada linha é **evidência**, não lançamento: a
   pessoa decide se ela vira uma despesa ou receita (nova ou já lançada, e na
   fatura, a parcela certa de uma compra parcelada) ou se não é gasto nem
-  receita (pagamento de fatura, transferência entre contas próprias,
-  estorno). Importar o mesmo período de novo não duplica nada, e o sistema
+  receita (pagamento de fatura, transferência entre contas, repasse,
+  pagamento de acerto, estorno). Importar o mesmo período de novo não duplica nada, e o sistema
   sugere com base no que a pessoa já decidiu antes.
+
+- **Estorno** — dinheiro de uma compra que voltou, total ou em parte. É uma
+  linha negativa no mês em que voltou; a compra original não se altera.
+- **Transferência e repasse** — dinheiro que muda de conta não é gasto nem
+  receita. Entre contas de pessoas diferentes é **repasse**: pode quitar o
+  acerto e, sem acesso à conta da outra pessoa, espera a confirmação dela.
+- **Conferência de saldo** — o saldo que o banco informa (ou o que a pessoa
+  digita) é comparado com o do Tenência, e a diferença é explicada; o saldo de
+  partida pode ser corrigido, com desfazer.
+- **Comprovante** — foto ou PDF da nota, ligado ou não a uma despesa. É de
+  **quem enviou**: nasce privado, e quem sai da casa continua podendo baixar e
+  apagar. Pode ser exportado para quem cuida da contabilidade, e as despesas
+  dedutíveis têm um pacote do ano.
+- **Moeda** — cada casa tem a sua; um gasto ou receita em outra moeda guarda o
+  valor original e o convertido.
 
 ## Os dois eixos de leitura (conceito central do produto)
 
@@ -95,6 +110,8 @@ da mãe):
   DEVIA bancar (combinado + exceções), e o saldo diz quem deve quanto a
   quem. Reembolsos e adiantamentos são o mesmo registro; "acertado" é o
   saldo chegar a zero — não existe "marcar como pago".
+- Um acerto **confirmado** vira um retrato que não muda, e cada um mostra as
+  contas do seu período (de onde o anterior parou).
 - O acerto tem eixo próprio por casa (reembolsa pelo gasto do mês ou
   conforme sai do bolso), com exceção por compra (a geladeira em 10x que
   pinga parcela a parcela).

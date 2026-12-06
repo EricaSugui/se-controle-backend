@@ -229,8 +229,19 @@ desde 2026-11-28. Plano no workspace: `docs/planos/importacao-extrato-p4a.md`.
   ativa nem desativa. Quem cadastra conta para outra pessoa passa a
   gerenciá-la. Um trigger impede a troca de titular pela API REST por quem
   não é o titular.
-- Fora de escopo por ora: relações 1:N e N:1 entre linha e lançamento,
-  diferença de valores, painel de regras, histórico com justificativa.
+- Depois do 3.14.0, a linha ganhou outros destinos: estorno de uma compra,
+  pagamento de acerto, transferência entre contas e repasse (tabela
+  `transferencias`, com histórico próprio). Ver `architecture.md`.
+- Fora de escopo por ora: relações 1:N e N:1 entre linha e lançamento e painel
+  de regras.
+
+### Apagar de verdade — as exceções
+
+O princípio "desativar, não apagar" vale para o domínio. Fora dele: o
+comprovante pode ser **apagado para sempre** por quem o enviou (o arquivo e os
+dados lidos saem; a despesa fica) e pela rotina de retenção; e o que foi
+registrado por engano pode ser desfeito (estorno, pagamento de acerto,
+transferência e repasse, estes com histórico).
 
 ### Fuso horário — "hoje" é do usuário, não do servidor
 
