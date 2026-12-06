@@ -260,7 +260,7 @@ descrever('estorno (banco real)', () => {
 
     const lote = await importarFatura();
     const linha = await linhaDo(lote.id);
-    await db.query('UPDATE movimentos_bancarios SET compra_id = $2, compra_parcela = 4 WHERE id = $1', [linha.id, id]);
+    await db.query('INSERT INTO movimento_compras (movimento_id, compra_id, compra_parcela, ordem) VALUES ($1, $2, 4, 1)', [linha.id, id]);
     await expect(cancelarParcelas(db, ana, { compraId: id, aPartirDe: 4, data: '2026-08-01' })).rejects.toThrow('já veio no extrato');
   });
 

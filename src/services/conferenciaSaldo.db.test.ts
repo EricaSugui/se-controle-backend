@@ -98,10 +98,22 @@ descrever('conferência de saldo (banco real)', () => {
   it('sem diferença quando tudo está lançado', async () => {
     const compra = await debito(40, '2026-09-02');
     await importar([{ data: '20260902', valor: '-40.00', memo: 'PADARIA' }]);
-    await db.query('UPDATE movimentos_bancarios SET compra_id = $2 WHERE id = $1', [await linha('PADARIA'), compra]);
+    await db.query('INSERT INTO movimento_compras (movimento_id, compra_id, ordem) VALUES ($1, $2, 1)', [await linha('PADARIA'), compra]);
     const c = await conferir('2026-09-10', 960);
     expect(c).toMatchObject({ situacao: 'ok', saldo_tenencia: 960, diferenca: 0, sem_explicacao: 0, sem_extrato: [] });
     expect(c.datas_ou_valores.itens).toEqual([]);
+  });
+
+  it('uma linha explicada por duas despesas não deixa sobra (P6)', async () => {
+    const a = await debito(25, '2026-09-02', 'Fone');
+    const b = await debito(15, '2026-09-02', 'Capa');
+    await importar([{ data: '20260902', valor: '-40.00', memo: 'MERCADO LIVRE' }]);
+    const l = await linha('MERCADO LIVRE');
+    await db.query('INSERT INTO movimento_compras (movimento_id, compra_id, ordem) VALUES ($1, $2, 1), ($1, $3, 2)', [l, a, b]);
+    const c = await conferir('2026-09-10', 960);
+    expect(c).toMatchObject({ situacao: 'ok', diferenca: 0, sem_explicacao: 0 });
+    expect(c.datas_ou_valores.itens).toEqual([]);
+    expect(c.lancamentos_sem_linha.itens).toEqual([]);
   });
 
   it('separa a diferença em partes que somam exatamente ela', async () => {
@@ -113,7 +125,7 @@ descrever('conferência de saldo (banco real)', () => {
       { data: '20260905', valor: '-100.00', memo: 'TRANSF POUPANCA' },
       { data: '20260905', valor: '1043.00', memo: 'SALDO TOTAL DISPONIVEL DI' },
     ]);
-    await db.query('UPDATE movimentos_bancarios SET compra_id = $2 WHERE id = $1', [await linha('MERCADO'), outroValor]);
+    await db.query('INSERT INTO movimento_compras (movimento_id, compra_id, ordem) VALUES ($1, $2, 1)', [await linha('MERCADO'), outroValor]);
     await db.query(`UPDATE movimentos_bancarios SET motivo_sem_lancamento = 'transferencia' WHERE id = $1`, [await linha('TRANSF')]);
 
     const c = await conferir('2026-09-05', 1043);
@@ -158,7 +170,7 @@ descrever('conferência de saldo (banco real)', () => {
   it('data diferente na virada do saldo-base aparece como desencontro', async () => {
     const compra = await debito(40, '2026-08-31');
     await importar([{ data: '20260902', valor: '-40.00', memo: 'PADARIA' }]);
-    await db.query('UPDATE movimentos_bancarios SET compra_id = $2 WHERE id = $1', [await linha('PADARIA'), compra]);
+    await db.query('INSERT INTO movimento_compras (movimento_id, compra_id, ordem) VALUES ($1, $2, 1)', [await linha('PADARIA'), compra]);
     const c = await conferir('2026-09-10', 960);
     expect(c).toMatchObject({ diferenca: -40, sem_explicacao: 0 });
     expect(c.datas_ou_valores.total).toBe(-40);

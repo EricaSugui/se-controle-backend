@@ -23,7 +23,7 @@ const opcional = (t: string | null) => (t === null ? null : mascararCpf(t));
 export async function limparCpfImportado(db: Consulta) {
   const total = { movimentos: 0, despesas: 0, receitas: 0 };
   const { rows } = await db.query(
-    `SELECT id, cartao_conta_id, chave_natural, descricao, acao, contraparte, chave_memoria, linha_original, compra_id, receita_id
+    `SELECT id, cartao_conta_id, chave_natural, descricao, acao, contraparte, chave_memoria, linha_original, receita_id
        FROM movimentos_bancarios
       WHERE concat_ws(' # ', chave_natural, descricao, acao, contraparte, chave_memoria, linha_original) ~ $1
       ORDER BY id`,
