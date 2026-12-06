@@ -1,50 +1,49 @@
-app/
-├── (auth)/
-│   ├── _layout
-│   ├── login
-│   └── cadastro
-│
-├── (app)/
-│   ├── _layout               ← tab navigator (4 abas)
-│   ├── dashboard/
-│   │   └── index
-│   ├── gastos/
-│   │   ├── index             ← lista de gastos
-│   │   └── [id]              ← detalhe / edição
-│   ├── orcamento/
-│   │   └── index
-│   └── mais/
-│       ├── index             ← menu de opções
-│       ├── receitas/
-│       │   ├── index
-│       │   └── [id]
-│       └── relatorios/
-│           └── index
-│
-└── index                     ← redireciona auth → (app) ou (auth)
+# Arquitetura do backend
 
+> Atualizado em 2026-12-05. O contrato da API é `openapi.yml`; as decisões de
+> superfície estão em `decisoes-superficie-api.md`; o mapa das telas fica no
+> repositório do app (`docs/architecture.md` e `docs/fluxo-telas.md`).
 
-src/
-├── components/
-│   ├── ui/                   ← componentes genéricos (Button, Input, Card)
-│   └── domain/               ← componentes de negócio (GastoCard, OrcamentoBar)
-│
-├── hooks/                    ← useGastos, useReceitas, useOrcamento
-│
-├── services/
-│   ├── api/                  ← chamadas ao Express (gastos, receitas, etc)
-│   └── supabase/             ← client do supabase, auth
-│
-├── context/                  ← AuthContext, GrupoContext
-│
-├── utils/                    ← formatadores de moeda, data, etc
-│
-└── types/                    ← tipos TypeScript do domínio
+Express e TypeScript sobre PostgreSQL (Supabase, só Auth e banco). Em produção
+no Railway; migrations manuais (ver `README.md`).
 
-(auth) e (app) são route groups do Expo Router — não viram segmento de URL
-Todo acesso a dados passa por services/ — componentes nunca chamam API diretamente
-context/ guarda estado global (usuário logado, grupo familiar)
-components/ui/ é agnóstico de negócio — components/domain/ conhece o domínio
+## Pastas
+
+| Pasta | O que tem |
+|---|---|
+| `src/app.ts` | montagem das rotas e limites de corpo (extrato 2 MB, comprovante 15 MB, resto 100 KB) |
+| `src/routes/` | validação de entrada e HTTP; `lookupRouter` (catálogos) e `excecoesFixasRouter` geram rotas repetidas |
+| `src/middleware/auth.ts` | token do Supabase, pessoa logada, `admin_sistema` |
+| `src/services/` | regras: acerto e relatórios, saldo projetado, conferência de saldo, estorno, moeda, espaço pessoal |
+| `src/services/extrato/` | leitores de arquivo de banco, importação, revisão, transferências, repasse, pagamento de acerto, CPF |
+| `src/services/comprovantes/` | comprovantes, armazenamento S3/R2, leitura da nota (Azure), exportação |
+| `src/services/fiscal/` | despesas dedutíveis e pacote do ano |
+| `src/services/painel/` | painel de administradora: grupos, recursos liberados e uso |
+| `src/scripts/` | rotinas rodadas à mão: retenção de comprovantes, CPF no que já foi importado, compatibilidade do S3 |
+| `migrations/` | `node-pg-migrate`; toda tabela nova com RLS |
+| `scripts/` | Supabase e S3 locais, seeds, backup e restauração |
+
+## Rotas
+
+`/auth`, `/pessoas`, `/casas` (com `/pessoas`, `/percentual-custeio`,
+`/acerto` e `/acertos` por casa), `/convites`, `/onboarding`, `/categorias`,
+`/formas-pagamento`, `/origens-receita`, `/cartoes-contas` (com
+`/visibilidade`), `/compras` (com `/pagadores` e `/fiscal`), `/faturas`,
+`/receitas`, `/metas`, `/despesas-fixas`, `/receitas-fixas`,
+`/saldo-projetado`, `/dashboard`, `/relatorios`, `/fechamento-mensal`,
+`/importacoes-extrato`, `/movimentos-bancarios`, `/transferencias`,
+`/repasses`, `/comprovantes`, `/fiscal`, `/cotacoes`, `/admin`, `/health`.
+
+## Recursos que dependem do ambiente
+
+- **Comprovantes**: só com `COMPROVANTES_S3_*` (S3 local no DEV, Cloudflare R2
+  em PROD). Sem isso, 503 (é o caso do TCC).
+- **Leitura da nota**: só com `AZURE_DI_ENDPOINT` e `AZURE_DI_KEY`.
+- **Liberação por pessoa**: enviar comprovante e ler nota dependem do grupo no
+  painel (`/admin`), pelo e-mail do login. `AZURE_DI_LIBERADOS` também libera
+  a leitura.
+- **App antigo**: o cabeçalho `X-App-Suporta` diz o que o app sabe tratar;
+  o que ele não declara fica escondido.
 
 ## Acerto e relatórios persistentes
 

@@ -5,10 +5,10 @@
 
 ## Entregue recentemente
 
-- 🟡 **Comprovante é de quem enviou, envio por grupo e CPF fora da importação** (2026-12-05,
-  contrato 3.34.0, **fora de PROD**; migration `1785300000031` e, depois dela,
-  `mascararCpfImportado --aplicar`).
-- 🟡 **Relatório de acerto por período** (2026-12-05, contrato 3.33.0, **fora de PROD**, sem
+- ✅ **Comprovante é de quem enviou, envio por grupo e CPF fora da importação** (em PROD em
+  2026-12-05, #108, contrato 3.34.0, migration `1785300000031`; o CPF já importado foi
+  mascarado em PROD no mesmo dia).
+- ✅ **Relatório de acerto por período** (em PROD em 2026-12-05, contrato 3.33.0, sem
   migration) — cada acerto confirmado mostra as contas do seu período; `docs/acerto-contas.md`.
 - ✅ **Transferências: pares, casos difíceis e repasse entre pessoas** (em PROD em 2026-12-05,
   contrato 3.32.0, migrations `1785300000028` a `…030`). Plano no workspace:
@@ -74,10 +74,10 @@
   GET /casas/:id/acerto (conta corrente entre pessoas) + POST/DELETE de
   pagamentos/adiantamentos; eixo competência|caixa com precedência
   casa→compra. Implementa em código a regra de `regra-rateio-custeio.md`.
-  Dados de produção: Karina criada (pessoa 39, admin da casa 2, inicialmente
+  Dados de produção: a irmã criada (pessoa 39, admin da casa 2, inicialmente
   sem e-mail). Quando o acesso for ativado, manter `auth.users.email` e
   `pessoas.email` sincronizados antes de usar a recuperação de senha.
-  Combinado JUL-26 registrado (Karina 100 / Erica 0). **Frontend concluído**
+  Combinado JUL-26 registrado (irmã 100 / autora 0). **Frontend concluído**
   (PR #37 do se-controle-rn, jul/2026).
 - ✅ **Convites internos e por e-mail** (PR #50, contrato 3.9.x) — o
   backend decide o tipo consultando o Supabase Auth e vincula a pessoa já
@@ -114,9 +114,8 @@ Pendências relacionadas, fora deste item:
   `README.md` e `docs/ambiente/release.md` no workspace).
 - Guarda opcional `APP_ENV` (4.7, item 7 do plano).
 
-Estado das migrations em 2026-11-28: em **prod**, a última aplicada é
-`1785300000002` (fatura de cartão; antes, `1785300000000` e
-`1785300000001` na release #76). O **TCC** segue em `1785200000000` (Casa
+Estado das migrations em 2026-12-05: em **prod**, a última aplicada é
+`1785300000031` (envio de comprovante por grupo). O **TCC** segue em `1785200000000` (Casa
 Pessoal): depois da baseline `tcc-baseline-v1`, ele só muda por decisão
 registrada no plano de ambientes.
 
@@ -130,6 +129,16 @@ descartável, conferindo as contagens com o manifesto. Validado de ponta a
 ponta no TCC. Procedimento: `se-controle-workspace/docs/ambiente/backup-restauracao.md`.
 
 ## Próximos candidatos
+
+- **Urgente: retenção dos comprovantes em PROD, antes de janeiro** — a rotina
+  `comprovantesRetencao` precisa do banco e das variáveis do R2, e o console do
+  Railway não acha o `node`: definir onde ela roda (GitHub Actions em
+  repositório privado, serviço agendado no Railway ou à mão). Opções no
+  workspace, `docs/produto/backlog.md`.
+- **Rever a Ajuda dentro do app** — faltam estorno e conferência de saldo.
+- **Excluir a própria conta pelo app, antes da Galaxy Store** — quem é a única
+  admin de uma casa compartilhada indica outra; a pessoa pode baixar o que enviou
+  antes. Detalhes no workspace, `docs/produto/backlog.md`.
 
 - **Motor de cenários** — formalizar o motor de projeção como camada pura e
   isolada: recebe estado real (contratos vigentes de despesa_fixa/
@@ -223,7 +232,6 @@ ponta no TCC. Procedimento: `se-controle-workspace/docs/ambiente/backup-restaura
 
 ## Do lado do frontend (se-controle-rn)
 
-- ✅ Todos os handoffs consumidos (despesas/receitas fixas, fuso, exceções,
-  saldo projetado, competência default, ícone/cor, acerto de contas,
-  relatório de gastos e reajuste atômico) — app em dia com o contrato
-  3.8.0.
+- ✅ Todos os handoffs consumidos (`handoff-frontend-*.md`, até o contrato
+  3.8.0). Depois deles, o back e o app andam juntos, em PRs do mesmo assunto;
+  os handoffs ficam como histórico.
