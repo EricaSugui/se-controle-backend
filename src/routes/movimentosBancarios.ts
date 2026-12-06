@@ -5,7 +5,10 @@
 import { Router } from 'express';
 import pool from '../db';
 import { autenticar } from '../middleware/auth';
-import { comprasParaEstorno, desfazerDecisao, ErroDecisao, opcoesDeTransferencia, registrarDecisao, soltarDaTransferencia } from '../services/extrato/revisao';
+import {
+  comprasParaEstorno, desfazerDecisao, despesasParaVincular, ErroDecisao, ligarDespesaALinha, opcoesDeTransferencia, registrarDecisao,
+  soltarDaTransferencia, soltarDespesaDaLinha, sugerirPorSoma,
+} from '../services/extrato/revisao';
 
 const router = Router();
 
@@ -65,6 +68,89 @@ router.put('/:id/decisao', autenticar, async (req, res, next) => {
     } finally {
       client.release();
     }
+  } catch (err) {
+    if (err instanceof ErroDecisao) return res.status(err.status).json({ erro: err.message });
+    next(err);
+  }
+});
+
+// Várias despesas para uma linha de saída (P6). O primeiro vínculo também pode vir
+// por aqui; PUT /:id/decisao com compra_id continua trocando a decisão inteira.
+router.post('/:id/vinculos', autenticar, async (req, res, next) => {
+  try {
+    const pessoaId = (req as any).usuario.id;
+    const id = lerId(req.params.id);
+    if (!id) return res.status(400).json({ erro: 'id inválido' });
+    const { compra_id, parcela } = req.body ?? {};
+    if (!Number.isInteger(compra_id)) return res.status(400).json({ erro: 'compra_id inválido' });
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const resultado = await ligarDespesaALinha(client, pessoaId, id, { compra_id, parcela: parcela ?? null });
+      await client.query('COMMIT');
+      res.json(resultado);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    if (err instanceof ErroDecisao) return res.status(err.status).json({ erro: err.message });
+    next(err);
+  }
+});
+
+// Solta uma despesa da linha, sem apagá-la; soltar a última devolve a linha a pendente.
+router.delete('/:id/vinculos/:compraId', autenticar, async (req, res, next) => {
+  try {
+    const pessoaId = (req as any).usuario.id;
+    const id = lerId(req.params.id);
+    const compraId = lerId(req.params.compraId);
+    if (!id || !compraId) return res.status(400).json({ erro: 'id inválido' });
+    const parcela = req.query.parcela === undefined ? null : lerId(String(req.query.parcela));
+    if (req.query.parcela !== undefined && !parcela) return res.status(400).json({ erro: 'parcela inválida' });
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const resultado = await soltarDespesaDaLinha(client, pessoaId, id, compraId, parcela);
+      await client.query('COMMIT');
+      res.json(resultado);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  } catch (err) {
+    if (err instanceof ErroDecisao) return res.status(err.status).json({ erro: err.message });
+    next(err);
+  }
+});
+
+// Despesas das casas da pessoa que ainda podem explicar parte desta linha de saída.
+router.get('/:id/despesas-para-vincular', autenticar, async (req, res, next) => {
+  try {
+    const pessoaId = (req as any).usuario.id;
+    const id = lerId(req.params.id);
+    if (!id) return res.status(400).json({ erro: 'id inválido' });
+    const busca = typeof req.query.busca === 'string' && req.query.busca.trim() ? req.query.busca.trim().slice(0, 100) : null;
+    res.json(await despesasParaVincular(pool, pessoaId, id, busca));
+  } catch (err) {
+    if (err instanceof ErroDecisao) return res.status(err.status).json({ erro: err.message });
+    next(err);
+  }
+});
+
+// Pares e trios de despesas sem vínculo que, somados, fecham o que falta na linha.
+router.get('/:id/combinacoes-por-soma', autenticar, async (req, res, next) => {
+  try {
+    const pessoaId = (req as any).usuario.id;
+    const id = lerId(req.params.id);
+    if (!id) return res.status(400).json({ erro: 'id inválido' });
+    res.json(await sugerirPorSoma(pool, pessoaId, id));
   } catch (err) {
     if (err instanceof ErroDecisao) return res.status(err.status).json({ erro: err.message });
     next(err);

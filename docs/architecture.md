@@ -208,6 +208,26 @@ confirmação, e desfazer o remove.
 - Enviar exige grupo com o recurso `envio_comprovante` (migration
   `1785300000031`, que já o liga no grupo VIP). Só o envio é restrito.
 
+## Várias despesas para uma linha do extrato (P6, contrato 3.35.0)
+
+- A tabela `movimento_compras` (migration `1785300000032`) é a verdade dos
+  vínculos linha ↔ despesa: única por despesa/parcela e por `(movimento, ordem)`.
+  `movimentos_bancarios.compra_id/compra_parcela` guardam só o primeiro vínculo,
+  mantido por trigger (`private.espelhar_vinculo_de_compra`); a migration seguinte
+  (expand/contract) remove o espelho.
+- A linha está resolvida desde o primeiro vínculo; `diferenca` orienta a tela e o
+  excesso só avisa. Entrada continua 1:1 (estorno). Código em
+  `services/extrato/vinculos.ts` e, no fim de `revisao.ts`, `ligarDespesaALinha`,
+  `soltarDespesaDaLinha` e `despesasParaVincular`.
+- Rotas: `POST /movimentos-bancarios/:id/vinculos`, `DELETE .../vinculos/:compraId`
+  e `GET .../despesas-para-vincular`. A capability `conciliacao-multipla` em
+  `X-App-Suporta` troca a decisão `compra` por `compras` (lista + total + diferença);
+  sem ela, o formato antigo com a primeira despesa.
+- `GET .../combinacoes-por-soma` (`somaDeDespesas.ts` + `sugerirPorSoma`) sugere pares e
+  trios de despesas sem vínculo, da mesma conta e até 15 dias da linha, que somam o que
+  falta. Só sugere; o app liga uma a uma pelo POST.
+- Cancelar uma despesa solta só o vínculo dela; a linha volta a pendente se era o último.
+
 ## CPF na importação
 
 `services/extrato/cpf.ts`: CPF válido no texto do banco vira X, dígito a

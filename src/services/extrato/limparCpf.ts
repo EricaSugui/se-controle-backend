@@ -50,11 +50,15 @@ export async function limparCpfImportado(db: Consulta) {
   }
 
   // o que foi lançado a partir do extrato levou a descrição junto
-  const lancamentos = [['compras', 'descricao', 'compra_id', 'despesas'], ['receitas', 'observacao', 'receita_id', 'receitas']] as const;
-  for (const [tabela, texto, coluna, chave] of lancamentos) {
+  // (as despesas ficam em movimento_compras, que guarda todos os vínculos da linha, não só o primeiro)
+  const lancamentos = [
+    ['compras', 'descricao', 'movimento_compras', 'compra_id', 'despesas'],
+    ['receitas', 'observacao', 'movimentos_bancarios', 'receita_id', 'receitas'],
+  ] as const;
+  for (const [tabela, texto, ligacao, coluna, chave] of lancamentos) {
     const { rows: lancados } = await db.query(
       `SELECT l.id, l.${texto} AS texto FROM ${tabela} l
-        WHERE l.${texto} ~ $1 AND EXISTS (SELECT 1 FROM movimentos_bancarios m WHERE m.${coluna} = l.id)`,
+        WHERE l.${texto} ~ $1 AND EXISTS (SELECT 1 FROM ${ligacao} m WHERE m.${coluna} = l.id)`,
       [PARECE]
     );
     for (const l of lancados) {

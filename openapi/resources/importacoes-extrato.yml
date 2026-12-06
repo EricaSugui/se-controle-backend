@@ -288,6 +288,167 @@ paths:
               schema:
                 $ref: "../components/common-schemas.yml#/schemas/Erro"
 
+  movimentos-bancarios-id-vinculos:
+    post:
+      tags: [Importação de Extrato]
+      summary: Liga mais uma despesa à linha de saída (várias despesas, uma linha)
+      description: >
+        Conciliação 1:N. A linha fica resolvida já no primeiro vínculo; `diferenca`
+        diz quanto falta (positiva) ou sobra (negativa) e o excesso só avisa em
+        `avisos`. Só linha de saída e só despesa; entrada continua 1:1 (estorno).
+        Receita, transferência e acerto na linha respondem 409 até serem desfeitos;
+        um simples "motivo" é trocado pelo vínculo. 409 também se a despesa (ou a
+        parcela) já está ligada a outra linha. Disponível para quem declara
+        `conciliacao-multipla` em X-App-Suporta.
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [compra_id]
+              properties:
+                compra_id: { type: integer }
+                parcela: { type: integer, nullable: true, description: "Obrigatória se a despesa é parcelada." }
+      responses:
+        "200":
+          description: Linha com o resumo dos vínculos
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/ResumoVinculos"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "409":
+          description: Linha de outro tipo, ou despesa já ligada a outra linha
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
+
+  movimentos-bancarios-id-vinculos-compraId:
+    delete:
+      tags: [Importação de Extrato]
+      summary: Solta uma despesa da linha, sem apagá-la
+      description: Soltar a última devolve a linha a pendente.
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: compraId, in: path, required: true, schema: { type: integer } }
+        - { name: parcela, in: query, required: false, schema: { type: integer }, description: "Da parcela, se a despesa é parcelada." }
+      responses:
+        "200":
+          description: Resumo dos vínculos que restaram
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/ResumoVinculos"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+
+  movimentos-bancarios-id-despesas-para-vincular:
+    get:
+      tags: [Importação de Extrato]
+      summary: Despesas das casas da pessoa que ainda podem explicar parte da linha
+      description: >
+        Só para linha de saída (400 em entrada). Despesas em reais, ativas, em
+        todas as casas de que a pessoa faz parte, com ao menos uma parcela sem
+        vínculo com outra linha. Sem `busca`, só a janela de 60 dias em
+        torno da linha; com texto, as de nome parecido ou mesmo valor entram sem
+        limite de data e a janela só ordena. Até 30 itens.
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+        - { name: busca, in: query, required: false, schema: { type: string }, description: Trecho da descrição ou valor. }
+      responses:
+        "200":
+          description: Despesas candidatas
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    id: { type: integer, description: "Id da despesa (compra_id ao ligar)." }
+                    data: { type: string, format: date }
+                    descricao: { type: string, nullable: true }
+                    casa_nome: { type: string }
+                    categoria_nome: { type: string, nullable: true }
+                    valor: { type: number, description: "Total da despesa." }
+                    total_parcelas: { type: integer }
+                    parcelas_livres: { type: array, items: { type: integer }, description: "Parcelas ainda sem linha do banco." }
+                    parcela_sugerida: { type: integer, nullable: true, description: "A parcela que bate com a da linha, quando há." }
+                    dias_de_diferenca: { type: integer }
+                    valor_igual_a_diferenca: { type: boolean, description: "O valor ligável é igual ao que falta na linha; vem primeiro." }
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+
+  movimentos-bancarios-id-combinacoes-por-soma:
+    get:
+      tags: [Importação de Extrato]
+      summary: Pares e trios de despesas que somam o que falta na linha
+      description: >
+        Só para linha de saída (400 em entrada). Despesas em reais, ativas, das casas
+        da pessoa, da mesma conta da linha (ou sem conta), até 15 dias da data dela e
+        ainda sem vínculo, cuja soma é exatamente o que falta (valor da linha menos o
+        que já está ligado). Até 3 combinações, pares antes de trios. Só sugere; quem
+        liga é a pessoa, uma a uma, em POST /movimentos-bancarios/{id}/vinculos. Em
+        fatura, a linha "Parcela N" entra com a parcela N das compras parceladas.
+        Lista vazia se nada fecha, ou se a linha é receita, acerto ou transferência.
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200":
+          description: Combinações, possivelmente vazias
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    total: { type: number, description: "O que falta na linha; é a soma de cada combinação." }
+                    despesas:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          id: { type: integer, description: "compra_id ao ligar." }
+                          parcela: { type: integer, nullable: true, description: "Só nas parceladas." }
+                          descricao: { type: string, nullable: true }
+                          data: { type: string, format: date }
+                          valor: { type: number }
+                          casa_nome: { type: string }
+                          categoria_nome: { type: string, nullable: true }
+                          total_parcelas: { type: integer }
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+
   movimentos-bancarios-id-compras-para-estorno:
     get:
       tags: [Importação de Extrato]
@@ -629,6 +790,29 @@ schemas:
       valor: { type: number, description: "Com sinal: entradas positivas, saídas negativas." }
       descricao: { type: string }
       situacao: { type: string, description: "Linha sem efeito: pendente, transferencia, estorno ou outro." }
+  ResumoVinculos:
+    type: object
+    properties:
+      vinculos:
+        type: array
+        description: Despesas ligadas à linha, na ordem em que foram ligadas.
+        items:
+          type: object
+          properties:
+            compra_id: { type: integer }
+            parcela: { type: integer, nullable: true }
+            registro:
+              type: object
+              properties:
+                descricao: { type: string, nullable: true }
+                data: { type: string, format: date }
+                valor: { type: number, nullable: true, description: "A parcela ligada ou, à vista, o total." }
+                categoria_nome: { type: string, nullable: true }
+                casa_nome: { type: string }
+                total_parcelas: { type: integer, nullable: true }
+      total_ligado: { type: number, description: "Soma das despesas ligadas, em valor absoluto." }
+      diferenca: { type: number, description: "Valor da linha − total_ligado; negativa quando as despesas passam do extrato." }
+      avisos: { type: array, items: { type: string } }
   GrupoConferencia:
     type: object
     properties:
@@ -834,7 +1018,13 @@ schemas:
         description: >
           tipo compra (compra_id, parcela quando ligada a uma parcela, e
           registro com descrição, data, valor — o da parcela, se for o caso —,
-          categoria e total_parcelas), receita (receita_id e registro com
+          categoria e total_parcelas), compras (só para quem declara
+          `conciliacao-multipla` em X-App-Suporta: `vinculos`, a lista de
+          despesas ligadas à linha em ordem, cada uma com compra_id, parcela,
+          descricao, data, valor, categoria_nome, casa_nome e total_parcelas;
+          `total_ligado` e `diferenca`, em valores absolutos, sendo diferenca =
+          valor da linha − total ligado; sem a capability a linha vem como
+          `compra`, com a primeira despesa), receita (receita_id e registro com
           origem), acerto (pagamento_id e registro com casa_nome, de_nome,
           para_nome, valor e data), transferencia (transferencia_id e registro
           com sentido para ou de, outra_conta_nome — nulo sem acesso a ela —,
