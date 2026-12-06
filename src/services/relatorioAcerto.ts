@@ -1,35 +1,14 @@
 import { PoolClient } from 'pg';
-import PDFDocument from 'pdfkit';
 import pool from '../db';
 import { calcularAcerto, AcertoContas } from './acertoContas';
 import { temEstornoAtivo } from './estorno';
+import { montarPeriodo, type Periodo } from './relatorioAcertoPeriodo';
+export { gerarCsvRelatorio, gerarPdfRelatorio } from './relatorioAcertoArquivo';
 
 export type ParticipanteTotal = {
   pessoa_id?: number;
   nome?: string;
   desembolsado: number;
-};
-
-type ExportacaoRelatorio = {
-  nome_casa: string;
-  moeda: string;
-  confirmado_em: Date | string;
-  participantes: Array<{
-    nome: string;
-    devido: number;
-    desembolsado: number;
-    saldo: number;
-  }>;
-  despesas: Array<{
-    descricao: string;
-    valor: number;
-    nome_pessoa: string;
-  }>;
-  transferencias: Array<{
-    de_nome?: string;
-    para_nome?: string;
-    valor: number;
-  }>;
 };
 
 export type RateioEstornoInput = {
@@ -143,71 +122,6 @@ export function gerarAjustesEstorno(input: {
   return ajustes;
 }
 
-function csvCampo(valor: unknown): string {
-  const texto = String(valor ?? '');
-  return `"${texto.replace(/"/g, '""')}"`;
-}
-
-export function gerarCsvRelatorio(relatorio: ExportacaoRelatorio): string {
-  const linhas = [
-    ['tipo', 'casa', 'data', 'mes', 'pessoa', 'descricao', 'origem', 'destino', 'moeda', 'valor', 'status'],
-    ['resumo', relatorio.nome_casa, new Date(relatorio.confirmado_em).toISOString(), '', '', '', '', '', relatorio.moeda, '', 'confirmado'],
-    ...relatorio.participantes.map((participante) => [
-      'participante', relatorio.nome_casa, '', '', participante.nome, '', '', '', relatorio.moeda,
-      participante.saldo.toFixed(2), 'confirmado',
-    ]),
-    ...relatorio.despesas.map((despesa) => [
-      'despesa', relatorio.nome_casa, '', '', despesa.nome_pessoa, despesa.descricao, '', '', relatorio.moeda,
-      despesa.valor.toFixed(2), 'confirmado',
-    ]),
-    ...relatorio.transferencias.map((transferencia) => [
-      'transferencia', relatorio.nome_casa, '', '', '', '', transferencia.de_nome ?? '',
-      transferencia.para_nome ?? '', relatorio.moeda, transferencia.valor.toFixed(2), 'confirmado',
-    ]),
-  ];
-  return `${linhas.map((linha) => linha.map(csvCampo).join(',')).join('\r\n')}\r\n`;
-}
-
-export function gerarPdfRelatorio(relatorio: ExportacaoRelatorio): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    const documento = new PDFDocument({ margin: 48 });
-    const partes: Buffer[] = [];
-    documento.on('data', (parte: Buffer) => partes.push(parte));
-    documento.on('end', () => resolve(Buffer.concat(partes)));
-    documento.on('error', reject);
-
-    documento.fontSize(20).text('Relatório de acerto de contas');
-    documento.moveDown(0.5).fontSize(13).text(relatorio.nome_casa);
-    documento.fontSize(10).text(`Confirmado em: ${new Date(relatorio.confirmado_em).toISOString()}`);
-    documento.text(`Moeda: ${relatorio.moeda}`);
-    documento.moveDown();
-
-    documento.fontSize(14).text('Participantes');
-    documento.fontSize(10);
-    for (const participante of relatorio.participantes) {
-      documento.text(
-        `${participante.nome}: devido ${participante.devido.toFixed(2)} | ` +
-        `desembolsado ${participante.desembolsado.toFixed(2)} | saldo ${participante.saldo.toFixed(2)}`
-      );
-    }
-
-    documento.moveDown().fontSize(14).text('Despesas');
-    documento.fontSize(10);
-    for (const despesa of relatorio.despesas) {
-      documento.text(`${despesa.descricao} — ${despesa.nome_pessoa} — ${despesa.valor.toFixed(2)}`);
-    }
-
-    documento.moveDown().fontSize(14).text('Transferências');
-    documento.fontSize(10);
-    for (const transferencia of relatorio.transferencias) {
-      documento.text(
-        `${transferencia.de_nome ?? ''} → ${transferencia.para_nome ?? ''} — ${transferencia.valor.toFixed(2)}`
-      );
-    }
-    documento.end();
-  });
-}
-
 export type AcertoRelatorioResumo = {
   id: number;
   casa_id: number;
@@ -217,9 +131,13 @@ export type AcertoRelatorioResumo = {
   nome_casa: string;
   total: number;
   nome_arquivo_base: string;
+  /** Só na lista: despesas que entraram neste acerto e a data do anterior. */
+  total_periodo?: number;
+  anterior_em?: Date | null;
 };
 
 export type AcertoRelatorio = AcertoRelatorioResumo & {
+  periodo: Periodo;
   participantes: Array<{
     pessoa_id: number;
     nome: string;
@@ -550,7 +468,13 @@ export async function listarAcertos(casaId: number): Promise<AcertoRelatorioResu
      ORDER BY a.confirmado_em DESC, a.id DESC`,
     [casaId]
   );
-  return rows.map((row) => ({ ...row, total: Number(row.total) }));
+  // vêm do mais novo para o mais antigo: o anterior de cada um é o seguinte
+  return rows.map((row, i) => ({
+    ...row,
+    total: Number(row.total),
+    total_periodo: (Math.round(Number(row.total) * 100) - Math.round(Number(rows[i + 1]?.total ?? 0) * 100)) / 100,
+    anterior_em: rows[i + 1]?.confirmado_em ?? null,
+  }));
 }
 
 export async function obterAcerto(casaId: number, acertoId: number): Promise<AcertoRelatorio> {
@@ -566,7 +490,26 @@ export async function obterAcerto(casaId: number, acertoId: number): Promise<Ace
   );
   if (acertoRows.length === 0) throw Object.assign(new Error('Acerto não encontrado'), { status: 404 });
 
-  const [participantes, meses, despesas, transferencias, eventos] = await Promise.all([
+  const [foto, anterior, eventos] = await Promise.all([
+    lerFotografia(acertoId),
+    acertoAnterior(casaId, acertoId),
+    pool.query(
+      `SELECT tipo, pessoa_id, created_at, metadados
+       FROM acerto_eventos WHERE acerto_id = $1 ORDER BY created_at, id`,
+      [acertoId]
+    ),
+  ]);
+  return {
+    ...acertoRows[0],
+    total: Number(acertoRows[0].total),
+    ...foto,
+    periodo: montarPeriodo(foto, anterior.acerto, anterior.jaAcertados),
+    eventos: eventos.rows,
+  };
+}
+
+async function lerFotografia(acertoId: number) {
+  const [participantes, meses, despesas, transferencias] = await Promise.all([
     pool.query(
       `SELECT pessoa_id, nome_snapshot AS nome, devido, desembolsado,
               pagamentos_enviados, pagamentos_recebidos, saldo
@@ -579,43 +522,43 @@ export async function obterAcerto(casaId: number, acertoId: number): Promise<Ace
       [acertoId]
     ),
     pool.query(
-      `SELECT descricao_snapshot AS descricao, data::text AS data, competencia,
+      `SELECT origem_id, descricao_snapshot AS descricao, data::text AS data, competencia,
               valor, pessoa_id, nome_pessoa_snapshot AS nome_pessoa,
               categoria_nome_snapshot AS categoria_nome, modo_acerto
        FROM acerto_despesas WHERE acerto_id = $1 ORDER BY data, id`,
       [acertoId]
     ),
     pool.query(
-      `SELECT de_pessoa_id, de_nome_snapshot AS de_nome, para_pessoa_id,
+      `SELECT origem_pagamento_id, de_pessoa_id, de_nome_snapshot AS de_nome, para_pessoa_id,
               para_nome_snapshot AS para_nome, valor, data::text AS data, observacao, tipo
        FROM acerto_transferencias WHERE acerto_id = $1 ORDER BY data, id`,
       [acertoId]
     ),
-    pool.query(
-      `SELECT tipo, pessoa_id, created_at, metadados
-       FROM acerto_eventos WHERE acerto_id = $1 ORDER BY created_at, id`,
-      [acertoId]
-    ),
   ]);
+  const numeros = (row: any, campos: string[]) => ({ ...row, ...Object.fromEntries(campos.map((c) => [c, Number(row[c])])) });
   return {
-    ...acertoRows[0],
-    total: Number(acertoRows[0].total),
-    participantes: participantes.rows.map((row) => ({
-      ...row,
-      devido: Number(row.devido),
-      desembolsado: Number(row.desembolsado),
-      pagamentos_enviados: Number(row.pagamentos_enviados),
-      pagamentos_recebidos: Number(row.pagamentos_recebidos),
-      saldo: Number(row.saldo),
-    })),
-    meses: meses.rows.map((row) => ({
-      ...row,
-      devido: Number(row.devido),
-      desembolsado: Number(row.desembolsado),
-      acerto: Number(row.acerto),
-    })),
-    despesas: despesas.rows.map((row) => ({ ...row, valor: Number(row.valor) })),
-    transferencias: transferencias.rows.map((row) => ({ ...row, valor: Number(row.valor) })),
-    eventos: eventos.rows,
+    participantes: participantes.rows.map((r) => numeros(r, ['devido', 'desembolsado', 'pagamentos_enviados', 'pagamentos_recebidos', 'saldo'])),
+    meses: meses.rows.map((r) => numeros(r, ['devido', 'desembolsado', 'acerto'])),
+    despesas: despesas.rows.map((r) => numeros(r, ['valor'])),
+    transferencias: transferencias.rows.map((r) => numeros(r, ['valor'])),
+  };
+}
+
+/** O acerto confirmado antes deste na casa e tudo o que já tinha entrado em algum. */
+async function acertoAnterior(casaId: number, acertoId: number) {
+  const antes = `SELECT a.id, a.confirmado_em FROM acertos a, acertos este
+                  WHERE este.id = $2 AND a.casa_id = $1 AND (a.confirmado_em, a.id) < (este.confirmado_em, este.id)`;
+  const [ultimo, despesas, pagamentos] = await Promise.all([
+    pool.query(`${antes} ORDER BY a.confirmado_em DESC, a.id DESC LIMIT 1`, [casaId, acertoId]),
+    pool.query(`SELECT DISTINCT d.origem_id AS id FROM acerto_despesas d JOIN (${antes}) x ON x.id = d.acerto_id`, [casaId, acertoId]),
+    pool.query(`SELECT DISTINCT t.origem_pagamento_id AS id FROM acerto_transferencias t JOIN (${antes}) x ON x.id = t.acerto_id`, [casaId, acertoId]),
+  ]);
+  const linha = ultimo.rows[0];
+  return {
+    acerto: linha ? { id: linha.id as number, confirmado_em: linha.confirmado_em as Date, ...(await lerFotografia(linha.id)) } : null,
+    jaAcertados: {
+      despesas: new Set<number>(despesas.rows.map((r) => r.id)),
+      pagamentos: new Set<number>(pagamentos.rows.map((r) => r.id)),
+    },
   };
 }

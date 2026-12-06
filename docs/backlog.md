@@ -5,9 +5,14 @@
 
 ## Entregue recentemente
 
-- 🟡 **Transferências: pares, casos difíceis e repasse entre pessoas** (2026-12-05, contrato
-  3.32.0, **fora de PROD**; migrations `1785300000028` a `…030`) — a 028 em `develop`; 029 e 030
-  em commits locais. Plano no workspace: `docs/planos/estorno-e-transferencias.md`.
+- 🟡 **Comprovante é de quem enviou, envio por grupo e CPF fora da importação** (2026-12-05,
+  contrato 3.34.0, **fora de PROD**; migration `1785300000031` e, depois dela,
+  `mascararCpfImportado --aplicar`).
+- 🟡 **Relatório de acerto por período** (2026-12-05, contrato 3.33.0, **fora de PROD**, sem
+  migration) — cada acerto confirmado mostra as contas do seu período; `docs/acerto-contas.md`.
+- ✅ **Transferências: pares, casos difíceis e repasse entre pessoas** (em PROD em 2026-12-05,
+  contrato 3.32.0, migrations `1785300000028` a `…030`). Plano no workspace:
+  `docs/planos/estorno-e-transferencias.md`.
 - ✅ **Estorno, conferência de saldo, pagamento de acerto no extrato, transferência entre contas e
   repasse num passo** (em PROD em 2026-12-04, contrato 3.29.0, migrations `…021` a `…027`).
 - ✅ **Leitores novos** (inclui a fatura do cartão Nubank em CSV e PDF), "quem paga" por despesa,

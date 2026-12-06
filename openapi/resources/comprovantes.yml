@@ -90,6 +90,63 @@ paths:
         "503":
           $ref: "#/responses/ComprovantesIndisponiveis"
 
+  comprovantes-meus:
+    get:
+      tags: [Comprovantes]
+      summary: Tudo o que a pessoa enviou, de todas as casas
+      description: >
+        Arquivados inclusive; o que foi apagado para sempre não. Das casas de
+        onde saiu vêm o arquivo, o nome da casa e o que está na própria nota;
+        compra_id e os dados da despesa vêm nulos. Cada item traz casa_nome,
+        sou_membro, despesa_descricao e despesa_data.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Os comprovantes
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/schemas/Comprovante"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "503":
+          $ref: "#/responses/ComprovantesIndisponiveis"
+
+  comprovantes-meus-exportacao:
+    get:
+      tags: [Comprovantes]
+      summary: ZIP com tudo o que a pessoa enviou
+      description: >
+        Mesmo formato do pacote por casa, com a coluna Casa no índice. Sem
+        período; casa_id restringe a uma casa. Casa de onde a pessoa saiu vem
+        sem os dados da despesa. Mesmos limites (413).
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: casa_id
+          in: query
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: O pacote
+          content:
+            application/zip:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "413":
+          description: Passa do limite do pacote
+        "503":
+          $ref: "#/responses/ComprovantesIndisponiveis"
+
   comprovantes-exportacao:
     get:
       tags: [Comprovantes]
@@ -359,11 +416,16 @@ paths:
           description: >
             `leitura` é true quando o ambiente lê notas e o e-mail do login está
             liberado (AZURE_DI_LIBERADOS ou grupo do painel de administradora).
+            `envio` é true quando o e-mail do login está num grupo com o envio de
+            comprovantes ligado; sem isso, POST /comprovantes responde 403
+            envio_nao_liberado.
           content:
             application/json:
               schema:
                 type: object
                 properties:
+                  envio:
+                    type: boolean
                   leitura:
                     type: boolean
         "401":
@@ -506,7 +568,10 @@ schemas:
             format: date-time
           pode_editar:
             type: boolean
-            description: Verdadeiro se quem pediu enviou o comprovante ou é admin da casa.
+            description: Verdadeiro se quem pediu enviou o comprovante ou é admin da casa, e está na casa.
+          pode_apagar:
+            type: boolean
+            description: Apagar para sempre é só de quem enviou, mesmo fora da casa.
 
   ComprovanteEnviado:
     type: object

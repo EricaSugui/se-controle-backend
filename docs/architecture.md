@@ -198,6 +198,23 @@ Confirmar (rota `/repasses` ou ligar a linha do extrato dela) preenche a conta.
 Contestar não reverte nada. "Quita o acerto" cria o pagamento no acerto na
 confirmação, e desfazer o remove.
 
+## Comprovante é de quem enviou (contrato 3.34.0)
+
+- Quem sai da casa continua vendo, baixando, tornando privado e apagando o que
+  enviou (`GET /comprovantes/meus` e `/meus/exportacao`), sem os dados da
+  despesa. Ligar, editar, arquivar e ler a nota pedem estar na casa.
+- Apagar para sempre é só de quem enviou (e da rotina de retenção). O admin da
+  casa arquiva o que é visível para ele.
+- Enviar exige grupo com o recurso `envio_comprovante` (migration
+  `1785300000031`, que já o liga no grupo VIP). Só o envio é restrito.
+
+## CPF na importação
+
+`services/extrato/cpf.ts`: CPF válido no texto do banco vira X, dígito a
+dígito, antes de montar as chaves (`atribuirChaves`). O tamanho não muda, para
+a chave cortar no mesmo ponto. O que foi importado antes passa por
+`src/scripts/mascararCpfImportado.ts` (só conta sem `--aplicar`).
+
 ## Testes e desenvolvimento
 
 - **TDD é a prática preferencial para código novo e mudanças relevantes**:

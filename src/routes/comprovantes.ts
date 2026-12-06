@@ -11,6 +11,7 @@ import { autenticar } from '../middleware/auth';
 import { armazenamentoS3, configurado } from '../services/comprovantes/armazenamento';
 import { ErroLeitura, leitorDoAmbiente } from '../services/comprovantes/leitura/azure';
 import { leituraLiberada } from '../services/comprovantes/leitura/liberados';
+import { envioLiberado } from '../services/comprovantes/envioLiberado';
 import { registrarUso } from '../services/painel/grupos';
 import { TAMANHO_MAXIMO_COMPROVANTE } from '../services/comprovantes/arquivo';
 import { nomeDoPacote } from '../services/comprovantes/exportacao';
@@ -30,7 +31,9 @@ import {
   lerSugestao,
   lerNota,
   listar,
+  listarMeus,
   obter,
+  prepararExportacaoDosMeus,
   preferenciaDeVisibilidade,
   prepararExportacao,
   sugerirDespesas,
@@ -70,6 +73,10 @@ router.use(autenticar, exigirArmazenamento);
 router.post('/', async (req, res, next) => {
   try {
     const pessoaId = (req as any).usuario.id;
+    // só o envio é restrito: quem já enviou continua vendo, baixando e apagando
+    if (!(await envioLiberado(pool, (req as any).emailDoLogin))) {
+      return res.status(403).json({ erro: 'O envio de comprovantes ainda não está liberado para a sua conta', codigo: 'envio_nao_liberado' });
+    }
     const corpo = req.body ?? {};
     if (!Number.isInteger(corpo.casa_id) || typeof corpo.conteudo_base64 !== 'string') {
       return res.status(400).json({ erro: 'casa_id e conteudo_base64 são obrigatórios' });
@@ -168,10 +175,39 @@ router.get('/exportacao', async (req, res, next) => {
   }
 });
 
+// Tudo o que a pessoa enviou, inclusive em casas de onde saiu. Antes de GET /:id.
+router.get('/meus', async (req, res, next) => {
+  try {
+    res.json(await listarMeus(pool, (req as any).usuario.id));
+  } catch (err) {
+    tratar(err, res, next);
+  }
+});
+
+// ZIP com tudo o que a pessoa enviou; ?casa_id= para uma casa só
+router.get('/meus/exportacao', async (req, res, next) => {
+  try {
+    const casaId = req.query.casa_id === undefined ? undefined : lerId(req.query.casa_id);
+    if (casaId === null) return res.status(400).json({ erro: 'casa_id inválido' });
+    const linhas = await prepararExportacaoDosMeus(pool, (req as any).usuario.id, casaId);
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', 'attachment; filename="meus-comprovantes.zip"');
+    res.setHeader('Cache-Control', 'no-store');
+    await escreverPacote(linhas, armazenamentoS3, res);
+  } catch (err) {
+    if (res.headersSent) return void res.destroy(err as Error);
+    tratar(err, res, next);
+  }
+});
+
 // O que este ambiente oferece, para o app não mostrar o que não funciona. Precisa vir antes de GET /:id.
 router.get('/recursos', async (req, res, next) => {
   try {
-    res.json({ leitura: leitorDoAmbiente() !== null && (await leituraLiberada(pool, (req as any).emailDoLogin)) });
+    const email = (req as any).emailDoLogin;
+    res.json({
+      envio: await envioLiberado(pool, email),
+      leitura: leitorDoAmbiente() !== null && (await leituraLiberada(pool, email)),
+    });
   } catch (err) {
     next(err);
   }
@@ -252,7 +288,7 @@ router.delete('/:id/leitura', async (req, res, next) => {
   }
 });
 
-// Apagar o arquivo para sempre (e os dados lidos da nota). Quem enviou ou admin da casa.
+// Apagar o arquivo para sempre (e os dados lidos da nota). Só quem enviou.
 // Diferente de DELETE /:id, que só tira da lista e guarda o arquivo.
 router.delete('/:id/definitivo', async (req, res, next) => {
   try {
