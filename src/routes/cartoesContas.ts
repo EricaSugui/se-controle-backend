@@ -1,3 +1,5 @@
+import { clienteSuportaContaComMoeda, contaTemLancamentos, moedaDaConta } from '../services/moedaDaConta';
+import { ehMoedaDaCasa, MOEDAS_DA_CASA } from '../services/moedaDaCasa';
 import { Router } from 'express';
 import pool from '../db';
 import { autenticar } from '../middleware/auth';
@@ -18,10 +20,25 @@ function ehDataValida(valor: unknown): valor is string {
 
 const presente = (valor: unknown) => valor !== undefined && valor !== null;
 
+// A conta que paga a fatura opera na mesma moeda do cartão.
+async function erroContasDeMoedasDiferentesPorMoeda(contaDebitoId: unknown, moedaDoCartao: string): Promise<string | null> {
+  const moedaDaPagadora = await moedaDaConta(pool, Number(contaDebitoId));
+  if (moedaDaPagadora == null || moedaDaPagadora === moedaDoCartao) return null;
+  return `a conta que paga a fatura opera em ${moedaDaPagadora} e o cartão em ${moedaDoCartao}`;
+}
+
+// Moeda pedida: sem a capacidade (app antigo) a conta é sempre em reais.
+function lerMoedaDaConta(req: any, atual: string | null): string | { erro: string } {
+  const pedida = req.body?.moeda;
+  if (pedida === undefined || pedida === null || !clienteSuportaContaComMoeda(req)) return atual ?? 'BRL';
+  if (!ehMoedaDaCasa(pedida)) return { erro: `moeda deve ser uma de: ${MOEDAS_DA_CASA.join(', ')}` };
+  return pedida;
+}
+
 // Regras entre colunas/linhas por tipo — na camada de app (CHECKs de SQL não
 // cruzam linhas): crédito tem fatura/limite/conta que paga; conta
 // (débito/aplicação) tem saldo_base e não tem nada de fatura.
-async function validarCamposCartaoConta(body: any): Promise<string | null> {
+async function validarCamposCartaoConta(body: any, moeda: string = 'BRL'): Promise<string | null> {
   const { tipo, titular_id, limite, dia_fechamento, dia_vencimento, saldo_base, saldo_base_data, conta_debito_id } = body;
 
   if (!TIPOS.includes(tipo)) return "tipo deve ser 'credito', 'debito' ou 'aplicacao'";
@@ -36,6 +53,8 @@ async function validarCamposCartaoConta(body: any): Promise<string | null> {
       if (rows.length === 0) return 'conta_debito_id inválido';
       if (rows[0].tipo === 'credito') return 'conta_debito_id deve apontar para uma conta (débito/aplicação), não para outro cartão de crédito';
       if (rows[0].titular_id !== Number(titular_id)) return 'a conta que paga a fatura deve pertencer ao mesmo titular do cartão';
+      const erroMoeda = await erroContasDeMoedasDiferentesPorMoeda(conta_debito_id, moeda);
+      if (erroMoeda) return erroMoeda;
     }
   } else {
     for (const [campo, valor] of [['limite', limite], ['dia_fechamento', dia_fechamento], ['dia_vencimento', dia_vencimento], ['conta_debito_id', conta_debito_id]] as const) {
@@ -75,6 +94,9 @@ router.get('/', autenticar, async (req, res, next) => {
          ))
     `;
 
+    // app antigo não sabe mostrar valor em outra moeda: só vê as contas em reais
+    if (!clienteSuportaContaComMoeda(req)) query += " AND cc.moeda = 'BRL'";
+
     if (ativo !== undefined) {
       params.push(ativo === 'true');
       query += ` AND cc.ativo = $${params.length}`;
@@ -98,7 +120,10 @@ router.post('/', autenticar, async (req, res, next) => {
       return res.status(400).json({ erro: 'titular_id é obrigatório' });
     }
 
-    const erroCampos = await validarCamposCartaoConta(req.body);
+    const moedaNova = lerMoedaDaConta(req, null);
+    if (typeof moedaNova === 'object') return res.status(400).json({ erro: moedaNova.erro });
+
+    const erroCampos = await validarCamposCartaoConta(req.body, moedaNova);
     if (erroCampos) return res.status(400).json({ erro: erroCampos });
 
     if (Number(titular_id) !== pessoaId) {
@@ -134,9 +159,9 @@ router.post('/', autenticar, async (req, res, next) => {
     try {
       await client.query('BEGIN');
       const { rows } = await client.query(
-        `INSERT INTO cartoes_contas (nome, tipo, titular_id, limite, dia_fechamento, dia_vencimento, saldo_base, saldo_base_data, conta_debito_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *`,
-        [nome, tipo, titular_id, orNull(limite), orNull(dia_fechamento), orNull(dia_vencimento), orNull(saldo_base), orNull(saldo_base_data), orNull(conta_debito_id)]
+        `INSERT INTO cartoes_contas (nome, tipo, titular_id, limite, dia_fechamento, dia_vencimento, saldo_base, saldo_base_data, conta_debito_id, moeda)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING *`,
+        [nome, tipo, titular_id, orNull(limite), orNull(dia_fechamento), orNull(dia_vencimento), orNull(saldo_base), orNull(saldo_base_data), orNull(conta_debito_id), moedaNova]
       );
       await gravarGestores(client, rows[0].id, idsGestores, pessoaId);
       await client.query('COMMIT');
@@ -261,7 +286,18 @@ router.put('/:id', autenticar, async (req, res, next) => {
       if (erroGestores) return res.status(400).json({ erro: erroGestores });
     }
 
-    const erroCampos = await validarCamposCartaoConta(req.body);
+    const moedaAtual = await moedaDaConta(pool, req.params.id);
+    const moedaNova = lerMoedaDaConta(req, moedaAtual);
+    if (typeof moedaNova === 'object') return res.status(400).json({ erro: moedaNova.erro });
+    if (moedaNova !== moedaAtual) {
+      if (await contaTemLancamentos(pool, Number(req.params.id))) {
+        return res.status(400).json({ erro: 'a moeda da conta não muda depois que ela tem lançamentos' });
+      }
+      const { rows: pagas } = await pool.query('SELECT 1 FROM cartoes_contas WHERE conta_debito_id = $1 LIMIT 1', [req.params.id]);
+      if (pagas.length > 0) return res.status(400).json({ erro: 'a conta paga a fatura de cartões; a moeda dela não muda' });
+    }
+
+    const erroCampos = await validarCamposCartaoConta(req.body, moedaNova);
     if (erroCampos) return res.status(400).json({ erro: erroCampos });
 
     // não deixa uma conta virar crédito enquanto houver cartões cuja fatura
@@ -285,9 +321,9 @@ router.put('/:id', autenticar, async (req, res, next) => {
       const { rows } = await client.query(
         `UPDATE cartoes_contas
          SET nome = $1, tipo = $2, titular_id = $3, limite = $4, dia_fechamento = $5, dia_vencimento = $6,
-             saldo_base = $7, saldo_base_data = $8, conta_debito_id = $9
-         WHERE id = $10 RETURNING *`,
-        [nome, tipo, titular_id, orNull(limite), orNull(dia_fechamento), orNull(dia_vencimento), orNull(saldo_base), orNull(saldo_base_data), orNull(conta_debito_id), req.params.id]
+             saldo_base = $7, saldo_base_data = $8, conta_debito_id = $9, moeda = $10
+         WHERE id = $11 RETURNING *`,
+        [nome, tipo, titular_id, orNull(limite), orNull(dia_fechamento), orNull(dia_vencimento), orNull(saldo_base), orNull(saldo_base_data), orNull(conta_debito_id), moedaNova, req.params.id]
       );
       if (gestores !== null) await gravarGestores(client, rows[0].id, gestores, pessoaId);
       // quem virou titular não precisa constar entre quem gerencia
@@ -336,6 +372,7 @@ router.get('/:id/conferencia-saldo', autenticar, async (req, res, next) => {
     const acesso = await acessoConta(pool, usuario.id, contaId);
     if (!acesso) return res.status(404).json({ erro: 'Conta não encontrada' });
     if (acesso.conta.tipo === 'credito') return res.status(400).json({ erro: 'Cartão de crédito não tem saldo para conferir.' });
+    if (acesso.conta.moeda !== 'BRL') return res.status(400).json({ erro: 'A conferência de saldo ainda não vale para conta em outra moeda.' });
 
     const { data, saldo } = req.query;
     const hoje = hojeNoFuso(usuario.fuso_horario);
@@ -358,6 +395,7 @@ async function corrigirNaConta(req: any, res: any, next: any, fazer: (db: any, p
     const acesso = await acessoConta(pool, pessoaId, contaId);
     if (!acesso) return res.status(404).json({ erro: 'Conta não encontrada' });
     if (acesso.conta.tipo === 'credito') return res.status(400).json({ erro: 'Cartão de crédito não tem saldo de partida.' });
+    if (acesso.conta.moeda !== 'BRL') return res.status(400).json({ erro: 'A correção de saldo ainda não vale para conta em outra moeda.' });
 
     const client = await pool.connect();
     try {

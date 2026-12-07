@@ -47,7 +47,7 @@ const OFX = `OFXHEADER:100
 const base64 = (t: string) => Buffer.from(t, 'utf-8').toString('base64');
 
 const conta = (extra: Record<string, unknown> = {}) => ({
-  rows: [{ id: 3, nome: 'Itaú', tipo: 'debito', titular_id: 7, ativo: true, gerencia: false, ...extra }],
+  rows: [{ id: 3, nome: 'Itaú', tipo: 'debito', titular_id: 7, ativo: true, moeda: 'BRL', gerencia: false, ...extra }],
 });
 
 describe('POST /importacoes-extrato', () => {

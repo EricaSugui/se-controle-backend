@@ -56,6 +56,9 @@ router.post('/', autenticar, async (req, res, next) => {
       return res.status(400).json({ erro: 'Por enquanto, só dá para importar extrato de conta corrente e fatura de cartão.' });
     }
     if (!acesso.conta.ativo) return res.status(400).json({ erro: 'Esta conta está desativada.' });
+    if (acesso.conta.moeda !== 'BRL') {
+      return res.status(400).json({ erro: `Por enquanto, só dá para importar extrato de conta em reais (esta opera em ${acesso.conta.moeda}).` });
+    }
 
     let lido;
     try {

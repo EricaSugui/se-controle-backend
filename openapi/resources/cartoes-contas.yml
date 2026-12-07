@@ -12,6 +12,8 @@ paths:
         Privado por padrão — compartilhar uma casa com o titular não é
         suficiente por si só. Cada item inclui `pode_editar` (titular ou quem
         gerencia), `papel` e `gestores`.
+
+        Sem `conta-com-moeda` em `X-App-Suporta`, só as contas em reais (BRL).
       security:
         - bearerAuth: []
       parameters:
@@ -273,6 +275,18 @@ schemas:
         type: string
         enum: [credito, debito, aplicacao]
         example: credito
+      moeda:
+        type: string
+        enum: [BRL, USD, EUR, GBP, JPY]
+        default: BRL
+        description: >
+          Moeda em que a conta opera; as despesas e receitas ligadas a ela têm
+          de ser de uma casa na mesma moeda, e o cartão paga a fatura com conta
+          da mesma moeda. Só vale com `conta-com-moeda` em `X-App-Suporta`:
+          sem ele, a conta é criada em BRL e a moeda existente se mantém. Não
+          muda depois que a conta tem lançamentos, e não vale para conferência
+          de saldo nem importação de extrato (400) em outra moeda.
+        example: BRL
       titular_id:
         type: integer
         description: Obrigatório — dono do instrumento (e da fatura/saldo).

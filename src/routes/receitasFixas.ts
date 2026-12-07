@@ -1,3 +1,4 @@
+import { erroContaDeOutraMoeda, erroContaDoContrato } from '../services/moedaDaConta';
 import { Router } from 'express';
 import pool from '../db';
 import { autenticar } from '../middleware/auth';
@@ -178,7 +179,7 @@ router.post('/', autenticar, async (req, res, next) => {
       return res.status(400).json({ erro: 'origem_id inválido' });
     }
 
-    const erroConta = await validarContaDestino(conta_destino_id);
+    const erroConta = (await validarContaDestino(conta_destino_id)) ?? (await erroContaDeOutraMoeda(pool, conta_destino_id, casa_id));
     if (erroConta) return res.status(400).json({ erro: erroConta });
 
     if (!(await autorizarEscrita(pessoaId, casa_id ?? null, pessoa_id ?? null))) {
@@ -245,7 +246,7 @@ router.put('/:id', autenticar, async (req, res, next) => {
       return res.status(400).json({ erro: 'origem_id inválido' });
     }
 
-    const erroConta = await validarContaDestino(conta_destino_id);
+    const erroConta = (await validarContaDestino(conta_destino_id)) ?? (await erroContaDoContrato(pool, 'receitas_fixas', req.params.id, conta_destino_id));
     if (erroConta) return res.status(400).json({ erro: erroConta });
 
     // outra moeda: omitido mantém (PUT de app antigo); null limpa

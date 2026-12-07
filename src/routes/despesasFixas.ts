@@ -1,3 +1,4 @@
+import { erroContaDeOutraMoeda, erroContaDoContrato } from '../services/moedaDaConta';
 import { Router } from 'express';
 import pool from '../db';
 import { autenticar } from '../middleware/auth';
@@ -178,6 +179,10 @@ router.post('/', autenticar, async (req, res, next) => {
     if (!(await cartaoContaExiste(cartao_conta_padrao_id))) {
       return res.status(400).json({ erro: 'cartao_conta_padrao_id inválido' });
     }
+    {
+      const erroMoeda = await erroContaDeOutraMoeda(pool, cartao_conta_padrao_id, casa_id);
+      if (erroMoeda) return res.status(400).json({ erro: erroMoeda });
+    }
 
     // outra moeda (P2b): valor_referencia em reais vira estimativa
     const moeda = lerMoedaOriginalContrato(req.body);
@@ -245,6 +250,10 @@ router.put('/:id', autenticar, async (req, res, next) => {
 
     if (!(await cartaoContaExiste(cartao_conta_padrao_id))) {
       return res.status(400).json({ erro: 'cartao_conta_padrao_id inválido' });
+    }
+    {
+      const erroMoeda = await erroContaDoContrato(pool, 'despesas_fixas', req.params.id, cartao_conta_padrao_id);
+      if (erroMoeda) return res.status(400).json({ erro: erroMoeda });
     }
 
     // outra moeda: omitido mantém (PUT de app antigo); null limpa

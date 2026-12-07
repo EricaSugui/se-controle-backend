@@ -1,3 +1,4 @@
+import { erroContaDeOutraMoeda } from '../services/moedaDaConta';
 import { Router } from 'express';
 import pool from '../db';
 import { autenticar } from '../middleware/auth';
@@ -47,6 +48,11 @@ router.post('/', autenticar, async (req, res, next) => {
       return res.status(400).json({ erro: 'compartilha_saldo deve ser um booleano' });
     }
 
+    if (compartilhado === true) {
+      const erroMoeda = await erroContaDeOutraMoeda(pool, cartaoId, casa_id);
+      if (erroMoeda) return res.status(400).json({ erro: erroMoeda });
+    }
+
     const { rows } = await pool.query(
       `INSERT INTO cartao_casa_visibilidade (cartao_id, casa_id, compartilhado, compartilha_saldo) VALUES ($1, $2, $3, $4) RETURNING *`,
       [cartaoId, casa_id, compartilhado === true, compartilha_saldo === true]
@@ -75,6 +81,11 @@ router.patch('/:casaId', autenticar, async (req, res, next) => {
     }
     if (compartilha_saldo !== undefined && typeof compartilha_saldo !== 'boolean') {
       return res.status(400).json({ erro: 'compartilha_saldo deve ser um booleano' });
+    }
+
+    if (compartilhado === true) {
+      const erroMoeda = await erroContaDeOutraMoeda(pool, cartaoId, req.params.casaId);
+      if (erroMoeda) return res.status(400).json({ erro: erroMoeda });
     }
 
     // omitido mantém o valor atual — os dois consentimentos são independentes

@@ -4,13 +4,13 @@
 type Consulta = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
 
 export type AcessoConta = {
-  conta: { id: number; nome: string; tipo: string; titular_id: number | null; ativo: boolean };
+  conta: { id: number; nome: string; tipo: string; titular_id: number | null; ativo: boolean; moeda: string };
   papel: 'titular' | 'gestor';
 };
 
 export async function acessoConta(db: Consulta, pessoaId: number, cartaoContaId: number): Promise<AcessoConta | null> {
   const { rows } = await db.query(
-    `SELECT cc.id, cc.nome, cc.tipo, cc.titular_id, cc.ativo,
+    `SELECT cc.id, cc.nome, cc.tipo, cc.titular_id, cc.ativo, cc.moeda,
             EXISTS (
               SELECT 1 FROM cartao_conta_gestores g
               WHERE g.cartao_conta_id = cc.id AND g.pessoa_id = $2
