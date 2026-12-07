@@ -71,3 +71,17 @@ export function resumirVinculos(valorDaLinha: number, vinculos: Vinculo[]) {
   const total = vinculos.reduce((soma, v) => soma + Math.abs(centavos(v.registro.valor ?? 0)), 0);
   return { total_ligado: total / 100, diferenca: (Math.abs(centavos(valorDaLinha)) - total) / 100 };
 }
+
+// Trechos de SQL para perguntar à tabela de vínculos o que antes se lia das colunas
+// compra_id e compra_parcela da linha (removidas pela migration 033).
+/** A linha tem ao menos uma despesa ligada. */
+export const temDespesaSql = (alias: string) =>
+  `EXISTS (SELECT 1 FROM movimento_compras mc_ WHERE mc_.movimento_id = ${alias}.id)`;
+/** A linha não tem despesa ligada. */
+export const semDespesaSql = (alias: string) =>
+  `NOT EXISTS (SELECT 1 FROM movimento_compras mc_ WHERE mc_.movimento_id = ${alias}.id)`;
+/** A primeira despesa ligada (a de menor ordem), para quem só conhece uma por linha. */
+export const primeiraCompraSql = (alias: string) =>
+  `(SELECT mc_.compra_id FROM movimento_compras mc_ WHERE mc_.movimento_id = ${alias}.id ORDER BY mc_.ordem LIMIT 1)`;
+export const primeiraParcelaSql = (alias: string) =>
+  `(SELECT mc_.compra_parcela FROM movimento_compras mc_ WHERE mc_.movimento_id = ${alias}.id ORDER BY mc_.ordem LIMIT 1)`;

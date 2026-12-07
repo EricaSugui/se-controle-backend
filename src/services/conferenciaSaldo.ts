@@ -166,8 +166,8 @@ type Linha = {
   c: number;
   descricao: string;
   acao: string | null;
-  compraId: number | null;
-  compraParcela: number | null;
+  // as despesas ligadas à linha (P6: pode ser mais de uma)
+  compras: { id: number; parcela: number | null }[];
   receitaId: number | null;
   motivo: string | null;
   deAcerto: boolean;
@@ -181,10 +181,13 @@ async function linhasDaConta(db: Consulta, contaId: number, de: string, ate: str
   const transferencias = lancamentos.filter((l) => l.tipo === 'transferencia').map((l) => l.id);
   const { rows } = await db.query(
     `SELECT id, data_lancamento::text AS data, valor, COALESCE(contraparte, descricao) AS descricao, descricao AS texto,
-            acao, compra_id, compra_parcela, receita_id, motivo_sem_lancamento, acerto_pagamento_id, transferencia_id
+            acao,
+            (SELECT COALESCE(json_agg(json_build_object('id', mc.compra_id, 'parcela', mc.compra_parcela) ORDER BY mc.ordem), '[]')
+               FROM movimento_compras mc WHERE mc.movimento_id = movimentos_bancarios.id) AS compras,
+            receita_id, motivo_sem_lancamento, acerto_pagamento_id, transferencia_id
        FROM movimentos_bancarios
       WHERE cartao_conta_id = $1
-        AND ((data_lancamento > $2 AND data_lancamento <= $3) OR compra_id = ANY($4::int[]) OR receita_id = ANY($5::int[]) OR transferencia_id = ANY($6::int[]))
+        AND ((data_lancamento > $2 AND data_lancamento <= $3) OR EXISTS (SELECT 1 FROM movimento_compras mc WHERE mc.movimento_id = movimentos_bancarios.id AND mc.compra_id = ANY($4::int[])) OR receita_id = ANY($5::int[]) OR transferencia_id = ANY($6::int[]))
       ORDER BY data_lancamento, id`,
     [contaId, de, ate, compras, receitas, transferencias]
   );
@@ -194,8 +197,7 @@ async function linhasDaConta(db: Consulta, contaId: number, de: string, ate: str
     c: centavos(r.valor),
     descricao: r.descricao,
     acao: ehPagamentoDeFatura({ acao: r.acao, descricao: r.texto }) ? 'fatura' : r.acao,
-    compraId: r.compra_id,
-    compraParcela: r.compra_parcela,
+    compras: r.compras,
     receitaId: r.receita_id,
     motivo: r.motivo_sem_lancamento,
     deAcerto: r.acerto_pagamento_id !== null,
@@ -331,7 +333,7 @@ export async function conferirSaldo(
   const pagasFatura: Linha[] = [];
   const ligadas: Linha[] = [];
   for (const l of linhas) {
-    if (l.compraId !== null || l.receitaId !== null || l.deAcerto || l.transferenciaId !== null) ligadas.push(l);
+    if (l.compras.length > 0 || l.receitaId !== null || l.deAcerto || l.transferenciaId !== null) ligadas.push(l);
     else if (!noPeriodo(l.data)) continue;
     else if (l.motivo === 'fatura' || (l.motivo === null && l.acao === 'fatura')) pagasFatura.push(l);
     else semEfeito.push(l);
@@ -351,7 +353,7 @@ export async function conferirSaldo(
           ? x.tipo === 'transferencia' && x.id === l.transferenciaId
           : l.receitaId !== null
           ? x.tipo === 'receita' && x.id === l.receitaId
-          : x.tipo === 'compra' && x.id === l.compraId && (l.compraParcela === null || x.parcela === l.compraParcela))
+          : x.tipo === 'compra' && l.compras.some((c) => c.id === x.id && (c.parcela === null || x.parcela === c.parcela)))
     );
     dele.forEach((x) => cobertos.add(x));
     const peso = (noPeriodo(l.data) ? l.c : 0) - soma(dele);

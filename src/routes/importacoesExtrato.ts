@@ -15,6 +15,7 @@ import { lerLote, listarMovimentos, type Filtro } from '../services/extrato/revi
 import { conferirSaldo } from '../services/conferenciaSaldo';
 import { hojeNoFuso } from '../utils/fuso';
 import { clienteSuporta } from '../services/moedaDaCasa';
+import { semDespesaSql } from '../services/extrato/vinculos';
 
 const router = Router();
 
@@ -56,6 +57,9 @@ router.post('/', autenticar, async (req, res, next) => {
       return res.status(400).json({ erro: 'Por enquanto, só dá para importar extrato de conta corrente e fatura de cartão.' });
     }
     if (!acesso.conta.ativo) return res.status(400).json({ erro: 'Esta conta está desativada.' });
+    if (acesso.conta.moeda !== 'BRL') {
+      return res.status(400).json({ erro: `Por enquanto, só dá para importar extrato de conta em reais (esta opera em ${acesso.conta.moeda}).` });
+    }
 
     let lido;
     try {
@@ -125,7 +129,7 @@ router.get('/', autenticar, async (req, res, next) => {
               (SELECT count(*)::int
                  FROM movimentos_bancarios mb
                 WHERE mb.primeira_importacao_id = ie.id
-                  AND mb.compra_id IS NULL AND mb.receita_id IS NULL AND mb.motivo_sem_lancamento IS NULL AND mb.acerto_pagamento_id IS NULL AND mb.transferencia_id IS NULL
+                  AND ${semDespesaSql('mb')} AND mb.receita_id IS NULL AND mb.motivo_sem_lancamento IS NULL AND mb.acerto_pagamento_id IS NULL AND mb.transferencia_id IS NULL
               ) AS pendentes
          FROM importacoes_extrato ie
          JOIN cartoes_contas cc ON cc.id = ie.cartao_conta_id

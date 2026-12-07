@@ -81,7 +81,7 @@ export async function calcularSaldoProjetado(
             cc.saldo_base, cc.saldo_base_data::text AS saldo_base_data
      FROM cartoes_contas cc
      JOIN pessoas p ON p.id = cc.titular_id
-     WHERE cc.tipo IN ('debito', 'aplicacao') AND cc.ativo = true
+     WHERE cc.tipo IN ('debito', 'aplicacao') AND cc.ativo = true AND cc.moeda = 'BRL'
        AND (cc.titular_id = $1 OR EXISTS (
          SELECT 1 FROM cartao_casa_visibilidade v
          WHERE v.cartao_id = cc.id AND v.compartilhado = true AND v.compartilha_saldo = true

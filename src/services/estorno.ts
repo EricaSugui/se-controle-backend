@@ -332,11 +332,7 @@ export async function cancelarParcelas(db: Db, pessoaId: number, entrada: { comp
     throw new ErroEstorno(400, `Escolha da parcela 2 à ${compra.total_parcelas}; se nada será cobrado, exclua a despesa`);
   }
   const { rows: noBanco } = await db.query(
-    `SELECT compra_parcela FROM (
-       SELECT compra_parcela FROM movimento_compras WHERE compra_id = $1
-       UNION
-       SELECT compra_parcela FROM movimentos_bancarios WHERE compra_id = $1
-     ) v WHERE compra_parcela >= $2 ORDER BY compra_parcela DESC LIMIT 1`,
+    'SELECT compra_parcela FROM movimento_compras WHERE compra_id = $1 AND compra_parcela >= $2 ORDER BY compra_parcela DESC LIMIT 1',
     [compra.id, entrada.aPartirDe]
   );
   if (noBanco.length > 0) {

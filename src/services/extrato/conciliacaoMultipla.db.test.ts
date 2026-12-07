@@ -74,8 +74,6 @@ descrever('conciliação de uma linha com várias despesas (banco real)', () => 
   const linha = async (lote: number, descricao: string, opcoes?: { comConciliacaoMultipla?: boolean }) =>
     (await revisar(lote, opcoes))!.movimentos.find((m) => m.descricao === descricao)! as any;
 
-  const espelho = async (movimentoId: number) =>
-    (await db.query('SELECT compra_id, compra_parcela FROM movimentos_bancarios WHERE id = $1', [movimentoId])).rows[0];
   const vinculos = async (movimentoId: number) =>
     (await db.query('SELECT compra_id, ordem FROM movimento_compras WHERE movimento_id = $1 ORDER BY ordem', [movimentoId])).rows;
 
@@ -103,14 +101,13 @@ descrever('conciliação de uma linha com várias despesas (banco real)', () => 
       ]);
     });
 
-    it('o primeiro vínculo fica espelhado nas colunas antigas, e só ele', async () => {
+    it('os vínculos guardam a ordem em que foram ligados', async () => {
       const mae = await compra(casaMaeId, '2026-08-12', '200.00');
       const dela = await compra(casaDelaId, '2026-08-12', '160.00');
       const lote = await importar([MERCADO_LIVRE]);
       const ml = await linha(lote, ML);
       await ligarDespesaALinha(db, pessoaId, ml.id, { compra_id: mae });
       await ligarDespesaALinha(db, pessoaId, ml.id, { compra_id: dela });
-      expect(await espelho(ml.id)).toEqual({ compra_id: mae, compra_parcela: null });
       expect((await vinculos(ml.id)).map((v) => v.ordem)).toEqual([1, 2]);
     });
 
@@ -182,7 +179,7 @@ descrever('conciliação de uma linha com várias despesas (banco real)', () => 
           [casaDelaId, pessoaId, contaId]
         )
       ).rows[0].id;
-      await db.query('UPDATE movimentos_bancarios SET receita_id = $2, compra_id = NULL WHERE id = $1', [ml.id, receita]);
+      await db.query('UPDATE movimentos_bancarios SET receita_id = $2 WHERE id = $1', [ml.id, receita]);
       await db.query('DELETE FROM movimento_compras WHERE movimento_id = $1', [ml.id]);
       await expect(ligarDespesaALinha(db, pessoaId, ml.id, { compra_id: mae })).rejects.toMatchObject({ status: 409 });
     });
@@ -210,14 +207,12 @@ descrever('conciliação de uma linha com várias despesas (banco real)', () => 
 
       const r = await soltarDespesaDaLinha(db, pessoaId, ml.id, mae);
       expect(r).toMatchObject({ total_ligado: 160, diferenca: 200 });
-      // o segundo passa a ser o primeiro e o espelho acompanha
-      expect(await espelho(ml.id)).toEqual({ compra_id: dela, compra_parcela: null });
+      // o que sobra segue ligado
       expect((await linha(lote, ML)).status).toBe('resolvido');
 
       await soltarDespesaDaLinha(db, pessoaId, ml.id, dela);
       const depois = await linha(lote, ML);
       expect(depois.status).toBe('pendente');
-      expect(await espelho(ml.id)).toEqual({ compra_id: null, compra_parcela: null });
       expect((await db.query('SELECT 1 FROM compras WHERE id = ANY($1)', [[mae, dela]])).rows).toHaveLength(2);
     });
 
@@ -250,7 +245,6 @@ descrever('conciliação de uma linha com várias despesas (banco real)', () => 
       await ligarDespesaALinha(db, pessoaId, ml.id, { compra_id: dela });
       await registrarDecisao(db, pessoaId, ml.id, { compra_id: dela });
       expect(await vinculos(ml.id)).toEqual([{ compra_id: dela, ordem: 1 }]);
-      expect(await espelho(ml.id)).toEqual({ compra_id: dela, compra_parcela: null });
     });
   });
 
@@ -265,7 +259,6 @@ descrever('conciliação de uma linha com várias despesas (banco real)', () => 
       await db.query('DELETE FROM parcelas WHERE compra_id = $1', [mae]);
       await db.query('DELETE FROM compras WHERE id = $1', [mae]);
       expect(await vinculos(ml.id)).toEqual([{ compra_id: dela, ordem: 2 }]);
-      expect(await espelho(ml.id)).toEqual({ compra_id: dela, compra_parcela: null });
       expect((await linha(lote, ML)).status).toBe('resolvido');
     });
 

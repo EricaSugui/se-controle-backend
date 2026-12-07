@@ -6,6 +6,8 @@
 // titulares diferentes é um repasse: por enquanto só quem tem acesso às duas
 // registra, num passo só (quem registrou é quem confirmou).
 
+import { semDespesaSql } from './vinculos';
+
 type Consulta = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
 
 /** Entre as datas dos dois bancos. */
@@ -70,7 +72,7 @@ export async function contasParaTransferencia(db: Consulta, pessoaId: number, co
        FROM cartoes_contas cc
        JOIN cartoes_contas outra ON outra.id <> cc.id
        JOIN pessoas p ON p.id = outra.titular_id
-      WHERE cc.id = $2 AND cc.tipo <> 'credito' AND outra.tipo <> 'credito' AND outra.ativo
+      WHERE cc.id = $2 AND cc.tipo <> 'credito' AND outra.tipo <> 'credito' AND outra.ativo AND outra.moeda = cc.moeda
         AND ${podeConta('cc', '$1')} AND ${podeConta('outra', '$1')}
       ORDER BY repasse, p.nome, outra.nome, outra.id`,
     [pessoaId, contaId]
@@ -198,10 +200,10 @@ export async function opcoesManuais(db: Consulta, pessoaId: number, movimentoId:
        JOIN cartoes_contas cc ON cc.id = m.cartao_conta_id
        JOIN movimentos_bancarios o ON sign(o.valor) = -sign(m.valor)
         AND abs(o.data_lancamento - m.data_lancamento) <= $3
-       JOIN cartoes_contas outra ON outra.id = o.cartao_conta_id AND outra.id <> cc.id AND outra.tipo <> 'credito' AND outra.ativo
+       JOIN cartoes_contas outra ON outra.id = o.cartao_conta_id AND outra.id <> cc.id AND outra.tipo <> 'credito' AND outra.ativo AND outra.moeda = cc.moeda
        JOIN pessoas p ON p.id = outra.titular_id
       WHERE m.id = $2 AND ${podeConta('outra', '$1')}
-        AND o.compra_id IS NULL AND o.receita_id IS NULL AND o.acerto_pagamento_id IS NULL AND o.transferencia_id IS NULL
+        AND ${semDespesaSql('o')} AND o.receita_id IS NULL AND o.acerto_pagamento_id IS NULL AND o.transferencia_id IS NULL
         AND (o.motivo_sem_lancamento IS NULL OR o.motivo_sem_lancamento = 'transferencia')
       ORDER BY abs(abs(o.valor) - abs(m.valor)), dias, o.id
       LIMIT 30`,
