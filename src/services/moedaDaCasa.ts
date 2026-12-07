@@ -78,6 +78,13 @@ export async function definirMoeda(db: Consulta, pessoaId: number, casaId: numbe
   if (await casaTemLancamentos(db, casaId)) {
     throw new ErroMoeda(409, 'A moeda não pode mudar depois do primeiro lançamento. Crie outra casa na moeda desejada.');
   }
+  // conta compartilhada com a casa tem de ser da mesma moeda dela (conta com moeda)
+  const { rows: contas } = await db.query(
+    `SELECT 1 FROM cartao_casa_visibilidade v JOIN cartoes_contas cc ON cc.id = v.cartao_id
+      WHERE v.casa_id = $1 AND v.compartilhado AND cc.moeda <> $2 LIMIT 1`,
+    [casaId, moeda]
+  );
+  if (contas.length > 0) throw new ErroMoeda(409, 'Há conta compartilhada com esta casa em outra moeda. Pare de compartilhá-la antes de mudar a moeda.');
   await db.query('UPDATE casas SET moeda = $2 WHERE id = $1', [casaId, moeda]);
   return { id: casaId, moeda };
 }

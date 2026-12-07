@@ -55,7 +55,7 @@ describe('garantirCasaPessoal', () => {
   it('cria a Casa Pessoal e põe a dona como admin', async () => {
     query.mockResolvedValueOnce({ rows: [{ id: 42 }] }).mockResolvedValueOnce({});
     expect(await garantirCasaPessoal(pool, 7)).toBe(42);
-    expect(query.mock.calls[0][0]).toContain('ON CONFLICT (dono_pessoa_id) WHERE pessoal DO NOTHING');
+    expect(query.mock.calls[0][0]).toContain('ON CONFLICT DO NOTHING');
     expect(query.mock.calls[0][1]).toEqual(['Pessoal', 7]);
     expect(query.mock.calls[1][1]).toEqual([42, 7]);
   });
