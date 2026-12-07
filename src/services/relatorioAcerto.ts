@@ -436,17 +436,11 @@ export async function cancelarCompra(
         await client.query(
           `UPDATE movimentos_bancarios
               SET nota = NULL, decidido_por_id = NULL, decidido_em = NULL
-            WHERE id = ANY($1::int[]) AND compra_id IS NULL`,
+            WHERE id = ANY($1::int[])
+              AND NOT EXISTS (SELECT 1 FROM movimento_compras mc WHERE mc.movimento_id = movimentos_bancarios.id)`,
           [soltas.map((s: { movimento_id: number }) => s.movimento_id)]
         );
       }
-      // vínculo que só existe nas colunas antigas (feito pelo código anterior à migration 032)
-      await client.query(
-        `UPDATE movimentos_bancarios
-            SET compra_id = NULL, compra_parcela = NULL, nota = NULL, decidido_por_id = NULL, decidido_em = NULL
-          WHERE compra_id = $1`,
-        [compraId]
-      );
       await client.query('UPDATE comprovantes SET compra_id = NULL WHERE compra_id = $1', [compraId]);
       for (const ajuste of ajustes) {
         await client.query(

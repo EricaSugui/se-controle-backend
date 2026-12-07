@@ -5,6 +5,7 @@
 
 import { ehParaATitular } from './titular';
 import { esperaALinha, JANELA_TRANSFERENCIA_DIAS, podeConta } from './transferencia';
+import { semDespesaSql } from './vinculos';
 
 type Consulta = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
 
@@ -110,7 +111,7 @@ export async function paresDeTransferencia(
        JOIN cartoes_contas cc ON cc.id = m.cartao_conta_id
        JOIN pessoas p ON p.id = cc.titular_id
       WHERE cc.tipo <> 'credito' AND cc.ativo AND ${podeConta('cc', '$1')}
-        AND m.compra_id IS NULL AND m.receita_id IS NULL AND m.acerto_pagamento_id IS NULL AND m.transferencia_id IS NULL
+        AND ${semDespesaSql('m')} AND m.receita_id IS NULL AND m.acerto_pagamento_id IS NULL AND m.transferencia_id IS NULL
         AND (m.motivo_sem_lancamento IS NULL OR m.motivo_sem_lancamento = 'transferencia')
         AND EXISTS (SELECT 1 FROM pedidas WHERE pedidas.valor = abs(m.valor) AND abs(pedidas.data - m.data_lancamento) <= $3 * 2)
         AND NOT EXISTS (

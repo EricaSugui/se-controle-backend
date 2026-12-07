@@ -94,10 +94,11 @@ descrever('despesa excluída depois do acerto (banco real)', () => {
     )).id;
     movimentoId = (await um(
       `INSERT INTO movimentos_bancarios (cartao_conta_id, chave_natural, data_lancamento, valor, descricao, chave_memoria, linha_original,
-                                         primeira_importacao_id, compra_id, compra_parcela, decidido_por_id, decidido_em)
-       VALUES ($1, $2, '2026-07-05', -100, 'LOJA', 'LOJA', 'LOJA', $3, $4, 1, $5, now()) RETURNING id`,
-      [contaId, sufixo, lote, noDebito, ana]
+                                         primeira_importacao_id, decidido_por_id, decidido_em)
+       VALUES ($1, $2, '2026-07-05', -100, 'LOJA', 'LOJA', 'LOJA', $3, $4, now()) RETURNING id`,
+      [contaId, sufixo, lote, ana]
     )).id;
+    await um('INSERT INTO movimento_compras (movimento_id, compra_id, compra_parcela, ordem) VALUES ($1, $2, 1, 1)', [movimentoId, noDebito]);
     comprovanteId = (await um(
       `INSERT INTO comprovantes (casa_id, compra_id, enviado_por_id, chave_arquivo, tipo_conteudo, tamanho_bytes, sha256)
        VALUES ($1, $2, $3, $4, 'image/jpeg', 10, $5) RETURNING id`,
@@ -158,7 +159,7 @@ descrever('despesa excluída depois do acerto (banco real)', () => {
   });
 
   it('solta a linha do extrato e o comprovante, como na exclusão', async () => {
-    expect((await um('SELECT compra_id FROM movimentos_bancarios WHERE id = $1', [movimentoId])).compra_id).toBeNull();
+    expect((await mockDb.query('SELECT 1 FROM movimento_compras WHERE movimento_id = $1', [movimentoId])).rows).toEqual([]);
     expect((await um('SELECT compra_id FROM comprovantes WHERE id = $1', [comprovanteId])).compra_id).toBeNull();
   });
 
@@ -188,11 +189,10 @@ descrever('despesa excluída depois do acerto (banco real)', () => {
 
     await cancelarCompra(a, ana);
     expect((await mockDb.query('SELECT compra_id FROM movimento_compras WHERE movimento_id = $1', [linha])).rows).toEqual([{ compra_id: b }]);
-    expect(await um('SELECT compra_id, decidido_por_id FROM movimentos_bancarios WHERE id = $1', [linha])).toEqual({ compra_id: b, decidido_por_id: ana });
+    expect((await um('SELECT decidido_por_id FROM movimentos_bancarios WHERE id = $1', [linha])).decidido_por_id).toBe(ana);
 
     await cancelarCompra(b, ana);
-    // sem nenhuma despesa a linha volta a pendente (sem vínculo, nem no espelho)
+    // sem nenhuma despesa a linha volta a pendente
     expect((await mockDb.query('SELECT 1 FROM movimento_compras WHERE movimento_id = $1', [linha])).rows).toEqual([]);
-    expect((await um('SELECT compra_id FROM movimentos_bancarios WHERE id = $1', [linha])).compra_id).toBeNull();
   });
 });

@@ -213,8 +213,12 @@ confirmação, e desfazer o remove.
 - A tabela `movimento_compras` (migration `1785300000032`) é a verdade dos
   vínculos linha ↔ despesa: única por despesa/parcela e por `(movimento, ordem)`.
   `movimentos_bancarios.compra_id/compra_parcela` guardam só o primeiro vínculo,
-  mantido por trigger (`private.espelhar_vinculo_de_compra`); a migration seguinte
-  (expand/contract) remove o espelho.
+  mantido por trigger (`private.espelhar_vinculo_de_compra`), enquanto o código antigo
+  puder rodar. A migration `1785300000033` (contrair) remove o espelho e as colunas:
+  só depois de a 032 e o código novo estarem em PROD. Daí em diante, "a linha tem
+  despesa" e "a primeira despesa" vêm de `movimento_compras` (`temDespesaSql`,
+  `semDespesaSql`, `primeiraCompraSql` em `services/extrato/vinculos.ts`). A conferência
+  de saldo cobre a linha pela soma de todas as despesas ligadas.
 - A linha está resolvida desde o primeiro vínculo; `diferenca` orienta a tela e o
   excesso só avisa. Entrada continua 1:1 (estorno). Código em
   `services/extrato/vinculos.ts` e, no fim de `revisao.ts`, `ligarDespesaALinha`,

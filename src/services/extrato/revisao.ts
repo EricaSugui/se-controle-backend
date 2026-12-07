@@ -12,7 +12,7 @@ import {
   transferenciaParaLigar, transferenciasCandidatas, ultimaContaUsada,
 } from './transferencia';
 import { ehEstornoSql, ErroEstorno, ESTORNADO_EXPR, PARCELAS_CANCELADAS_EXPR, registrarEstorno, registrarEstornoAIdentificar } from '../estorno';
-import { lerVinculos, resumirVinculos, type Vinculo } from './vinculos';
+import { lerVinculos, primeiraCompraSql, primeiraParcelaSql, resumirVinculos, temDespesaSql, type Vinculo } from './vinculos';
 import { combinacoesQueSomam } from './somaDeDespesas';
 
 export { ehParaATitular };
@@ -111,11 +111,11 @@ export async function lerLote(db: Consulta, pessoaId: number, importacaoId: numb
 const COLUNAS_MOVIMENTO = `
   mb.id, mb.cartao_conta_id, mb.data_lancamento::text AS data_lancamento, mb.hora_lancamento,
   mb.data_original::text AS data_original, mb.valor, mb.descricao, mb.acao, mb.contraparte,
-  mb.tipo_banco, mb.chave_memoria, mb.compra_id, mb.receita_id, mb.motivo_sem_lancamento, mb.nota,
-  mb.decidido_em, mb.parcela_numero, mb.parcela_total, mb.compra_parcela,
+  mb.tipo_banco, mb.chave_memoria, ${primeiraCompraSql('mb')} AS compra_id, mb.receita_id, mb.motivo_sem_lancamento, mb.nota,
+  mb.decidido_em, mb.parcela_numero, mb.parcela_total, ${primeiraParcelaSql('mb')} AS compra_parcela,
   mb.moeda_original, mb.valor_original, mb.acerto_pagamento_id, mb.transferencia_id,
   mb.outro_banco, mb.outra_conta_final,
-  CASE WHEN mb.compra_id IS NOT NULL OR mb.receita_id IS NOT NULL OR mb.motivo_sem_lancamento IS NOT NULL
+  CASE WHEN ${temDespesaSql('mb')} OR mb.receita_id IS NOT NULL OR mb.motivo_sem_lancamento IS NOT NULL
          OR mb.acerto_pagamento_id IS NOT NULL OR mb.transferencia_id IS NOT NULL
        THEN 'resolvido' ELSE 'pendente' END AS status`;
 
@@ -149,7 +149,7 @@ export async function listarMovimentos(
             c.estorno_a_identificar AS compra_estorno_a_identificar,
             -- vinculada a uma parcela: o valor dela; à vista: o total da compra
             (SELECT sum(p.valor) FROM parcelas p
-              WHERE p.compra_id = c.id AND (mb.compra_parcela IS NULL OR p.numero_parcela = mb.compra_parcela)) AS compra_valor,
+              WHERE p.compra_id = c.id AND (${primeiraParcelaSql('mb')} IS NULL OR p.numero_parcela = ${primeiraParcelaSql('mb')})) AS compra_valor,
             r.observacao AS receita_descricao, r.data::text AS receita_data, r.valor_liquido AS receita_valor,
             o.nome AS receita_origem,
             apc.nome AS acerto_casa, apd.nome AS acerto_de, app.nome AS acerto_para, ap.valor AS acerto_valor, ap.data::text AS acerto_data,
@@ -166,7 +166,7 @@ export async function listarMovimentos(
             (SELECT o.valor FROM movimentos_bancarios o WHERE o.transferencia_id = tr.id AND o.id <> mb.id) AS transferencia_valor_outra_linha
        FROM importacao_movimentos im
        JOIN movimentos_bancarios mb ON mb.id = im.movimento_id
-       LEFT JOIN compras c ON c.id = mb.compra_id
+       LEFT JOIN compras c ON c.id = ${primeiraCompraSql('mb')}
        LEFT JOIN categorias cat ON cat.id = c.categoria_id
        LEFT JOIN receitas r ON r.id = mb.receita_id
        LEFT JOIN origens_receita o ON o.id = r.origem_id
@@ -1030,11 +1030,10 @@ export async function registrarDecisao(
   }
 
   try {
-    // o vínculo de despesa mora em movimento_compras; as colunas antigas
-    // (compra_id, compra_parcela) são o espelho do primeiro, mantido por trigger
+    // o vínculo de despesa mora em movimento_compras
     await db.query(
       `UPDATE movimentos_bancarios
-          SET compra_id = NULL, compra_parcela = NULL, receita_id = $2, motivo_sem_lancamento = $3, nota = $4,
+          SET receita_id = $2, motivo_sem_lancamento = $3, nota = $4,
               decidido_por_id = $5, decidido_em = now(), acerto_pagamento_id = $6,
               transferencia_id = $7
         WHERE id = $1`,
@@ -1211,7 +1210,7 @@ async function confirmarConversaoReceita(
 /** A linha de entrada, travada, pronta para virar estorno. */
 async function linhaParaEstorno(db: Consulta, movimentoId: number) {
   const { rows } = await db.query(
-    `SELECT mb.valor, mb.data_lancamento::text AS data, mb.cartao_conta_id, mb.compra_id, mb.receita_id, mb.motivo_sem_lancamento,
+    `SELECT mb.valor, mb.data_lancamento::text AS data, mb.cartao_conta_id, ${primeiraCompraSql('mb')} AS compra_id, mb.receita_id, mb.motivo_sem_lancamento,
             mb.acerto_pagamento_id, mb.transferencia_id, mb.descricao, mb.contraparte,
             (SELECT ie.fatura_vencimento::text FROM importacao_movimentos im
                JOIN importacoes_extrato ie ON ie.id = im.importacao_id
@@ -1410,7 +1409,7 @@ export async function desfazerDecisao(db: Consulta, pessoaId: number, movimentoI
   await db.query('DELETE FROM movimento_compras WHERE movimento_id = $1', [movimentoId]);
   await db.query(
     `UPDATE movimentos_bancarios
-        SET compra_id = NULL, compra_parcela = NULL, receita_id = NULL, motivo_sem_lancamento = NULL, nota = NULL,
+        SET receita_id = NULL, motivo_sem_lancamento = NULL, nota = NULL,
             acerto_pagamento_id = NULL,
             decidido_por_id = NULL, decidido_em = NULL
       WHERE id = $1`,

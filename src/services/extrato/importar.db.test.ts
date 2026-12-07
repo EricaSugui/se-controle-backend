@@ -200,10 +200,10 @@ descrever('importarExtrato (banco real)', () => {
         [casa, pessoaId, categoria]
       )
     ).rows[0].id;
-    await db.query(`UPDATE movimentos_bancarios SET compra_id = $1 WHERE cartao_conta_id = $2`, [compra, contaId]);
+    await db.query(`INSERT INTO movimento_compras (movimento_id, compra_id, ordem) SELECT id, $1, 1 FROM movimentos_bancarios WHERE cartao_conta_id = $2`, [compra, contaId]);
     await db.query(`DELETE FROM compras WHERE id = $1`, [compra]);
     const [linha] = await movimentos();
-    expect(linha.compra_id).toBeNull();
+    expect((await db.query('SELECT 1 FROM movimento_compras WHERE movimento_id = $1', [linha.id])).rows).toEqual([]);
   });
 
   it('não deixa uma linha ter duas decisões', async () => {
