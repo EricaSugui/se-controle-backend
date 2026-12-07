@@ -45,7 +45,7 @@ const sqlDoClient = () => client.query.mock.calls.map((c) => String(c[0]).trim()
 async function chamar(path: string, metodo: 'get' | 'post' | 'put' | 'patch', req: Record<string, unknown>) {
   const res = criarRes();
   const next = jest.fn();
-  await handler(path, metodo)({ usuario: { id: ERICA }, params: {}, query: {}, ...req }, res, next);
+  await handler(path, metodo)({ usuario: { id: ERICA }, params: {}, query: {}, header: () => undefined, ...req }, res, next);
   if (next.mock.calls.length) throw next.mock.calls[0][0];
   return res;
 }
@@ -100,6 +100,7 @@ describe('PUT /cartoes-contas/:id', () => {
 
   it('quem gerencia edita a conta', async () => {
     query.mockResolvedValueOnce(papel(MARCELO, true));
+    query.mockResolvedValueOnce({ rows: [{ moeda: 'BRL' }] });
     const res = await chamar('/:id', 'put', { params: { id: '10' }, body: { ...conta, titular_id: MARCELO, saldo_base: 9.19, saldo_base_data: '2026-08-31' } });
     expect(res.json).toHaveBeenCalled();
     expect(res.status).not.toHaveBeenCalled();
@@ -122,7 +123,7 @@ describe('PUT /cartoes-contas/:id', () => {
 
   it('titular retira quem gerencia', async () => {
     query.mockResolvedValueOnce(papel(MARCELO, false));
-    query.mockResolvedValueOnce({ rows: [] });
+    query.mockResolvedValueOnce({ rows: [{ moeda: 'BRL' }] });
     await chamar('/:id', 'put', { usuario: { id: MARCELO }, params: { id: '10' }, body: { ...conta, titular_id: MARCELO, gestores_ids: [] } });
     const del = client.query.mock.calls.find((c) => String(c[0]).includes('DELETE FROM cartao_conta_gestores WHERE cartao_conta_id = $1 AND NOT'));
     expect(del![1]).toEqual([10, []]);
@@ -159,5 +160,47 @@ describe('GET /cartoes-contas', () => {
     expect(sql).toContain('OR g.pessoa_id IS NOT NULL');
     expect(sql).toContain('AS papel');
     expect(sql).toContain('AS gestores');
+    expect(sql).toContain("cc.moeda = 'BRL'"); // sem a capacidade, só as contas em reais
+  });
+});
+
+describe('moeda da conta', () => {
+  const comCapacidade = { header: (n: string) => (n.toLowerCase() === 'x-app-suporta' ? 'conta-com-moeda' : undefined) };
+
+  it('POST: app novo cria conta em dólar', async () => {
+    query.mockResolvedValueOnce({ rows: [{ pode: true }] });
+    const res = await chamar('/', 'post', { ...comCapacidade, body: { ...conta, titular_id: ERICA, moeda: 'USD' } });
+    expect(res.status).toHaveBeenCalledWith(201);
+    const insert = client.query.mock.calls.find((c) => String(c[0]).includes('INSERT INTO cartoes_contas'));
+    expect(insert![1].at(-1)).toBe('USD');
+  });
+
+  it('POST: app antigo não escolhe moeda, a conta fica em reais', async () => {
+    const res = await chamar('/', 'post', { body: { ...conta, titular_id: ERICA, moeda: 'USD' } });
+    expect(res.status).toHaveBeenCalledWith(201);
+    const insert = client.query.mock.calls.find((c) => String(c[0]).includes('INSERT INTO cartoes_contas'));
+    expect(insert![1].at(-1)).toBe('BRL');
+  });
+
+  it('POST: moeda desconhecida é recusada', async () => {
+    const res = await chamar('/', 'post', { ...comCapacidade, body: { ...conta, titular_id: ERICA, moeda: 'XXX' } });
+    expect(res.status).toHaveBeenCalledWith(400);
+  });
+
+  it('PUT: trocar a moeda de conta com lançamentos é recusado', async () => {
+    query.mockResolvedValueOnce({ rows: [{ titular_id: ERICA, gerencia: false }] }); // papel
+    query.mockResolvedValueOnce({ rows: [{ moeda: 'BRL' }] }); // moeda atual
+    query.mockResolvedValueOnce({ rows: [{ tem: true }] }); // tem lançamentos
+    const res = await chamar('/:id', 'put', { ...comCapacidade, params: { id: '10' }, body: { ...conta, titular_id: ERICA, moeda: 'USD' } });
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(connect).not.toHaveBeenCalled();
+  });
+
+  it('PUT: app antigo reenvia o corpo sem moeda e a moeda se mantém', async () => {
+    query.mockResolvedValueOnce({ rows: [{ titular_id: ERICA, gerencia: false }] });
+    query.mockResolvedValueOnce({ rows: [{ moeda: 'USD' }] });
+    await chamar('/:id', 'put', { params: { id: '10' }, body: { ...conta, titular_id: ERICA, moeda: 'BRL' } });
+    const update = client.query.mock.calls.find((c) => String(c[0]).includes('UPDATE cartoes_contas'));
+    expect(update![1]).toContain('USD');
   });
 });

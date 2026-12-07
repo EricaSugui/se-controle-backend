@@ -1,3 +1,4 @@
+import { erroContaDeOutraMoeda } from '../services/moedaDaConta';
 import { Router } from 'express';
 import pool from '../db';
 import { autenticar } from '../middleware/auth';
@@ -73,7 +74,8 @@ async function validarVinculoReceitaFixa(
 // contrato vinculado; null explícito = sem conta (não sobrescrever intenção).
 async function resolverContaDestino(
   contaDestinoId: unknown,
-  contaDestinoPadrao: number | null
+  contaDestinoPadrao: number | null,
+  casaId?: unknown
 ): Promise<{ erro: string } | { erro: null; contaDestinoId: number | null }> {
   const efetiva = contaDestinoId === undefined ? contaDestinoPadrao : (contaDestinoId as number | null);
   if (efetiva === null || efetiva === undefined) return { erro: null, contaDestinoId: null };
@@ -81,6 +83,8 @@ async function resolverContaDestino(
   const { rows } = await pool.query('SELECT tipo FROM cartoes_contas WHERE id = $1', [efetiva]);
   if (rows.length === 0) return { erro: 'conta_destino_id inválido' };
   if (rows[0].tipo === 'credito') return { erro: 'conta_destino_id deve ser uma conta (débito/aplicação), não um cartão de crédito' };
+  const erroMoeda = await erroContaDeOutraMoeda(pool, efetiva, casaId);
+  if (erroMoeda) return { erro: erroMoeda };
   return { erro: null, contaDestinoId: efetiva };
 }
 
@@ -188,7 +192,7 @@ router.post('/', autenticar, async (req, res, next) => {
     const vinculo = await validarVinculoReceitaFixa(receita_fixa_id, competencia_referencia, casa_id, pessoa_id, competencia);
     if (vinculo.erro !== null) return res.status(400).json({ erro: vinculo.erro });
 
-    const contaDestino = await resolverContaDestino(conta_destino_id, vinculo.contaDestinoPadrao);
+    const contaDestino = await resolverContaDestino(conta_destino_id, vinculo.contaDestinoPadrao, casa_id);
     if (contaDestino.erro !== null) return res.status(400).json({ erro: contaDestino.erro });
 
     // outra moeda (P2b-2): o valor original corresponde ao valor_liquido
@@ -263,7 +267,7 @@ router.put('/:id', autenticar, async (req, res, next) => {
     const vinculo = await validarVinculoReceitaFixa(receita_fixa_id, competencia_referencia, casa_id, pessoa_id, competencia);
     if (vinculo.erro !== null) return res.status(400).json({ erro: vinculo.erro });
 
-    const contaDestino = await resolverContaDestino(conta_destino_id, vinculo.contaDestinoPadrao);
+    const contaDestino = await resolverContaDestino(conta_destino_id, vinculo.contaDestinoPadrao, casa_id);
     if (contaDestino.erro !== null) return res.status(400).json({ erro: contaDestino.erro });
 
     // outra moeda: omitido mantém (PUT de app antigo); null limpa

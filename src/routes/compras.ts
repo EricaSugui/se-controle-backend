@@ -1,3 +1,4 @@
+import { erroContaDeOutraMoeda } from '../services/moedaDaConta';
 import { Router, type NextFunction, type Response } from 'express';
 import { PoolClient } from 'pg';
 import pool from '../db';
@@ -385,6 +386,8 @@ router.post('/', autenticar, async (req, res, next) => {
       const cartaoContaEfetivo = cartao_conta_id === undefined ? vinculo.cartaoContaPadrao : orNull(cartao_conta_id);
 
       await validarFormaPagamento(forma_pagamento_id, cartaoContaEfetivo);
+      const erroMoedaConta = await erroContaDeOutraMoeda(client, cartaoContaEfetivo, casa_id);
+      if (erroMoedaConta) throw new ErroValidacaoCompra(erroMoedaConta);
 
       // lancado_por_id é sempre o usuário autenticado, nunca o valor enviado pelo cliente
       const { rows: compraRows } = await client.query(
@@ -525,6 +528,8 @@ router.put('/:id', autenticar, async (req, res, next) => {
       const cartaoContaEfetivo = cartao_conta_id === undefined ? vinculo.cartaoContaPadrao : orNull(cartao_conta_id);
 
       await validarFormaPagamento(forma_pagamento_id, cartaoContaEfetivo);
+      const erroMoedaConta = await erroContaDeOutraMoeda(client, cartaoContaEfetivo, casa_id);
+      if (erroMoedaConta) throw new ErroValidacaoCompra(erroMoedaConta);
 
       // limpa antes de mudar o número de parcelas (outra moeda só à vista) e
       // grava a moeda nova depois da atualização principal
