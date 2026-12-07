@@ -14,13 +14,16 @@ export const ERRO_CASA_PESSOAL = 'Esta ação não se aplica ao espaço pessoal'
 export async function garantirCasaPessoal(db: Db, pessoaId: number): Promise<number> {
   // O espaço base nasce no país e na moeda de residência (Brasil e reais, sem
   // resposta); o mapa país → moeda é o de moedaDoPais.ts. ON CONFLICT sem alvo
-  // funciona com qualquer índice único da pessoa: o código continua valendo
-  // quando o índice passar a ser por moeda (espaço por moeda).
+  // funciona com qualquer índice único da pessoa; o NOT EXISTS garante um base só
+  // mesmo com o índice por pessoa e moeda (espaço por moeda), em que o conflito
+  // sozinho deixaria criar um segundo espaço quando o país muda a moeda.
   const { rows: criada } = await db.query(
     `INSERT INTO casas (nome, pessoal, dono_pessoa_id, usa_custeio, pais, moeda)
-     SELECT $1, true, p.id, false, COALESCE(p.pais_residencia, 'BR'),
+     SELECT $1::varchar, true, p.id, false, COALESCE(p.pais_residencia, 'BR'),
             CASE p.pais_residencia WHEN 'US' THEN 'USD' WHEN 'JP' THEN 'JPY' ELSE 'BRL' END
-       FROM pessoas p WHERE p.id = $2
+       FROM pessoas p
+      WHERE p.id = $2
+        AND NOT EXISTS (SELECT 1 FROM casas b WHERE b.pessoal AND b.dono_pessoa_id = p.id AND b.nome = $1)
      ON CONFLICT DO NOTHING
      RETURNING id`,
     [NOME_CASA_PESSOAL, pessoaId]

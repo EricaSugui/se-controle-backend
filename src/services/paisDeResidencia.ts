@@ -33,6 +33,9 @@ export async function definirPaisDeResidencia(db: Consulta, pessoaId: number, pa
   const moeda = MOEDA_DO_PAIS_DE_RESIDENCIA[pais];
   const { rows } = await db.query('SELECT pais, moeda FROM casas WHERE id = $1', [base]);
   if (rows[0].pais === pais && rows[0].moeda === moeda) return { pais, espaco_atualizado: false };
+  // já existe um espaço extra nessa moeda: o base fica como está
+  const { rows: extra } = await db.query('SELECT 1 FROM casas WHERE pessoal AND dono_pessoa_id = $1 AND moeda = $2 AND id <> $3', [pessoaId, moeda, base]);
+  if (extra.length > 0) return { pais, espaco_atualizado: false };
   if ((await casaTemLancamentos(db, base)) || (await temContaDeOutraMoeda(db, base, moeda))) {
     return { pais, espaco_atualizado: false };
   }

@@ -75,6 +75,18 @@ export async function definirMoeda(db: Consulta, pessoaId: number, casaId: numbe
   const atual = await moedaDaCasa(db, casaId);
   if (atual === null) throw new ErroMoeda(404, 'Casa não encontrada');
   if (atual === moeda) return { id: casaId, moeda };
+  // espaço pessoal extra ("Espaço dólar" etc.): a moeda é a razão de ele existir
+  const { rows: tipo } = await db.query("SELECT pessoal, nome FROM casas WHERE id = $1", [casaId]);
+  if (tipo[0]?.pessoal === true && tipo[0].nome !== 'Pessoal') {
+    throw new ErroMoeda(409, 'A moeda de um espaço por moeda não muda. Use o espaço da outra moeda.');
+  }
+  // o espaço base não assume a moeda de um espaço extra que a pessoa já tem
+  const { rows: igual } = await db.query(
+    `SELECT 1 FROM casas c JOIN casas b ON b.dono_pessoa_id = c.dono_pessoa_id AND b.pessoal AND b.id <> c.id
+      WHERE c.id = $1 AND c.pessoal AND b.moeda = $2 LIMIT 1`,
+    [casaId, moeda]
+  );
+  if (igual.length > 0) throw new ErroMoeda(409, 'Você já tem um espaço pessoal nessa moeda. Use o espaço dela.');
   if (await casaTemLancamentos(db, casaId)) {
     throw new ErroMoeda(409, 'A moeda não pode mudar depois do primeiro lançamento. Crie outra casa na moeda desejada.');
   }

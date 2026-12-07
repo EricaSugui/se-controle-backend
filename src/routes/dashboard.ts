@@ -2,7 +2,8 @@ import { Router } from 'express';
 import { calcularResumo } from '../services/resumoFinanceiro';
 import { autenticar } from '../middleware/auth';
 import pool from '../db';
-import { clienteSuportaMoedaPorCasa } from '../services/moedaDaCasa';
+import { clienteSuporta, clienteSuportaMoedaPorCasa } from '../services/moedaDaCasa';
+import { CAPACIDADE_ESPACO_POR_MOEDA } from '../services/espacoPorMoeda';
 
 const router = Router();
 
@@ -25,7 +26,7 @@ router.get('/', autenticar, async (req, res, next) => {
       );
       if (rows.length === 0) return res.status(403).json({ erro: 'Você não participa desta casa' });
     }
-    res.json(await calcularResumo(competencia as string, pessoaId, eixoValido, casaId, clienteSuportaMoedaPorCasa(req)));
+    res.json(await calcularResumo(competencia as string, pessoaId, eixoValido, casaId, clienteSuportaMoedaPorCasa(req), undefined, clienteSuporta(req, CAPACIDADE_ESPACO_POR_MOEDA)));
   } catch (err) {
     next(err);
   }
