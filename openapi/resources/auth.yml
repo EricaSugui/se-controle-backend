@@ -20,6 +20,49 @@ paths:
         "403":
           $ref: "../components/responses.yml#/responses/NaoVinculado"
 
+  auth-me-pais-residencia:
+    put:
+      tags: [Autenticação]
+      summary: Informa o país onde a pessoa mora
+      description: >
+        Guarda `pais_residencia` e acerta o espaço pessoal base: se ele ainda não
+        tem lançamento nem conta compartilhada em outra moeda, passa a ser do país
+        e da moeda dele (BR/BRL, US/USD, JP/JPY). Com lançamentos, só a resposta é
+        guardada (`espaco_atualizado: false`). O app pergunta uma vez no primeiro
+        acesso de quem ainda não respondeu (`pais_residencia` nulo em `/auth/me`).
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [pais]
+              properties:
+                pais:
+                  type: string
+                  enum: [BR, US, JP]
+                  example: US
+      responses:
+        "200":
+          description: País gravado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  pais:
+                    type: string
+                    enum: [BR, US, JP]
+                  espaco_atualizado:
+                    type: boolean
+                    description: Se o espaço pessoal mudou de país e moeda.
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+
   auth-vincular:
     post:
       tags: [Autenticação]

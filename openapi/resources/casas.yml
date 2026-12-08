@@ -6,7 +6,9 @@ paths:
       description: >
         Lista as casas de que o usuário autenticado participa, incluindo o
         espaço pessoal dele (`pessoal: true`). Casas de outras famílias e
-        espaços pessoais de outras pessoas não aparecem.
+        espaços pessoais de outras pessoas não aparecem. Os espaços pessoais
+        extras por moeda ("Espaço dólar" etc., ver `POST /espacos-pessoais`) só
+        vêm para quem manda `espaco-por-moeda` em `X-App-Suporta`.
       security:
         - bearerAuth: []
       parameters:

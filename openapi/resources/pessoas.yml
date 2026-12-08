@@ -169,6 +169,11 @@ schemas:
         format: uuid
         nullable: true
         example: a1b2c3d4-e5f6-7890-abcd-ef1234567890
+      pais_residencia:
+        type: string
+        enum: [BR, US, JP]
+        nullable: true
+        description: País onde a pessoa mora; nulo até ela responder (o app pergunta no primeiro acesso).
       ativo:
         type: boolean
         example: true

@@ -5,6 +5,7 @@ import healthRouter from './routes/health';
 import adminRouter from './routes/admin';
 import pessoasRouter from './routes/pessoas';
 import casasRouter from './routes/casas';
+import espacosPessoaisRouter from './routes/espacosPessoais';
 import casaPessoasRouter from './routes/casaPessoas';
 import percentuaisCusteioRouter from './routes/percentuaisCusteio';
 import acertoContasRouter from './routes/acertoContas';
@@ -50,6 +51,7 @@ app.use('/health', healthRouter);
 
 app.use('/pessoas', pessoasRouter);
 app.use('/casas', casasRouter);
+app.use('/espacos-pessoais', espacosPessoaisRouter);
 app.use('/casas/:casaId/pessoas', casaPessoasRouter);
 app.use('/casas/:casaId/percentual-custeio', percentuaisCusteioRouter);
 app.use('/casas/:casaId/acerto', acertoContasRouter);

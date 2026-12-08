@@ -2,7 +2,8 @@ import { Router } from 'express';
 import pool from '../db';
 import { autenticar } from '../middleware/auth';
 import { definirPais, ehPais, ErroFiscal, PAISES } from '../services/fiscal/servico';
-import { clienteSuportaMoedaPorCasa, definirMoeda, ehMoedaDaCasa, ErroMoeda, MOEDAS_DA_CASA } from '../services/moedaDaCasa';
+import { CAPACIDADE_ESPACO_POR_MOEDA, ehNomeDeEspacoPorMoeda, SQL_ESPACO_EXTRA } from '../services/espacoPorMoeda';
+import { clienteSuporta, clienteSuportaMoedaPorCasa, definirMoeda, ehMoedaDaCasa, ErroMoeda, MOEDAS_DA_CASA } from '../services/moedaDaCasa';
 import { ERRO_CASA_PESSOAL, NOME_CASA_PESSOAL, ehCasaPessoal } from '../services/casaPessoal';
 
 const router = Router();
@@ -25,6 +26,8 @@ router.get('/', autenticar, async (req, res, next) => {
     let query = 'SELECT * FROM casas WHERE id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1)';
     // P1: versão antiga do app não vê casa que não é em reais (mostraria R$ num valor em outra moeda)
     if (!clienteSuportaMoedaPorCasa(req)) query += " AND moeda = 'BRL'";
+    // espaço pessoal extra ("Espaço dólar"): app que não o conhece mostraria um segundo "Pessoal"
+    if (!clienteSuporta(req, CAPACIDADE_ESPACO_POR_MOEDA)) query += ` AND NOT ${SQL_ESPACO_EXTRA('casas')}`;
 
     if (ativo !== undefined) {
       params.push(ativo === 'true');
@@ -52,7 +55,7 @@ router.post('/', autenticar, async (req, res, next) => {
     }
     // "Pessoal" é o nome do espaço pessoal; uma casa compartilhada com o
     // mesmo nome confundiria os seletores
-    if (String(nome).trim().toLowerCase() === NOME_CASA_PESSOAL.toLowerCase()) {
+    if (String(nome).trim().toLowerCase() === NOME_CASA_PESSOAL.toLowerCase() || ehNomeDeEspacoPorMoeda(String(nome))) {
       return res.status(409).json({ erro: 'Esse nome é reservado. Escolha outro nome para a casa.' });
     }
 
