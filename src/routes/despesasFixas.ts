@@ -9,6 +9,7 @@ import { lerMoedaOriginalContrato } from '../utils/moedaOriginal';
 import { ehNumeroValido } from '../utils/numero';
 import { calcularStatusDespesasFixas } from '../services/despesasFixasStatus';
 import createExcecoesRouter from './excecoesFixasRouter';
+import { erroSemAcessoAConta } from '../services/acessoLancamento';
 
 const router = Router();
 const orNull = (value: unknown) => (value === undefined ? null : value);
@@ -180,6 +181,12 @@ router.post('/', autenticar, async (req, res, next) => {
       return res.status(400).json({ erro: 'cartao_conta_padrao_id inválido' });
     }
     {
+      // nova versão de um contrato pode manter a conta do anterior
+      const { rows: antes } = await pool.query('SELECT cartao_conta_padrao_id AS conta FROM despesas_fixas WHERE id = $1', [despesa_fixa_anterior_id ?? null]);
+      const erroAcesso = await erroSemAcessoAConta(pool, pessoaId, cartao_conta_padrao_id, [antes[0]?.conta]);
+      if (erroAcesso) return res.status(400).json({ erro: erroAcesso });
+    }
+    {
       const erroMoeda = await erroContaDeOutraMoeda(pool, cartao_conta_padrao_id, casa_id);
       if (erroMoeda) return res.status(400).json({ erro: erroMoeda });
     }
@@ -250,6 +257,10 @@ router.put('/:id', autenticar, async (req, res, next) => {
 
     if (!(await cartaoContaExiste(cartao_conta_padrao_id))) {
       return res.status(400).json({ erro: 'cartao_conta_padrao_id inválido' });
+    }
+    {
+      const erroAcesso = await erroSemAcessoAConta(pool, pessoaId, cartao_conta_padrao_id, [atual.cartao_conta_padrao_id]);
+      if (erroAcesso) return res.status(400).json({ erro: erroAcesso });
     }
     {
       const erroMoeda = await erroContaDoContrato(pool, 'despesas_fixas', req.params.id, cartao_conta_padrao_id);
