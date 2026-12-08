@@ -142,6 +142,29 @@ descrever('carteira de dinheiro vivo (banco real)', () => {
     expect((await pedir('PUT', `/cartoes-contas/${daBia}`, { gestores_ids: [] })).status).toBe(403);
   });
 
+  it('o gasto lançado depois de informar o valor desconta na hora, mesmo com a data do dia', async () => {
+    await pedir('GET', '/auth/me');
+    const carteira = await carteiraDe(ana);
+    const hoje = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+    const lancar = async (valor: number, data = hoje) =>
+      (await pedir('POST', '/compras', despesa({ valor_parcela: valor, data }))).corpo.id;
+    // no teste tudo corre numa transação só: a hora de cada lançamento é posta à mão
+    const lancadoEm = (id: number, quando: string) => db.query(`UPDATE compras SET created_at = now() + $2::interval WHERE id = $1`, [id, quando]);
+    const saldo = async () =>
+      (await pedir('GET', '/cartoes-contas', undefined, 'carteira')).corpo.find((c: any) => c.id === carteira).saldo_atual;
+
+    await lancadoEm(await lancar(7), '-1 hour'); // já estava no valor contado
+    await pedir('PUT', `/cartoes-contas/${carteira}`, { saldo_base: 100, saldo_base_data: hoje });
+    expect(await saldo()).toBe(100);
+
+    await lancadoEm(await lancar(30), '1 minute');
+    expect(await saldo()).toBe(70);
+    await lancadoEm(await lancar(5, '2026-01-02'), '1 minute'); // data anterior: já estava contado
+    expect(await saldo()).toBe(70);
+    await lancadoEm(await lancar(90), '1 minute');
+    expect(await saldo()).toBe(-20);
+  });
+
   it('respeita a conta informada que não é carteira', async () => {
     const { corpo } = await pedir('POST', '/compras', despesa({ cartao_conta_id: banco }));
     expect(await contaDa(corpo.id)).toBe(banco);

@@ -286,7 +286,8 @@ async function atualizarCarteira(req: any, res: any, acesso: { papel: 'titular' 
     if (gestores !== null) await gravarGestores(client, Number(req.params.id), gestores, pessoaId);
     const { rows } = await client.query(
       `UPDATE cartoes_contas
-          SET saldo_base = COALESCE($1, saldo_base), saldo_base_data = COALESCE($2, saldo_base_data)
+          SET saldo_base = COALESCE($1, saldo_base), saldo_base_data = COALESCE($2, saldo_base_data),
+              saldo_base_em = CASE WHEN $1::numeric IS NULL THEN saldo_base_em ELSE now() END
         WHERE id = $3 RETURNING *`,
       [mudaSaldo ? saldo : null, mudaSaldo ? desde : null, req.params.id]
     );
@@ -432,6 +433,7 @@ router.get('/:id/conferencia-saldo', autenticar, async (req, res, next) => {
     const acesso = await acessoConta(pool, usuario.id, contaId);
     if (!acesso) return res.status(404).json({ erro: 'Conta não encontrada' });
     if (acesso.conta.tipo === 'credito') return res.status(400).json({ erro: 'Cartão de crédito não tem saldo para conferir.' });
+    if (acesso.conta.tipo === TIPO_CARTEIRA) return res.status(400).json({ erro: 'A carteira não tem extrato para conferir.' });
     if (acesso.conta.moeda !== 'BRL') return res.status(400).json({ erro: 'A conferência de saldo ainda não vale para conta em outra moeda.' });
 
     const { data, saldo } = req.query;
@@ -455,6 +457,7 @@ async function corrigirNaConta(req: any, res: any, next: any, fazer: (db: any, p
     const acesso = await acessoConta(pool, pessoaId, contaId);
     if (!acesso) return res.status(404).json({ erro: 'Conta não encontrada' });
     if (acesso.conta.tipo === 'credito') return res.status(400).json({ erro: 'Cartão de crédito não tem saldo de partida.' });
+    if (acesso.conta.tipo === TIPO_CARTEIRA) return res.status(400).json({ erro: 'Na carteira, informe o valor na mão.' });
     if (acesso.conta.moeda !== 'BRL') return res.status(400).json({ erro: 'A correção de saldo ainda não vale para conta em outra moeda.' });
 
     const client = await pool.connect();

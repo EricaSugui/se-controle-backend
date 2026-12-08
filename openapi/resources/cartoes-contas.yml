@@ -377,7 +377,8 @@ schemas:
             readOnly: true
             description: >
               Só na carteira, e só para titular ou quem foi autorizado:
-              saldo-base mais o lançado depois dele até hoje; null sem
+              saldo-base, mais o que tem data posterior até hoje, mais o do
+              mesmo dia lançado depois de o saldo-base ser informado; null sem
               saldo-base. Presente apenas na listagem.
             example: 80
           pode_editar:
