@@ -160,6 +160,40 @@ async function lancamentosDaConta(db: Consulta, contaId: number, de: string, ate
   return rows.map((r) => ({ tipo: r.tipo, id: r.id, parcela: r.parcela, data: r.data, c: centavos(r.valor), descricao: r.descricao }));
 }
 
+/**
+ * Saldo da carteira: o valor na mão, mais o que tem data posterior a ele (até
+ * `hoje`), mais o que é do mesmo dia e foi lançado depois de ele ser informado:
+ * receitas, despesas, saques e depósitos.
+ */
+export async function saldoPeloLancado(
+  db: Consulta,
+  contaId: number,
+  base: { saldo: number; data: string },
+  hoje: string
+): Promise<number> {
+  const depois = base.data < hoje ? soma(await lancamentosDaConta(db, contaId, base.data, hoje)) : 0;
+  const { rows } = await db.query(
+    `SELECT COALESCE(SUM(v.valor), 0) AS valor
+       FROM (SELECT r.valor_liquido AS valor
+               FROM receitas r JOIN cartoes_contas cc ON cc.id = r.conta_destino_id
+              WHERE cc.id = $1 AND r.data = $2 AND r.created_at > cc.saldo_base_em
+             UNION ALL
+             SELECT -p.valor
+               FROM parcelas_com_caixa p
+               JOIN compras c ON c.id = p.compra_id
+               JOIN cartoes_contas cc ON cc.id = p.cartao_conta_id
+              WHERE cc.id = $1 AND p.data_propria = $2 AND c.created_at > cc.saldo_base_em
+             UNION ALL
+             SELECT t.valor
+               FROM transferencias_por_conta t
+               JOIN transferencias tr ON tr.id = t.transferencia_id
+               JOIN cartoes_contas cc ON cc.id = t.cartao_conta_id
+              WHERE cc.id = $1 AND t.data = $2 AND tr.created_at > cc.saldo_base_em) v`,
+    [contaId, base.data]
+  );
+  return reais(centavos(base.saldo) + depois + centavos(rows[0].valor));
+}
+
 type Linha = {
   id: number;
   data: string;

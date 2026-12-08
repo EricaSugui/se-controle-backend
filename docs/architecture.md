@@ -232,6 +232,19 @@ confirmação, e desfazer o remove.
   falta. Só sugere; o app liga uma a uma pelo POST.
 - Cancelar uma despesa solta só o vínculo dela; a linha volta a pendente se era o último.
 
+## Carteira de dinheiro vivo
+
+`services/carteira.ts`. Uma conta `dinheiro` por pessoa com login e moeda
+(migration `1785300000037`), criada em `/auth/me` depois do país de residência,
+ou no primeiro gasto naquela moeda. A despesa com forma `usa_carteira` e sem
+conta sai da carteira de quem lança, ou de `dinheiro_de_pessoa_id`, se essa
+pessoa autorizou (gravado em `cartao_conta_gestores`). Só titular e autorizados
+a veem, com `saldo_atual`; os outros leem "Carteira de {nome}" na despesa. Dela
+só mudam o saldo de partida e a autorização. Saque e depósito à mão
+(`services/saqueEDeposito.ts`, `POST /transferencias`) são transferências sem
+linha de extrato. Ainda não: criar o saque a partir da linha do extrato, a
+projeção; a carteira fica fora de repasse e importação.
+
 ## CPF na importação
 
 `services/extrato/cpf.ts`: CPF válido no texto do banco vira X, dígito a

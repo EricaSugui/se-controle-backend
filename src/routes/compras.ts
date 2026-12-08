@@ -18,6 +18,7 @@ import {
 import { comprasParaIdentificar, ErroDecisao } from '../services/extrato/revisao';
 import { descartarPagadoresDeFora, erroNosPagadores, gravarPagadores, lerPagadores, pagadoresDaCompra } from '../services/rateioDaCompra';
 import { erroSemAcessoAConta } from '../services/acessoLancamento';
+import { contaDaDespesa, ErroCarteira } from '../services/carteira';
 
 const router = Router();
 function orNull<T>(value: T | undefined): T | null {
@@ -203,7 +204,7 @@ router.get('/', autenticar, async (req, res, next) => {
     const pessoaId = (req as any).usuario.id;
     const params: unknown[] = [pessoaId];
     let query = `
-      SELECT c.*, p.nome AS pessoa_nome, cat.nome AS categoria_nome, cc.nome AS cartao_conta_nome,
+      SELECT c.*, p.nome AS pessoa_nome, cat.nome AS categoria_nome, CASE WHEN cc.tipo = 'dinheiro' AND cc.titular_id <> $1 THEN 'Carteira de ' || (SELECT dono.nome FROM pessoas dono WHERE dono.id = cc.titular_id) ELSE cc.nome END AS cartao_conta_nome,
              ${VALOR_PARCELA_EXPR}, ${ESTORNADO_EXPR} AS estornado, ${PARCELAS_CANCELADAS_EXPR} AS parcelas_canceladas,
              ${podeEditarExpr(1)}
       ${FROM_BASE}
@@ -261,7 +262,7 @@ router.get('/caixa', autenticar, async (req, res, next) => {
               c.moeda_original, c.valor_original, c.conversao,
               c.estorno_de_id, c.estorno_a_identificar, ${ESTORNADO_EXPR} AS estornado,
               ${PARCELAS_CANCELADAS_EXPR} AS parcelas_canceladas,
-              p.nome AS pessoa_nome, cat.nome AS categoria_nome, cc.nome AS cartao_conta_nome,
+              p.nome AS pessoa_nome, cat.nome AS categoria_nome, CASE WHEN cc.tipo = 'dinheiro' AND cc.titular_id <> $1 THEN 'Carteira de ' || (SELECT dono.nome FROM pessoas dono WHERE dono.id = cc.titular_id) ELSE cc.nome END AS cartao_conta_nome,
               ${podeEditarExpr(1)}
        FROM parcelas_com_caixa pc
        JOIN compras c ON c.id = pc.compra_id
@@ -283,7 +284,7 @@ router.get('/:id', autenticar, async (req, res, next) => {
   try {
     const pessoaId = (req as any).usuario.id;
     const { rows } = await pool.query(
-      `SELECT c.*, p.nome AS pessoa_nome, cat.nome AS categoria_nome, cc.nome AS cartao_conta_nome,
+      `SELECT c.*, p.nome AS pessoa_nome, cat.nome AS categoria_nome, CASE WHEN cc.tipo = 'dinheiro' AND cc.titular_id <> $2 THEN 'Carteira de ' || (SELECT dono.nome FROM pessoas dono WHERE dono.id = cc.titular_id) ELSE cc.nome END AS cartao_conta_nome,
               ${VALOR_PARCELA_EXPR}, ${ESTORNADO_EXPR} AS estornado, ${PARCELAS_CANCELADAS_EXPR} AS parcelas_canceladas,
               EXISTS (SELECT 1 FROM acerto_despesas a WHERE a.origem_id = c.id) AS em_acerto, ${podeEditarExpr(2)}
        ${FROM_BASE}
@@ -295,7 +296,7 @@ router.get('/:id', autenticar, async (req, res, next) => {
     res.json({
       ...rows[0],
       pagadores: await pagadoresDaCompra(pool, rows[0].id),
-      estornos: await estornosDaCompra(pool, rows[0].id),
+      estornos: await estornosDaCompra(pool, rows[0].id, pessoaId),
     });
   } catch (err) {
     next(err);
@@ -332,7 +333,7 @@ router.post('/', autenticar, async (req, res, next) => {
     const {
       casa_id, pessoa_id, categoria_id, descricao, cartao_conta_id,
       forma_pagamento_id, data, competencia, total_parcelas, valor_parcela,
-      despesa_fixa_id, competencia_referencia, acerto_eixo,
+      despesa_fixa_id, competencia_referencia, acerto_eixo, dinheiro_de_pessoa_id,
     } = req.body;
     const pessoaId = (req as any).usuario.id;
 
@@ -384,11 +385,15 @@ router.post('/', autenticar, async (req, res, next) => {
 
       // cartão/conta OMITIDO (undefined) herda o padrão do contrato vinculado;
       // null explícito = sem cartão (dinheiro deliberado, não sobrescrever)
-      const cartaoContaEfetivo = cartao_conta_id === undefined ? vinculo.cartaoContaPadrao : orNull(cartao_conta_id);
+      const contaPedida = cartao_conta_id === undefined ? vinculo.cartaoContaPadrao : orNull(cartao_conta_id);
 
-      await validarFormaPagamento(forma_pagamento_id, cartaoContaEfetivo);
-      const erroAcesso = await erroSemAcessoAConta(client, pessoaId, cartaoContaEfetivo, [vinculo.cartaoContaPadrao]);
+      const erroAcesso = await erroSemAcessoAConta(client, pessoaId, contaPedida, [vinculo.cartaoContaPadrao]);
       if (erroAcesso) throw new ErroValidacaoCompra(erroAcesso);
+      const cartaoContaEfetivo = await contaDaDespesa(client, {
+        casaId: Number(casa_id), formaPagamentoId: forma_pagamento_id, contaId: contaPedida as number | null,
+        lancadorId: pessoaId, dinheiroDePessoaId: dinheiro_de_pessoa_id,
+      });
+      await validarFormaPagamento(forma_pagamento_id, cartaoContaEfetivo);
       const erroMoedaConta = await erroContaDeOutraMoeda(client, cartaoContaEfetivo, casa_id);
       if (erroMoedaConta) throw new ErroValidacaoCompra(erroMoedaConta);
 
@@ -416,7 +421,7 @@ router.post('/', autenticar, async (req, res, next) => {
       res.status(201).json({ ...compra, valor_parcela, parcelas });
     } catch (err) {
       await client.query('ROLLBACK');
-      if (err instanceof ErroValidacaoCompra) {
+      if (err instanceof ErroValidacaoCompra || err instanceof ErroCarteira) {
         return res.status(400).json({ erro: err.message });
       }
       throw err;
@@ -479,7 +484,7 @@ router.put('/:id', autenticar, async (req, res, next) => {
     const {
       casa_id, pessoa_id, categoria_id, descricao, cartao_conta_id,
       forma_pagamento_id, data, competencia, total_parcelas, valor_parcela,
-      despesa_fixa_id, competencia_referencia, acerto_eixo,
+      despesa_fixa_id, competencia_referencia, acerto_eixo, dinheiro_de_pessoa_id,
     } = req.body;
 
     if (!casa_id || !pessoa_id || !categoria_id || !data || !competencia || valor_parcela === undefined) {
@@ -528,12 +533,16 @@ router.put('/:id', autenticar, async (req, res, next) => {
 
       // cartão/conta OMITIDO (undefined) herda o padrão do contrato vinculado;
       // null explícito = sem cartão (dinheiro deliberado, não sobrescrever)
-      const cartaoContaEfetivo = cartao_conta_id === undefined ? vinculo.cartaoContaPadrao : orNull(cartao_conta_id);
+      const contaPedida = cartao_conta_id === undefined ? vinculo.cartaoContaPadrao : orNull(cartao_conta_id);
 
-      await validarFormaPagamento(forma_pagamento_id, cartaoContaEfetivo);
-      const { rows: anterior } = await client.query('SELECT cartao_conta_id FROM compras WHERE id = $1', [req.params.id]);
-      const erroAcesso = await erroSemAcessoAConta(client, pessoaId, cartaoContaEfetivo, [anterior[0]?.cartao_conta_id, vinculo.cartaoContaPadrao]);
+      const { rows: anterior } = await client.query('SELECT cartao_conta_id, forma_pagamento_id, lancado_por_id FROM compras WHERE id = $1', [req.params.id]);
+      const erroAcesso = await erroSemAcessoAConta(client, pessoaId, contaPedida, [anterior[0]?.cartao_conta_id, vinculo.cartaoContaPadrao]);
       if (erroAcesso) throw new ErroValidacaoCompra(erroAcesso);
+      const cartaoContaEfetivo = await contaDaDespesa(client, {
+        casaId: Number(casa_id), formaPagamentoId: forma_pagamento_id, contaId: contaPedida as number | null,
+        lancadorId: pessoaId, dinheiroDePessoaId: dinheiro_de_pessoa_id, anterior: anterior[0],
+      });
+      await validarFormaPagamento(forma_pagamento_id, cartaoContaEfetivo);
       const erroMoedaConta = await erroContaDeOutraMoeda(client, cartaoContaEfetivo, casa_id);
       if (erroMoedaConta) throw new ErroValidacaoCompra(erroMoedaConta);
 
@@ -578,7 +587,7 @@ router.put('/:id', autenticar, async (req, res, next) => {
       res.json({ ...compra, valor_parcela, parcelas });
     } catch (err) {
       await client.query('ROLLBACK');
-      if (err instanceof ErroValidacaoCompra) {
+      if (err instanceof ErroValidacaoCompra || err instanceof ErroCarteira) {
         return res.status(400).json({ erro: err.message });
       }
       throw err;

@@ -1,0 +1,106 @@
+paths:
+  transferencias:
+    get:
+      tags: [Cartões e Contas]
+      summary: Saques e depósitos de uma carteira
+      description: >
+        Os 20 mais recentes, sem os desfeitos. Para quem é titular da carteira ou
+        foi autorizado (404 para os demais).
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: carteira_id
+          in: query
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: Lista
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/schemas/SaqueOuDeposito"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+    post:
+      tags: [Cartões e Contas]
+      summary: Registra um saque ou depósito à mão
+      description: >
+        Transferência entre uma conta do banco (débito ou aplicação) e uma
+        carteira, na mesma moeda: origem no banco é saque, origem na carteira é
+        depósito. Quem registra precisa ser titular ou gestor das duas (404). A
+        data não pode ser futura. A revisão do extrato importado depois oferece
+        a linha para esta mesma transferência.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [conta_origem_id, conta_destino_id, valor, data]
+              properties:
+                conta_origem_id: { type: integer, example: 3 }
+                conta_destino_id: { type: integer, example: 9 }
+                valor: { type: number, example: 200 }
+                data: { type: string, format: date, example: "2026-12-08" }
+      responses:
+        "201":
+          description: Registrado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: integer, example: 12 }
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+
+  transferencias-id:
+    delete:
+      tags: [Cartões e Contas]
+      summary: Desfaz um saque ou depósito
+      description: >
+        Só transferências com uma carteira que a pessoa alcança (404). Quem pode
+        desfazer segue a regra das transferências (403).
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/Id"
+      responses:
+        "204":
+          description: Desfeito
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+
+schemas:
+  SaqueOuDeposito:
+    type: object
+    properties:
+      id: { type: integer, example: 12 }
+      tipo: { type: string, enum: [saque, deposito] }
+      valor: { type: number, example: 200 }
+      data: { type: string, format: date }
+      conta_nome:
+        type: string
+        nullable: true
+        description: Conta do banco; null para quem não é titular nem gestor dela.
+      criada_por_nome: { type: string, nullable: true }
+      no_extrato: { type: boolean, description: "Já há linha de extrato ligada." }
+      pode_desfazer: { type: boolean }

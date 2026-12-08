@@ -153,6 +153,14 @@ schemas:
           Ex.: PIX sai de uma conta real; dinheiro físico não exige. No PUT,
           omitido mantém o valor atual.
         example: true
+      usa_carteira:
+        type: boolean
+        default: false
+        description: >
+          Quando true, a despesa com esta forma sai da carteira de dinheiro vivo
+          (ver `CompraInput.cartao_conta_id`). No PUT, omitido mantém o valor
+          atual.
+        example: false
 
   FormaPagamento:
     allOf:
