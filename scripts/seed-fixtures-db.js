@@ -131,8 +131,9 @@ async function main() {
     for (const person of people) {
       const pessoal = await client.query(
         `INSERT INTO casas (nome, pessoal, dono_pessoa_id, usa_custeio)
-         VALUES ('Pessoal', true, $1, false)
-         ON CONFLICT (dono_pessoa_id) WHERE pessoal DO NOTHING
+         SELECT 'Pessoal', true, $1::integer, false
+          WHERE NOT EXISTS (SELECT 1 FROM casas WHERE pessoal AND dono_pessoa_id = $1 AND nome = 'Pessoal')
+         ON CONFLICT DO NOTHING
          RETURNING id`,
         [person.pessoaId],
       );
