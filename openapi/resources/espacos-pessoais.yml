@@ -1,0 +1,59 @@
+paths:
+  espacos-pessoais:
+    post:
+      tags: [Casas]
+      summary: Cria (ou devolve) o espaço pessoal da pessoa numa moeda
+      description: >
+        Espaço por moeda: quem cadastra uma conta numa moeda em que ainda não tem
+        casa ganha um espaço pessoal nela, chamado "Espaço real", "Espaço dólar",
+        "Espaço euro", "Espaço libra" ou "Espaço iene". Só a pessoa é membro; sem
+        custeio, sem renomear, sem desativar e com moeda fixa. Idempotente por
+        pessoa e moeda: se ela já tem um espaço pessoal nessa moeda (inclusive o
+        base "Pessoal"), devolve o existente com 200. Só aparece em `GET /casas`
+        e no dashboard para quem manda `espaco-por-moeda` em `X-App-Suporta`.
+        Esses nomes não servem para casa compartilhada.
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [moeda]
+              properties:
+                moeda:
+                  type: string
+                  enum: [BRL, USD, EUR, GBP, JPY]
+                  example: USD
+      responses:
+        "200":
+          description: A pessoa já tinha espaço pessoal nessa moeda
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/EspacoPessoal"
+        "201":
+          description: Espaço criado
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/EspacoPessoal"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+
+schemas:
+  EspacoPessoal:
+    type: object
+    properties:
+      id:
+        type: integer
+        example: 12
+      nome:
+        type: string
+        example: Espaço dólar
+      criado:
+        type: boolean
+        description: Se foi criado nesta chamada.

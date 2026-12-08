@@ -1,3 +1,4 @@
+import { SQL_ESPACO_EXTRA } from './espacoPorMoeda';
 import pool from '../db';
 import { competenciaParaData, adicionarMesesCompetencia } from '../utils/competencia';
 
@@ -55,7 +56,9 @@ export async function calcularResumo(
   casaId?: number,
   // P1: versão antiga do app não recebe casas que não são em reais
   incluirEstrangeiras = true,
-  db: { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> } = pool
+  db: { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> } = pool,
+  // app sem a capacidade espaco-por-moeda não recebe os espaços pessoais extras
+  incluirEspacosExtras = true
 ): Promise<Dashboard> {
   const casasParams: unknown[] = [pessoaId];
   let casasQuery = `SELECT c.id, c.nome, c.usa_custeio, c.pessoal, c.moeda, c.pais FROM casas c
@@ -66,6 +69,7 @@ export async function calcularResumo(
     casasQuery += ' AND c.id = $2';
   }
   if (!incluirEstrangeiras) casasQuery += " AND c.moeda = 'BRL'";
+  if (!incluirEspacosExtras) casasQuery += ` AND NOT ${SQL_ESPACO_EXTRA('c')}`;
   casasQuery += ' ORDER BY c.nome';
   const { rows: casasRows } = await db.query(casasQuery, casasParams);
 

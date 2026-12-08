@@ -3,6 +3,8 @@ import { getSupabaseUser } from '../config/supabase';
 import pool from '../db';
 import { autenticar } from '../middleware/auth';
 import { garantirCasaPessoal } from '../services/casaPessoal';
+import { definirPaisDeResidencia } from '../services/paisDeResidencia';
+import { ErroPaisDeResidencia } from '../services/moedaDoPais';
 
 const router = Router();
 
@@ -13,6 +15,17 @@ router.get('/me', autenticar, async (req, res, next) => {
     await garantirCasaPessoal(pool, (req as any).usuario.id);
     res.json((req as any).usuario);
   } catch (err) {
+    next(err);
+  }
+});
+
+// País onde a pessoa mora: decide a moeda do espaço pessoal. O app pergunta no
+// primeiro acesso de quem ainda não respondeu (`pais_residencia` nulo em /auth/me).
+router.put('/me/pais-residencia', autenticar, async (req, res, next) => {
+  try {
+    res.json(await definirPaisDeResidencia(pool, (req as any).usuario.id, req.body?.pais));
+  } catch (err) {
+    if (err instanceof ErroPaisDeResidencia) return res.status(err.status).json({ erro: err.message });
     next(err);
   }
 });
