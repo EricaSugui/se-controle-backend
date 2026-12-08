@@ -9,6 +9,7 @@ import { erroMoedaIgualACasa } from '../services/moedaDaCasa';
 import { lerMoedaOriginalReceitaFixa } from '../utils/moedaOriginal';
 import { calcularStatusReceitasFixas } from '../services/receitasFixasStatus';
 import createExcecoesRouter from './excecoesFixasRouter';
+import { erroSemAcessoAConta } from '../services/acessoLancamento';
 
 const router = Router();
 const orNull = (value: unknown) => (value === undefined ? null : value);
@@ -179,6 +180,12 @@ router.post('/', autenticar, async (req, res, next) => {
       return res.status(400).json({ erro: 'origem_id inválido' });
     }
 
+    {
+      // nova versão de um contrato pode manter a conta do anterior
+      const { rows: antes } = await pool.query('SELECT conta_destino_id AS conta FROM receitas_fixas WHERE id = $1', [receita_fixa_anterior_id ?? null]);
+      const erroAcesso = await erroSemAcessoAConta(pool, pessoaId, conta_destino_id, [antes[0]?.conta]);
+      if (erroAcesso) return res.status(400).json({ erro: erroAcesso });
+    }
     const erroConta = (await validarContaDestino(conta_destino_id)) ?? (await erroContaDeOutraMoeda(pool, conta_destino_id, casa_id));
     if (erroConta) return res.status(400).json({ erro: erroConta });
 
@@ -246,6 +253,10 @@ router.put('/:id', autenticar, async (req, res, next) => {
       return res.status(400).json({ erro: 'origem_id inválido' });
     }
 
+    {
+      const erroAcesso = await erroSemAcessoAConta(pool, pessoaId, conta_destino_id, [atual.conta_destino_id]);
+      if (erroAcesso) return res.status(400).json({ erro: erroAcesso });
+    }
     const erroConta = (await validarContaDestino(conta_destino_id)) ?? (await erroContaDoContrato(pool, 'receitas_fixas', req.params.id, conta_destino_id));
     if (erroConta) return res.status(400).json({ erro: erroConta });
 

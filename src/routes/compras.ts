@@ -17,6 +17,7 @@ import {
 } from '../services/estorno';
 import { comprasParaIdentificar, ErroDecisao } from '../services/extrato/revisao';
 import { descartarPagadoresDeFora, erroNosPagadores, gravarPagadores, lerPagadores, pagadoresDaCompra } from '../services/rateioDaCompra';
+import { erroSemAcessoAConta } from '../services/acessoLancamento';
 
 const router = Router();
 function orNull<T>(value: T | undefined): T | null {
@@ -386,6 +387,8 @@ router.post('/', autenticar, async (req, res, next) => {
       const cartaoContaEfetivo = cartao_conta_id === undefined ? vinculo.cartaoContaPadrao : orNull(cartao_conta_id);
 
       await validarFormaPagamento(forma_pagamento_id, cartaoContaEfetivo);
+      const erroAcesso = await erroSemAcessoAConta(client, pessoaId, cartaoContaEfetivo, [vinculo.cartaoContaPadrao]);
+      if (erroAcesso) throw new ErroValidacaoCompra(erroAcesso);
       const erroMoedaConta = await erroContaDeOutraMoeda(client, cartaoContaEfetivo, casa_id);
       if (erroMoedaConta) throw new ErroValidacaoCompra(erroMoedaConta);
 
@@ -528,6 +531,9 @@ router.put('/:id', autenticar, async (req, res, next) => {
       const cartaoContaEfetivo = cartao_conta_id === undefined ? vinculo.cartaoContaPadrao : orNull(cartao_conta_id);
 
       await validarFormaPagamento(forma_pagamento_id, cartaoContaEfetivo);
+      const { rows: anterior } = await client.query('SELECT cartao_conta_id FROM compras WHERE id = $1', [req.params.id]);
+      const erroAcesso = await erroSemAcessoAConta(client, pessoaId, cartaoContaEfetivo, [anterior[0]?.cartao_conta_id, vinculo.cartaoContaPadrao]);
+      if (erroAcesso) throw new ErroValidacaoCompra(erroAcesso);
       const erroMoedaConta = await erroContaDeOutraMoeda(client, cartaoContaEfetivo, casa_id);
       if (erroMoedaConta) throw new ErroValidacaoCompra(erroMoedaConta);
 
@@ -599,6 +605,12 @@ router.post('/:id/estornos', autenticar, async (req, res, next) => {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      const { rows: original } = await client.query('SELECT cartao_conta_id FROM compras WHERE id = $1', [compraId]);
+      const erroAcesso = await erroSemAcessoAConta(client, pessoaId, cartao_conta_id, [original[0]?.cartao_conta_id]);
+      if (erroAcesso) {
+        await client.query('ROLLBACK');
+        return res.status(400).json({ erro: erroAcesso });
+      }
       const estorno = await registrarEstorno(client, pessoaId, {
         compraId, centavos: Math.round(valor * 100), data, cartaoContaId: cartao_conta_id,
       });
