@@ -16,7 +16,9 @@ paths:
         Sem `conta-com-moeda` em `X-App-Suporta`, só as contas em reais (BRL).
 
         Sem `carteira` em `X-App-Suporta`, as carteiras de dinheiro vivo (tipo
-        `dinheiro`) não vêm. Cada carteira só é vista por quem é titular.
+        `dinheiro`) não vêm. Cada carteira é vista por quem é titular e por quem
+        foi autorizado a lançar nela (`gestores`), que a recebe com o nome
+        "Carteira de {titular}". Elas trazem `saldo_atual`.
       security:
         - bearerAuth: []
       parameters:
@@ -74,8 +76,9 @@ paths:
         `titular_id` nem envia `gestores_ids` (403). O titular só passa a conta
         para alguém de casa em que é admin (403).
 
-        Na carteira (tipo `dinheiro`) só mudam `saldo_base` e `saldo_base_data`,
-        obrigatórios; os demais campos são ignorados. Ela também não é
+        Na carteira (tipo `dinheiro`) só mudam o saldo de partida (`saldo_base`
+        e `saldo_base_data`, juntos) e `gestores_ids`, quem pode lançar nela
+        (só o titular, 403); os demais campos são ignorados. Ela também não é
         desativada nem compartilhada (400).
       security:
         - bearerAuth: []
@@ -368,6 +371,15 @@ schemas:
           created_at:
             type: string
             format: date-time
+          saldo_atual:
+            type: number
+            nullable: true
+            readOnly: true
+            description: >
+              Só na carteira, e só para titular ou quem foi autorizado:
+              saldo-base mais o lançado depois dele até hoje; null sem
+              saldo-base. Presente apenas na listagem.
+            example: 80
           pode_editar:
             type: boolean
             readOnly: true

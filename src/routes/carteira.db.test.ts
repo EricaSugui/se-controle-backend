@@ -102,7 +102,21 @@ descrever('carteira de dinheiro vivo (banco real)', () => {
     expect(await contaDa(corpo.id)).toBe(await carteiraDe(ana));
   });
 
-  it('"dinheiro de quem" usa a carteira da pessoa escolhida, que precisa ter login', async () => {
+  const autorizar = async (dono: number, quem: number[]) => {
+    const antes = quemChama;
+    quemChama = dono;
+    await pedir('GET', '/auth/me');
+    const r = await pedir('PUT', `/cartoes-contas/${await carteiraDe(dono)}`, { gestores_ids: quem });
+    quemChama = antes;
+    return r;
+  };
+
+  it('"dinheiro de quem" só vale com a autorização de quem é dono da carteira', async () => {
+    const semAutorizacao = await pedir('POST', '/compras', despesa({ dinheiro_de_pessoa_id: bia }));
+    expect(semAutorizacao.status).toBe(400);
+    expect(semAutorizacao.corpo.erro).toMatch(/não autorizou/);
+
+    expect((await autorizar(bia, [ana])).status).toBe(200);
     const daBia = await pedir('POST', '/compras', despesa({ dinheiro_de_pessoa_id: bia }));
     expect(daBia.status).toBe(201);
     expect(await contaDa(daBia.corpo.id)).toBe(await carteiraDe(bia));
@@ -110,6 +124,22 @@ descrever('carteira de dinheiro vivo (banco real)', () => {
     expect((await pedir('POST', '/compras', despesa({ dinheiro_de_pessoa_id: semLogin }))).status).toBe(400);
     const outraForma = despesa({ forma_pagamento_id: pix, cartao_conta_id: banco, dinheiro_de_pessoa_id: bia });
     expect((await pedir('POST', '/compras', outraForma)).status).toBe(400);
+  });
+
+  it('quem foi autorizado vê a carteira com o nome e o saldo, e não muda a autorização', async () => {
+    await autorizar(bia, [ana]);
+    const daBia = await carteiraDe(bia);
+    const hoje = new Date().toISOString().slice(0, 10);
+    expect((await pedir('PUT', `/cartoes-contas/${daBia}`, { saldo_base: 100, saldo_base_data: '2026-01-01' })).status).toBe(200);
+    await pedir('POST', '/compras', despesa({ dinheiro_de_pessoa_id: bia, data: '2026-01-02', competencia: 'JAN-26' }));
+    expect(hoje > '2026-01-02').toBe(true);
+
+    const lista = await pedir('GET', '/cartoes-contas', undefined, 'carteira');
+    const vista = lista.corpo.find((c: any) => c.id === daBia);
+    expect(vista.nome).toMatch(/^Carteira de Bia/);
+    expect(vista).toMatchObject({ papel: 'gestor', saldo_atual: 90 });
+    expect(vista).not.toHaveProperty('carteira_desde');
+    expect((await pedir('PUT', `/cartoes-contas/${daBia}`, { gestores_ids: [] })).status).toBe(403);
   });
 
   it('respeita a conta informada que não é carteira', async () => {

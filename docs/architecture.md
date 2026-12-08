@@ -237,9 +237,10 @@ confirmação, e desfazer o remove.
 `services/carteira.ts`. Uma conta `dinheiro` por pessoa com login e moeda
 (migration `1785300000037`), criada em `/auth/me` depois do país de residência,
 ou no primeiro gasto naquela moeda. A despesa com forma `usa_carteira` e sem
-conta sai da carteira de quem lança, ou de `dinheiro_de_pessoa_id`. Só quem é
-titular a vê; os outros leem "Carteira de {nome}" na despesa. Dela só muda o
-saldo de partida. Ainda não: saque e depósito (a carteira fica fora de
+conta sai da carteira de quem lança, ou de `dinheiro_de_pessoa_id`, se essa
+pessoa autorizou (gravado em `cartao_conta_gestores`). Só titular e autorizados
+a veem, com `saldo_atual`; os outros leem "Carteira de {nome}" na despesa. Dela
+só mudam o saldo de partida e a autorização. Ainda não: saque e depósito (a carteira fica fora de
 transferência, repasse e importação) e a projeção.
 
 ## CPF na importação

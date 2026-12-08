@@ -5,7 +5,7 @@ import pool from '../db';
 import { autenticar } from '../middleware/auth';
 import { ehNumeroValido } from '../utils/numero';
 import { hojeNoFuso } from '../utils/fuso';
-import { conferirSaldo, corrigirSaldoBase, desfazerCorrecao, ErroAjuste } from '../services/conferenciaSaldo';
+import { conferirSaldo, corrigirSaldoBase, desfazerCorrecao, ErroAjuste, saldoPeloLancado } from '../services/conferenciaSaldo';
 import { acessoConta } from '../services/extrato/acessoConta';
 import { valorEmCentavos } from '../services/extrato/normalizar';
 import { CAPACIDADE_CARTEIRA, ERRO_CARTEIRA_FIXA, TIPO_CARTEIRA } from '../services/carteira';
@@ -79,6 +79,8 @@ router.get('/', autenticar, async (req, res, next) => {
     const params: unknown[] = [pessoaId];
     let query = `
       SELECT cc.*,
+             CASE WHEN cc.tipo = 'dinheiro' THEN (SELECT dono.nome FROM pessoas dono WHERE dono.id = cc.titular_id) END AS carteira_de,
+             CASE WHEN cc.tipo = 'dinheiro' THEN cc.saldo_base_data::text END AS carteira_desde,
              (cc.titular_id = $1 OR g.pessoa_id IS NOT NULL) AS pode_editar,
              CASE WHEN cc.titular_id = $1 THEN 'titular' WHEN g.pessoa_id IS NOT NULL THEN 'gestor' END AS papel,
              COALESCE((
@@ -109,6 +111,17 @@ router.get('/', autenticar, async (req, res, next) => {
 
     query += ' ORDER BY cc.nome';
     const { rows } = await pool.query(query, params);
+    const hoje = hojeNoFuso((req as any).usuario.fuso_horario);
+    for (const conta of rows) {
+      const { carteira_de: dono, carteira_desde: desde } = conta;
+      delete conta.carteira_de;
+      delete conta.carteira_desde;
+      if (conta.tipo !== TIPO_CARTEIRA) continue;
+      if (conta.titular_id !== pessoaId) conta.nome = `Carteira de ${dono}`;
+      // sem o saldo de partida não há saldo para mostrar nem aviso
+      conta.saldo_atual =
+        conta.papel && desde ? await saldoPeloLancado(pool, conta.id, { saldo: Number(conta.saldo_base), data: desde }, hoje) : null;
+    }
     res.json(rows);
   } catch (err) {
     next(err);
@@ -249,6 +262,44 @@ async function papelNaConta(
   return { papel, titularId: titular_id, carteira: tipo === TIPO_CARTEIRA };
 }
 
+async function atualizarCarteira(req: any, res: any, acesso: { papel: 'titular' | 'gestor' | null; titularId: number | null }) {
+  const pessoaId: number = req.usuario.id;
+  const { saldo_base: saldo, saldo_base_data: desde } = req.body;
+  const mudaSaldo = presente(saldo) || presente(desde);
+  const gestores = lerGestoresIds(req.body.gestores_ids);
+  if (gestores === 'invalido') return res.status(400).json({ erro: 'gestores_ids deve ser uma lista de ids' });
+  if (!mudaSaldo && gestores === null) {
+    return res.status(400).json({ erro: 'na carteira, informe o saldo de partida ou quem pode lançar por você' });
+  }
+  if (mudaSaldo && (!ehNumeroValido(saldo) || !ehDataValida(desde))) {
+    return res.status(400).json({ erro: 'informe saldo_base e saldo_base_data juntos' });
+  }
+  if (gestores !== null) {
+    if (acesso.papel !== 'titular') return res.status(403).json({ erro: 'Só quem é dono da carteira escolhe quem lança nela' });
+    const erroGestores = await validarGestores(acesso.titularId!, gestores);
+    if (erroGestores) return res.status(400).json({ erro: erroGestores });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    if (gestores !== null) await gravarGestores(client, Number(req.params.id), gestores, pessoaId);
+    const { rows } = await client.query(
+      `UPDATE cartoes_contas
+          SET saldo_base = COALESCE($1, saldo_base), saldo_base_data = COALESCE($2, saldo_base_data)
+        WHERE id = $3 RETURNING *`,
+      [mudaSaldo ? saldo : null, mudaSaldo ? desde : null, req.params.id]
+    );
+    await client.query('COMMIT');
+    return res.json(rows[0]);
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 router.put('/:id', autenticar, async (req, res, next) => {
   try {
     const pessoaId = (req as any).usuario.id;
@@ -256,18 +307,8 @@ router.put('/:id', autenticar, async (req, res, next) => {
     if (acesso === 'nao_encontrado') return res.status(404).json({ erro: 'Registro não encontrado' });
     if (acesso.papel === null) return res.status(403).json({ erro: 'Você não tem permissão para editar este cartão/conta' });
 
-    // na carteira só muda o saldo de partida
-    if (acesso.carteira) {
-      const { saldo_base: saldo, saldo_base_data: desde } = req.body;
-      if (!ehNumeroValido(saldo) || !ehDataValida(desde)) {
-        return res.status(400).json({ erro: 'na carteira, informe saldo_base e saldo_base_data' });
-      }
-      const { rows } = await pool.query(
-        'UPDATE cartoes_contas SET saldo_base = $1, saldo_base_data = $2 WHERE id = $3 RETURNING *',
-        [saldo, desde, req.params.id]
-      );
-      return res.json(rows[0]);
-    }
+    // na carteira só mudam o saldo de partida e quem pode lançar pelo titular
+    if (acesso.carteira) return await atualizarCarteira(req, res, acesso);
 
     const { nome, tipo, titular_id, limite, dia_fechamento, dia_vencimento, saldo_base, saldo_base_data, conta_debito_id } = req.body;
 

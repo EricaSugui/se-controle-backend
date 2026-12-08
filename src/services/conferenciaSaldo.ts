@@ -160,6 +160,17 @@ async function lancamentosDaConta(db: Consulta, contaId: number, de: string, ate
   return rows.map((r) => ({ tipo: r.tipo, id: r.id, parcela: r.parcela, data: r.data, c: centavos(r.valor), descricao: r.descricao }));
 }
 
+/** Saldo-base mais o que foi lançado depois dele, até `hoje`. */
+export async function saldoPeloLancado(
+  db: Consulta,
+  contaId: number,
+  base: { saldo: number; data: string },
+  hoje: string
+): Promise<number> {
+  const depois = base.data < hoje ? soma(await lancamentosDaConta(db, contaId, base.data, hoje)) : 0;
+  return reais(centavos(base.saldo) + depois);
+}
+
 type Linha = {
   id: number;
   data: string;

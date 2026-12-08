@@ -1,6 +1,6 @@
 // Carteira de dinheiro vivo: uma conta 'dinheiro' por pessoa com login e por
-// moeda, que só a própria pessoa vê. O gasto numa forma de pagamento que usa a
-// carteira sai dela. Plano: se-controle-workspace,
+// moeda, que só a própria pessoa vê, além de quem ela autorizar a lançar por
+// ela. O gasto numa forma de pagamento que usa a carteira sai dela. Plano: se-controle-workspace,
 // docs/planos/carteira-dinheiro-vivo.md.
 
 import { moedaDaCasa } from './moedaDaCasa';
@@ -72,13 +72,23 @@ async function titularDaCarteira(db: Consulta, contaId: number | null | undefine
   return rows[0]?.titular_id ?? null;
 }
 
-async function donoPedido(db: Consulta, casaId: number, pessoaId: unknown): Promise<number> {
+// Pode usar a própria carteira, a de quem autorizou ("quem pode lançar por mim",
+// gravado em cartao_conta_gestores) e a que a despesa já tinha.
+async function donoPedido(db: Consulta, casaId: number, pessoaId: unknown, lancadorId: number, donoAtual: number | null): Promise<number> {
   const { rows } = await db.query(
-    `SELECT p.id FROM casa_pessoas cp JOIN pessoas p ON p.id = cp.pessoa_id
+    `SELECT p.id,
+            p.id = $3 OR EXISTS (SELECT 1 FROM cartoes_contas cc
+                                   JOIN cartao_conta_gestores g ON g.cartao_conta_id = cc.id AND g.pessoa_id = $3
+                                   JOIN casas ca ON ca.id = $1 AND ca.moeda = cc.moeda
+                                  WHERE cc.titular_id = p.id AND cc.tipo = 'dinheiro') AS autorizado
+       FROM casa_pessoas cp JOIN pessoas p ON p.id = cp.pessoa_id
       WHERE cp.casa_id = $1 AND p.id = $2 AND p.supabase_user_id IS NOT NULL`,
-    [casaId, Number.isInteger(pessoaId) ? pessoaId : null]
+    [casaId, Number.isInteger(pessoaId) ? pessoaId : null, lancadorId]
   );
   if (rows.length === 0) throw new ErroCarteira('Dinheiro de quem: escolha alguém desta casa que use o app.');
+  if (!rows[0].autorizado && rows[0].id !== donoAtual) {
+    throw new ErroCarteira('Essa pessoa ainda não autorizou você a lançar na carteira dela.');
+  }
   return rows[0].id;
 }
 
@@ -103,7 +113,7 @@ export async function contaDaDespesa(db: Consulta, pedido: PedidoDeDespesa): Pro
 
   let dono: number | null;
   if (escolheuDono) {
-    dono = await donoPedido(db, casaId, dinheiroDePessoaId);
+    dono = await donoPedido(db, casaId, dinheiroDePessoaId, lancadorId, await titularDaCarteira(db, anterior?.cartao_conta_id));
   } else {
     dono = (await titularDaCarteira(db, contaId)) ?? (await titularDaCarteira(db, anterior?.cartao_conta_id));
     if (dono === null) {

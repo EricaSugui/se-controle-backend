@@ -26,7 +26,7 @@ export async function casasParaQuitar(db: Consulta, umaId: number, outraId: numb
 
 /** SQL: a pessoa é a própria pendente, ou é titular ou gestora de alguma conta dela. */
 const respondePor = (pendente: string, pessoa: string) =>
-  `(${pendente} = ${pessoa} OR EXISTS (SELECT 1 FROM cartoes_contas c WHERE c.titular_id = ${pendente} AND c.tipo <> 'credito' AND ${podeConta('c', pessoa)}))`;
+  `(${pendente} = ${pessoa} OR EXISTS (SELECT 1 FROM cartoes_contas c WHERE c.titular_id = ${pendente} AND c.tipo NOT IN ('credito', 'dinheiro') AND ${podeConta('c', pessoa)}))`;
 
 /**
  * Para quem (ou de quem) o dinheiro da conta pode ter ido sem escolher a conta:

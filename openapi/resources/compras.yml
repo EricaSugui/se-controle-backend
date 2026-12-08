@@ -549,7 +549,8 @@ schemas:
         writeOnly: true
         description: >
           "Dinheiro de quem": usa a carteira desta pessoa, que precisa ser da
-          casa e ter login. Só com forma `usa_carteira` (400 nas outras).
+          casa, ter login e ter autorizado quem lança (ver o PUT da carteira).
+          Só com forma `usa_carteira` (400 nas outras).
         example: null
       data:
         type: string
