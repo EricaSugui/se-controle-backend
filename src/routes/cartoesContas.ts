@@ -5,9 +5,11 @@ import pool from '../db';
 import { autenticar } from '../middleware/auth';
 import { ehNumeroValido } from '../utils/numero';
 import { hojeNoFuso } from '../utils/fuso';
-import { conferirSaldo, corrigirSaldoBase, desfazerCorrecao, ErroAjuste } from '../services/conferenciaSaldo';
+import { conferirSaldo, corrigirSaldoBase, desfazerCorrecao, ErroAjuste, saldoPeloLancado } from '../services/conferenciaSaldo';
 import { acessoConta } from '../services/extrato/acessoConta';
 import { valorEmCentavos } from '../services/extrato/normalizar';
+import { CAPACIDADE_CARTEIRA, ERRO_CARTEIRA_FIXA, TIPO_CARTEIRA } from '../services/carteira';
+import { clienteSuporta } from '../services/moedaDaCasa';
 
 const router = Router();
 const orNull = (value: unknown) => (value === undefined ? null : value);
@@ -51,6 +53,7 @@ async function validarCamposCartaoConta(body: any, moeda: string = 'BRL'): Promi
     if (presente(conta_debito_id)) {
       const { rows } = await pool.query('SELECT tipo, titular_id FROM cartoes_contas WHERE id = $1', [conta_debito_id]);
       if (rows.length === 0) return 'conta_debito_id inválido';
+      if (rows[0].tipo === 'dinheiro') return 'a fatura não é paga pela carteira';
       if (rows[0].tipo === 'credito') return 'conta_debito_id deve apontar para uma conta (débito/aplicação), não para outro cartão de crédito';
       if (rows[0].titular_id !== Number(titular_id)) return 'a conta que paga a fatura deve pertencer ao mesmo titular do cartão';
       const erroMoeda = await erroContasDeMoedasDiferentesPorMoeda(conta_debito_id, moeda);
@@ -76,6 +79,8 @@ router.get('/', autenticar, async (req, res, next) => {
     const params: unknown[] = [pessoaId];
     let query = `
       SELECT cc.*,
+             CASE WHEN cc.tipo = 'dinheiro' THEN (SELECT dono.nome FROM pessoas dono WHERE dono.id = cc.titular_id) END AS carteira_de,
+             CASE WHEN cc.tipo = 'dinheiro' THEN cc.saldo_base_data::text END AS carteira_desde,
              (cc.titular_id = $1 OR g.pessoa_id IS NOT NULL) AS pode_editar,
              CASE WHEN cc.titular_id = $1 THEN 'titular' WHEN g.pessoa_id IS NOT NULL THEN 'gestor' END AS papel,
              COALESCE((
@@ -96,6 +101,8 @@ router.get('/', autenticar, async (req, res, next) => {
 
     // app antigo não sabe mostrar valor em outra moeda: só vê as contas em reais
     if (!clienteSuportaContaComMoeda(req)) query += " AND cc.moeda = 'BRL'";
+    // a carteira só vem para app que sabe mostrá-la
+    if (!clienteSuporta(req, CAPACIDADE_CARTEIRA)) query += " AND cc.tipo <> 'dinheiro'";
 
     if (ativo !== undefined) {
       params.push(ativo === 'true');
@@ -104,6 +111,17 @@ router.get('/', autenticar, async (req, res, next) => {
 
     query += ' ORDER BY cc.nome';
     const { rows } = await pool.query(query, params);
+    const hoje = hojeNoFuso((req as any).usuario.fuso_horario);
+    for (const conta of rows) {
+      const { carteira_de: dono, carteira_desde: desde } = conta;
+      delete conta.carteira_de;
+      delete conta.carteira_desde;
+      if (conta.tipo !== TIPO_CARTEIRA) continue;
+      if (conta.titular_id !== pessoaId) conta.nome = `Carteira de ${dono}`;
+      // sem o saldo de partida não há saldo para mostrar nem aviso
+      conta.saldo_atual =
+        conta.papel && desde ? await saldoPeloLancado(pool, conta.id, { saldo: Number(conta.saldo_base), data: desde }, hoje) : null;
+    }
     res.json(rows);
   } catch (err) {
     next(err);
@@ -231,17 +249,56 @@ async function gravarGestores(
 async function papelNaConta(
   pessoaId: number,
   cartaoContaId: string
-): Promise<{ papel: 'titular' | 'gestor' | null; titularId: number | null } | 'nao_encontrado'> {
+): Promise<{ papel: 'titular' | 'gestor' | null; titularId: number | null; carteira: boolean } | 'nao_encontrado'> {
   const { rows } = await pool.query(
-    `SELECT cc.titular_id,
+    `SELECT cc.titular_id, cc.tipo,
             EXISTS (SELECT 1 FROM cartao_conta_gestores g WHERE g.cartao_conta_id = cc.id AND g.pessoa_id = $2) AS gerencia
        FROM cartoes_contas cc WHERE cc.id = $1`,
     [cartaoContaId, pessoaId]
   );
   if (rows.length === 0) return 'nao_encontrado';
-  const { titular_id, gerencia } = rows[0];
+  const { titular_id, tipo, gerencia } = rows[0];
   const papel = titular_id === pessoaId ? 'titular' : gerencia ? 'gestor' : null;
-  return { papel, titularId: titular_id };
+  return { papel, titularId: titular_id, carteira: tipo === TIPO_CARTEIRA };
+}
+
+async function atualizarCarteira(req: any, res: any, acesso: { papel: 'titular' | 'gestor' | null; titularId: number | null }) {
+  const pessoaId: number = req.usuario.id;
+  const { saldo_base: saldo, saldo_base_data: desde } = req.body;
+  const mudaSaldo = presente(saldo) || presente(desde);
+  const gestores = lerGestoresIds(req.body.gestores_ids);
+  if (gestores === 'invalido') return res.status(400).json({ erro: 'gestores_ids deve ser uma lista de ids' });
+  if (!mudaSaldo && gestores === null) {
+    return res.status(400).json({ erro: 'na carteira, informe o saldo de partida ou quem pode lançar por você' });
+  }
+  if (mudaSaldo && (!ehNumeroValido(saldo) || !ehDataValida(desde))) {
+    return res.status(400).json({ erro: 'informe saldo_base e saldo_base_data juntos' });
+  }
+  if (gestores !== null) {
+    if (acesso.papel !== 'titular') return res.status(403).json({ erro: 'Só quem é dono da carteira escolhe quem lança nela' });
+    const erroGestores = await validarGestores(acesso.titularId!, gestores);
+    if (erroGestores) return res.status(400).json({ erro: erroGestores });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    if (gestores !== null) await gravarGestores(client, Number(req.params.id), gestores, pessoaId);
+    const { rows } = await client.query(
+      `UPDATE cartoes_contas
+          SET saldo_base = COALESCE($1, saldo_base), saldo_base_data = COALESCE($2, saldo_base_data),
+              saldo_base_em = CASE WHEN $1::numeric IS NULL THEN saldo_base_em ELSE now() END
+        WHERE id = $3 RETURNING *`,
+      [mudaSaldo ? saldo : null, mudaSaldo ? desde : null, req.params.id]
+    );
+    await client.query('COMMIT');
+    return res.json(rows[0]);
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
 }
 
 router.put('/:id', autenticar, async (req, res, next) => {
@@ -250,6 +307,9 @@ router.put('/:id', autenticar, async (req, res, next) => {
     const acesso = await papelNaConta(pessoaId, req.params.id);
     if (acesso === 'nao_encontrado') return res.status(404).json({ erro: 'Registro não encontrado' });
     if (acesso.papel === null) return res.status(403).json({ erro: 'Você não tem permissão para editar este cartão/conta' });
+
+    // na carteira só mudam o saldo de partida e quem pode lançar pelo titular
+    if (acesso.carteira) return await atualizarCarteira(req, res, acesso);
 
     const { nome, tipo, titular_id, limite, dia_fechamento, dia_vencimento, saldo_base, saldo_base_data, conta_debito_id } = req.body;
 
@@ -348,6 +408,7 @@ async function setAtivo(req: any, res: any, next: any, ativo: boolean) {
     const acesso = await papelNaConta(pessoaId, req.params.id);
     if (acesso === 'nao_encontrado') return res.status(404).json({ erro: 'Registro não encontrado' });
     if (acesso.papel !== 'titular') return res.status(403).json({ erro: 'Você não tem permissão para alterar este cartão/conta' });
+    if (acesso.carteira) return res.status(400).json({ erro: ERRO_CARTEIRA_FIXA });
 
     const { rows } = await pool.query(
       'UPDATE cartoes_contas SET ativo = $1 WHERE id = $2 RETURNING *',
@@ -372,6 +433,7 @@ router.get('/:id/conferencia-saldo', autenticar, async (req, res, next) => {
     const acesso = await acessoConta(pool, usuario.id, contaId);
     if (!acesso) return res.status(404).json({ erro: 'Conta não encontrada' });
     if (acesso.conta.tipo === 'credito') return res.status(400).json({ erro: 'Cartão de crédito não tem saldo para conferir.' });
+    if (acesso.conta.tipo === TIPO_CARTEIRA) return res.status(400).json({ erro: 'A carteira não tem extrato para conferir.' });
     if (acesso.conta.moeda !== 'BRL') return res.status(400).json({ erro: 'A conferência de saldo ainda não vale para conta em outra moeda.' });
 
     const { data, saldo } = req.query;
@@ -395,6 +457,7 @@ async function corrigirNaConta(req: any, res: any, next: any, fazer: (db: any, p
     const acesso = await acessoConta(pool, pessoaId, contaId);
     if (!acesso) return res.status(404).json({ erro: 'Conta não encontrada' });
     if (acesso.conta.tipo === 'credito') return res.status(400).json({ erro: 'Cartão de crédito não tem saldo de partida.' });
+    if (acesso.conta.tipo === TIPO_CARTEIRA) return res.status(400).json({ erro: 'Na carteira, informe o valor na mão.' });
     if (acesso.conta.moeda !== 'BRL') return res.status(400).json({ erro: 'A correção de saldo ainda não vale para conta em outra moeda.' });
 
     const client = await pool.connect();

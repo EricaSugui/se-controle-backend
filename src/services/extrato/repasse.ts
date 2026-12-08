@@ -26,7 +26,7 @@ export async function casasParaQuitar(db: Consulta, umaId: number, outraId: numb
 
 /** SQL: a pessoa é a própria pendente, ou é titular ou gestora de alguma conta dela. */
 const respondePor = (pendente: string, pessoa: string) =>
-  `(${pendente} = ${pessoa} OR EXISTS (SELECT 1 FROM cartoes_contas c WHERE c.titular_id = ${pendente} AND c.tipo <> 'credito' AND ${podeConta('c', pessoa)}))`;
+  `(${pendente} = ${pessoa} OR EXISTS (SELECT 1 FROM cartoes_contas c WHERE c.titular_id = ${pendente} AND c.tipo NOT IN ('credito', 'dinheiro') AND ${podeConta('c', pessoa)}))`;
 
 /**
  * Para quem (ou de quem) o dinheiro da conta pode ter ido sem escolher a conta:
@@ -133,7 +133,7 @@ export async function confirmarRepasse(
 ): Promise<void> {
   const t = await travarPendente(db, pessoaId, transferenciaId);
   const { rows } = await db.query(
-    `SELECT 1 FROM cartoes_contas c WHERE c.id = $2 AND c.titular_id = $3 AND c.tipo <> 'credito' AND c.ativo AND ${podeConta('c', '$1')}`,
+    `SELECT 1 FROM cartoes_contas c WHERE c.id = $2 AND c.titular_id = $3 AND c.tipo NOT IN ('credito', 'dinheiro') AND c.ativo AND ${podeConta('c', '$1')}`,
     [pessoaId, contaId, t.pessoa_pendente_id]
   );
   if (rows.length === 0) throw new ErroTransferencia(400, 'Escolha uma conta dessa pessoa que você acompanha, que não seja cartão de crédito.');
@@ -171,7 +171,7 @@ export async function listarRepasses(db: Consulta, pessoaId: number) {
             (t.criada_por_id = $1 OR $1 IN (c.titular_id, t.pessoa_pendente_id)) AS posso_desfazer,
             (SELECT coalesce(json_agg(json_build_object('id', x.id, 'nome', x.nome) ORDER BY x.nome, x.id), '[]')
                FROM cartoes_contas x
-              WHERE x.titular_id = t.pessoa_pendente_id AND x.tipo <> 'credito' AND x.ativo AND ${podeConta('x', '$1')}) AS contas
+              WHERE x.titular_id = t.pessoa_pendente_id AND x.tipo NOT IN ('credito', 'dinheiro') AND x.ativo AND ${podeConta('x', '$1')}) AS contas
        FROM transferencias t
        JOIN cartoes_contas c ON c.id = COALESCE(t.conta_origem_id, t.conta_destino_id)
        JOIN pessoas pend ON pend.id = t.pessoa_pendente_id
