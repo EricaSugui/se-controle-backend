@@ -1,4 +1,5 @@
 import { erroContaDeOutraMoeda } from '../services/moedaDaConta';
+import { ehCarteira, ERRO_CARTEIRA_FIXA } from '../services/carteira';
 import { Router } from 'express';
 import pool from '../db';
 import { autenticar } from '../middleware/auth';
@@ -47,6 +48,8 @@ router.post('/', autenticar, async (req, res, next) => {
     if (compartilha_saldo !== undefined && typeof compartilha_saldo !== 'boolean') {
       return res.status(400).json({ erro: 'compartilha_saldo deve ser um booleano' });
     }
+
+    if (await ehCarteira(pool, cartaoId)) return res.status(400).json({ erro: ERRO_CARTEIRA_FIXA });
 
     if (compartilhado === true) {
       const erroMoeda = await erroContaDeOutraMoeda(pool, cartaoId, casa_id);

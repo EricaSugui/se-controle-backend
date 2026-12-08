@@ -53,7 +53,7 @@ router.post('/', autenticar, async (req, res, next) => {
     const acesso = await acessoConta(pool, pessoaId, cartao_conta_id);
     // 404 também sem acesso: não revela que a conta existe
     if (!acesso) return res.status(404).json({ erro: 'Conta não encontrada' });
-    if (acesso.conta.tipo === 'aplicacao') {
+    if (acesso.conta.tipo === 'aplicacao' || acesso.conta.tipo === 'dinheiro') {
       return res.status(400).json({ erro: 'Por enquanto, só dá para importar extrato de conta corrente e fatura de cartão.' });
     }
     if (!acesso.conta.ativo) return res.status(400).json({ erro: 'Esta conta está desativada.' });

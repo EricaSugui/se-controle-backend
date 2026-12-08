@@ -532,11 +532,25 @@ schemas:
           contrato; null explícito = sem cartão/conta (dinheiro). Se a
           forma_pagamento tem exige_conta (ex. PIX), null após a herança é
           rejeitado com 400.
+
+          **Carteira**: com forma de pagamento `usa_carteira` e sem conta, a
+          despesa sai da carteira de quem lança, na moeda da casa. Na edição,
+          mantém a carteira que já tinha; a despesa em dinheiro anterior à
+          carteira continua sem conta. Forma que não usa carteira tira a
+          carteira.
         example: 2
       forma_pagamento_id:
         type: integer
         nullable: true
         example: 1
+      dinheiro_de_pessoa_id:
+        type: integer
+        nullable: true
+        writeOnly: true
+        description: >
+          "Dinheiro de quem": usa a carteira desta pessoa, que precisa ser da
+          casa e ter login. Só com forma `usa_carteira` (400 nas outras).
+        example: null
       data:
         type: string
         format: date

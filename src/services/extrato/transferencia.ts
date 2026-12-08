@@ -72,7 +72,7 @@ export async function contasParaTransferencia(db: Consulta, pessoaId: number, co
        FROM cartoes_contas cc
        JOIN cartoes_contas outra ON outra.id <> cc.id
        JOIN pessoas p ON p.id = outra.titular_id
-      WHERE cc.id = $2 AND cc.tipo <> 'credito' AND outra.tipo <> 'credito' AND outra.ativo AND outra.moeda = cc.moeda
+      WHERE cc.id = $2 AND cc.tipo <> 'credito' AND outra.tipo NOT IN ('credito', 'dinheiro') AND outra.ativo AND outra.moeda = cc.moeda
         AND ${podeConta('cc', '$1')} AND ${podeConta('outra', '$1')}
       ORDER BY repasse, p.nome, outra.nome, outra.id`,
     [pessoaId, contaId]

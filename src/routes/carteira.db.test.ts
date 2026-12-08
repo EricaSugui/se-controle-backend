@@ -1,0 +1,175 @@
+// Carteira de dinheiro vivo, pelas rotas, contra um Postgres de verdade (o DEV
+// local, com a migration 037), sempre em ROLLBACK:
+//
+//   TESTE_DB_URL=<DATABASE_URL do .env.dev> npx jest carteira
+
+import type { AddressInfo } from 'net';
+import { Client, types } from 'pg';
+
+types.setTypeParser(1700, (v) => parseFloat(v));
+
+const URL = process.env.TESTE_DB_URL;
+const descrever = URL ? describe : describe.skip;
+
+const db = new Client({ connectionString: URL });
+jest.mock('../db', () => {
+  const query = (sql: string, params?: unknown[]) =>
+    /^\s*(BEGIN|COMMIT|ROLLBACK)/i.test(sql) ? Promise.resolve({ rows: [] }) : db.query(sql, params as any[]);
+  return { __esModule: true, default: { query, connect: async () => ({ query, release: () => undefined }) } };
+});
+
+let quemChama = 0;
+jest.mock('../middleware/auth', () => ({
+  autenticar: (req: any, _res: unknown, next: () => void) => {
+    req.usuario = { id: quemChama };
+    next();
+  },
+  adminSistema: (_req: unknown, _res: unknown, next: () => void) => next(),
+}));
+
+import app from '../app';
+
+descrever('carteira de dinheiro vivo (banco real)', () => {
+  let servidor: ReturnType<typeof app.listen>;
+  let ana: number;
+  let bia: number;
+  let semLogin: number;
+  let casa: number;
+  let categoria: number;
+  let dinheiro: number;
+  let pix: number;
+  let banco: number;
+
+  const um = async (sql: string, params: unknown[] = []) => (await db.query(sql, params as any[])).rows[0];
+  const pedir = async (metodo: string, caminho: string, corpo?: unknown, suporta?: string) => {
+    const { port } = servidor.address() as AddressInfo;
+    const r = await fetch(`http://127.0.0.1:${port}${caminho}`, {
+      method: metodo,
+      headers: { 'Content-Type': 'application/json', ...(suporta ? { 'X-App-Suporta': suporta } : {}) },
+      body: corpo === undefined ? undefined : JSON.stringify(corpo),
+    });
+    return { status: r.status, corpo: (await r.json().catch(() => null)) as any };
+  };
+
+  const despesa = (extra: Record<string, unknown> = {}) => ({
+    casa_id: casa, pessoa_id: ana, categoria_id: categoria, forma_pagamento_id: dinheiro,
+    data: '2026-11-10', competencia: 'NOV-26', valor_parcela: 10, ...extra,
+  });
+  const carteiraDe = async (pessoa: number): Promise<number | undefined> =>
+    (await um(`SELECT id FROM cartoes_contas WHERE titular_id = $1 AND tipo = 'dinheiro' AND moeda = 'BRL'`, [pessoa]))?.id;
+  const contaDa = async (compraId: number): Promise<number | null> =>
+    (await um('SELECT cartao_conta_id FROM compras WHERE id = $1', [compraId])).cartao_conta_id;
+
+  beforeAll(async () => {
+    await db.connect();
+    servidor = app.listen(0);
+  });
+  afterAll(async () => {
+    servidor.close();
+    await db.end();
+  });
+  beforeEach(async () => {
+    await db.query('BEGIN');
+    const sufixo = `${Date.now()}${Math.floor(Math.random() * 1000)}`;
+    const comLogin = async (nome: string) =>
+      (await um(`INSERT INTO pessoas (nome, supabase_user_id, pais_residencia) VALUES ($1, gen_random_uuid(), 'BR') RETURNING id`, [`${nome} ${sufixo}`])).id;
+    ana = await comLogin('Ana');
+    bia = await comLogin('Bia');
+    semLogin = (await um('INSERT INTO pessoas (nome) VALUES ($1) RETURNING id', [`Caio ${sufixo}`])).id;
+    casa = (await um(`INSERT INTO casas (nome, moeda) VALUES ($1, 'BRL') RETURNING id`, [`Casa ${sufixo}`])).id;
+    await db.query(
+      `INSERT INTO casa_pessoas (casa_id, pessoa_id, papel) VALUES ($1, $2, 'admin'), ($1, $3, 'membro'), ($1, $4, 'membro')`,
+      [casa, ana, bia, semLogin]
+    );
+    categoria = (await um('SELECT id FROM categorias LIMIT 1')).id;
+    dinheiro = (await um('SELECT id FROM formas_pagamento WHERE usa_carteira LIMIT 1')).id;
+    pix = (await um(`SELECT id FROM formas_pagamento WHERE nome = 'PIX'`)).id;
+    banco = (await um(`INSERT INTO cartoes_contas (nome, tipo, titular_id) VALUES ('Banco', 'debito', $1) RETURNING id`, [ana])).id;
+    quemChama = ana;
+  });
+  afterEach(() => db.query('ROLLBACK'));
+
+  it('/auth/me cria uma só carteira', async () => {
+    await pedir('GET', '/auth/me');
+    await pedir('GET', '/auth/me');
+    const { total } = await um(`SELECT count(*)::int AS total FROM cartoes_contas WHERE titular_id = $1 AND tipo = 'dinheiro'`, [ana]);
+    expect(total).toBe(1);
+  });
+
+  it('gasto em dinheiro sem conta sai da carteira de quem lança', async () => {
+    const { status, corpo } = await pedir('POST', '/compras', despesa());
+    expect(status).toBe(201);
+    expect(await contaDa(corpo.id)).toBe(await carteiraDe(ana));
+  });
+
+  it('"dinheiro de quem" usa a carteira da pessoa escolhida, que precisa ter login', async () => {
+    const daBia = await pedir('POST', '/compras', despesa({ dinheiro_de_pessoa_id: bia }));
+    expect(daBia.status).toBe(201);
+    expect(await contaDa(daBia.corpo.id)).toBe(await carteiraDe(bia));
+
+    expect((await pedir('POST', '/compras', despesa({ dinheiro_de_pessoa_id: semLogin }))).status).toBe(400);
+    const outraForma = despesa({ forma_pagamento_id: pix, cartao_conta_id: banco, dinheiro_de_pessoa_id: bia });
+    expect((await pedir('POST', '/compras', outraForma)).status).toBe(400);
+  });
+
+  it('respeita a conta informada que não é carteira', async () => {
+    const { corpo } = await pedir('POST', '/compras', despesa({ cartao_conta_id: banco }));
+    expect(await contaDa(corpo.id)).toBe(banco);
+  });
+
+  it('na edição, quem administra não troca a carteira de quem lançou', async () => {
+    quemChama = bia;
+    const { corpo } = await pedir('POST', '/compras', despesa());
+    const daBia = await carteiraDe(bia);
+    quemChama = ana;
+    expect((await pedir('PUT', `/compras/${corpo.id}`, despesa({ cartao_conta_id: daBia, valor_parcela: 12 }))).status).toBe(200);
+    expect(await contaDa(corpo.id)).toBe(daBia);
+    // app antigo, que não vê a carteira, manda a conta vazia
+    expect((await pedir('PUT', `/compras/${corpo.id}`, despesa({ cartao_conta_id: null }))).status).toBe(200);
+    expect(await contaDa(corpo.id)).toBe(daBia);
+  });
+
+  it('trocar a forma na edição tira ou põe a carteira', async () => {
+    const { corpo } = await pedir('POST', '/compras', despesa({ forma_pagamento_id: pix, cartao_conta_id: banco }));
+    // o app reenvia a conta que estava
+    await pedir('PUT', `/compras/${corpo.id}`, despesa({ cartao_conta_id: banco }));
+    const carteira = await carteiraDe(ana);
+    expect(await contaDa(corpo.id)).toBe(carteira);
+
+    await pedir('PUT', `/compras/${corpo.id}`, despesa({ forma_pagamento_id: null, cartao_conta_id: carteira }));
+    expect(await contaDa(corpo.id)).toBeNull();
+  });
+
+  it('gasto em dinheiro anterior à carteira continua sem conta ao ser editado', async () => {
+    const antiga = (await um(
+      `INSERT INTO compras (casa_id, pessoa_id, categoria_id, forma_pagamento_id, data, competencia, lancado_por_id)
+       VALUES ($1, $2, $3, $4, '2026-11-01', 'NOV-26', $2) RETURNING id`,
+      [casa, ana, categoria, dinheiro]
+    )).id;
+    expect((await pedir('PUT', `/compras/${antiga}`, despesa({ cartao_conta_id: null }))).status).toBe(200);
+    expect(await contaDa(antiga)).toBeNull();
+  });
+
+  it('a lista mostra de quem é a carteira só para os outros', async () => {
+    const { corpo } = await pedir('POST', '/compras', despesa());
+    expect((await pedir('GET', `/compras/${corpo.id}`)).corpo.cartao_conta_nome).toBe('Carteira');
+    quemChama = bia;
+    expect((await pedir('GET', `/compras/${corpo.id}`)).corpo.cartao_conta_nome).toMatch(/^Carteira de Ana/);
+  });
+
+  it('carteira: só vem para o app que a conhece, e só muda o saldo de partida', async () => {
+    await pedir('GET', '/auth/me');
+    const carteira = await carteiraDe(ana);
+    const ids = async (suporta?: string) => (await pedir('GET', '/cartoes-contas', undefined, suporta)).corpo.map((c: any) => c.id);
+    expect(await ids()).not.toContain(carteira);
+    expect(await ids('carteira')).toContain(carteira);
+
+    const saldo = await pedir('PUT', `/cartoes-contas/${carteira}`, { saldo_base: 80, saldo_base_data: '2026-11-10', nome: 'Outro nome' });
+    expect(saldo.status).toBe(200);
+    expect(saldo.corpo).toMatchObject({ nome: 'Carteira', saldo_base: 80 });
+    expect((await pedir('PUT', `/cartoes-contas/${carteira}`, { nome: 'Outro nome' })).status).toBe(400);
+    expect((await pedir('PATCH', `/cartoes-contas/${carteira}/desativar`)).status).toBe(400);
+    const compartilhar = await pedir('POST', `/cartoes-contas/${carteira}/visibilidade`, { casa_id: casa, compartilhado: true });
+    expect(compartilhar.status).toBe(400);
+  });
+});

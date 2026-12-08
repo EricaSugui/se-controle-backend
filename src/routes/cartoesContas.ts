@@ -8,6 +8,8 @@ import { hojeNoFuso } from '../utils/fuso';
 import { conferirSaldo, corrigirSaldoBase, desfazerCorrecao, ErroAjuste } from '../services/conferenciaSaldo';
 import { acessoConta } from '../services/extrato/acessoConta';
 import { valorEmCentavos } from '../services/extrato/normalizar';
+import { CAPACIDADE_CARTEIRA, ERRO_CARTEIRA_FIXA, TIPO_CARTEIRA } from '../services/carteira';
+import { clienteSuporta } from '../services/moedaDaCasa';
 
 const router = Router();
 const orNull = (value: unknown) => (value === undefined ? null : value);
@@ -51,6 +53,7 @@ async function validarCamposCartaoConta(body: any, moeda: string = 'BRL'): Promi
     if (presente(conta_debito_id)) {
       const { rows } = await pool.query('SELECT tipo, titular_id FROM cartoes_contas WHERE id = $1', [conta_debito_id]);
       if (rows.length === 0) return 'conta_debito_id inválido';
+      if (rows[0].tipo === 'dinheiro') return 'a fatura não é paga pela carteira';
       if (rows[0].tipo === 'credito') return 'conta_debito_id deve apontar para uma conta (débito/aplicação), não para outro cartão de crédito';
       if (rows[0].titular_id !== Number(titular_id)) return 'a conta que paga a fatura deve pertencer ao mesmo titular do cartão';
       const erroMoeda = await erroContasDeMoedasDiferentesPorMoeda(conta_debito_id, moeda);
@@ -96,6 +99,8 @@ router.get('/', autenticar, async (req, res, next) => {
 
     // app antigo não sabe mostrar valor em outra moeda: só vê as contas em reais
     if (!clienteSuportaContaComMoeda(req)) query += " AND cc.moeda = 'BRL'";
+    // a carteira só vem para app que sabe mostrá-la
+    if (!clienteSuporta(req, CAPACIDADE_CARTEIRA)) query += " AND cc.tipo <> 'dinheiro'";
 
     if (ativo !== undefined) {
       params.push(ativo === 'true');
@@ -231,17 +236,17 @@ async function gravarGestores(
 async function papelNaConta(
   pessoaId: number,
   cartaoContaId: string
-): Promise<{ papel: 'titular' | 'gestor' | null; titularId: number | null } | 'nao_encontrado'> {
+): Promise<{ papel: 'titular' | 'gestor' | null; titularId: number | null; carteira: boolean } | 'nao_encontrado'> {
   const { rows } = await pool.query(
-    `SELECT cc.titular_id,
+    `SELECT cc.titular_id, cc.tipo,
             EXISTS (SELECT 1 FROM cartao_conta_gestores g WHERE g.cartao_conta_id = cc.id AND g.pessoa_id = $2) AS gerencia
        FROM cartoes_contas cc WHERE cc.id = $1`,
     [cartaoContaId, pessoaId]
   );
   if (rows.length === 0) return 'nao_encontrado';
-  const { titular_id, gerencia } = rows[0];
+  const { titular_id, tipo, gerencia } = rows[0];
   const papel = titular_id === pessoaId ? 'titular' : gerencia ? 'gestor' : null;
-  return { papel, titularId: titular_id };
+  return { papel, titularId: titular_id, carteira: tipo === TIPO_CARTEIRA };
 }
 
 router.put('/:id', autenticar, async (req, res, next) => {
@@ -250,6 +255,19 @@ router.put('/:id', autenticar, async (req, res, next) => {
     const acesso = await papelNaConta(pessoaId, req.params.id);
     if (acesso === 'nao_encontrado') return res.status(404).json({ erro: 'Registro não encontrado' });
     if (acesso.papel === null) return res.status(403).json({ erro: 'Você não tem permissão para editar este cartão/conta' });
+
+    // na carteira só muda o saldo de partida
+    if (acesso.carteira) {
+      const { saldo_base: saldo, saldo_base_data: desde } = req.body;
+      if (!ehNumeroValido(saldo) || !ehDataValida(desde)) {
+        return res.status(400).json({ erro: 'na carteira, informe saldo_base e saldo_base_data' });
+      }
+      const { rows } = await pool.query(
+        'UPDATE cartoes_contas SET saldo_base = $1, saldo_base_data = $2 WHERE id = $3 RETURNING *',
+        [saldo, desde, req.params.id]
+      );
+      return res.json(rows[0]);
+    }
 
     const { nome, tipo, titular_id, limite, dia_fechamento, dia_vencimento, saldo_base, saldo_base_data, conta_debito_id } = req.body;
 
@@ -348,6 +366,7 @@ async function setAtivo(req: any, res: any, next: any, ativo: boolean) {
     const acesso = await papelNaConta(pessoaId, req.params.id);
     if (acesso === 'nao_encontrado') return res.status(404).json({ erro: 'Registro não encontrado' });
     if (acesso.papel !== 'titular') return res.status(403).json({ erro: 'Você não tem permissão para alterar este cartão/conta' });
+    if (acesso.carteira) return res.status(400).json({ erro: ERRO_CARTEIRA_FIXA });
 
     const { rows } = await pool.query(
       'UPDATE cartoes_contas SET ativo = $1 WHERE id = $2 RETURNING *',

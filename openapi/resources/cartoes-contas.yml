@@ -14,6 +14,9 @@ paths:
         gerencia), `papel` e `gestores`.
 
         Sem `conta-com-moeda` em `X-App-Suporta`, só as contas em reais (BRL).
+
+        Sem `carteira` em `X-App-Suporta`, as carteiras de dinheiro vivo (tipo
+        `dinheiro`) não vêm. Cada carteira só é vista por quem é titular.
       security:
         - bearerAuth: []
       parameters:
@@ -70,6 +73,10 @@ paths:
         Titular ou quem gerencia a conta. Quem gerencia não troca
         `titular_id` nem envia `gestores_ids` (403). O titular só passa a conta
         para alguém de casa em que é admin (403).
+
+        Na carteira (tipo `dinheiro`) só mudam `saldo_base` e `saldo_base_data`,
+        obrigatórios; os demais campos são ignorados. Ela também não é
+        desativada nem compartilhada (400).
       security:
         - bearerAuth: []
       parameters:
@@ -273,7 +280,10 @@ schemas:
         example: Nubank
       tipo:
         type: string
-        enum: [credito, debito, aplicacao]
+        enum: [credito, debito, aplicacao, dinheiro]
+        description: >
+          `dinheiro` é a carteira, uma por pessoa com login e moeda, criada só
+          pelo sistema (o POST recusa).
         example: credito
       moeda:
         type: string

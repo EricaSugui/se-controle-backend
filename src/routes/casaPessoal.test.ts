@@ -142,6 +142,7 @@ describe('/auth/me', () => {
 
   it('garante o espaço pessoal de quem abre o app', async () => {
     query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [{ id: 6 }] });
+    query.mockResolvedValue({ rows: [] }); // carteira: ainda sem país de residência
     const res = criarRes();
     await handler(authRouter, '/me', 'get')({ usuario: { id: 1, nome: 'Erica' } }, res, jest.fn());
     expect(query.mock.calls[0][0]).toContain('INSERT INTO casas');
