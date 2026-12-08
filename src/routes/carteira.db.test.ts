@@ -28,6 +28,7 @@ jest.mock('../middleware/auth', () => ({
 }));
 
 import app from '../app';
+import { transferenciasCandidatas } from '../services/extrato/transferencia';
 
 descrever('carteira de dinheiro vivo (banco real)', () => {
   let servidor: ReturnType<typeof app.listen>;
@@ -163,6 +164,72 @@ descrever('carteira de dinheiro vivo (banco real)', () => {
     expect(await saldo()).toBe(70);
     await lancadoEm(await lancar(90), '1 minute');
     expect(await saldo()).toBe(-20);
+  });
+
+  describe('saque e depósito à mão', () => {
+    const hoje = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+    const mover = (origem: number | undefined, destino: number | undefined, valor: number, data = hoje) =>
+      pedir('POST', '/transferencias', { conta_origem_id: origem, conta_destino_id: destino, valor, data });
+    const saldoDe = async (id: number | undefined) =>
+      (await pedir('GET', '/cartoes-contas', undefined, 'carteira')).corpo.find((c: any) => c.id === id).saldo_atual;
+    let carteira: number;
+
+    beforeEach(async () => {
+      await pedir('GET', '/auth/me');
+      carteira = (await carteiraDe(ana))!;
+      await pedir('PUT', `/cartoes-contas/${carteira}`, { saldo_base: 100, saldo_base_data: hoje });
+    });
+
+    // no teste tudo corre numa transação só: o lançamento é posto depois do valor na mão
+    const depois = (id: number) => db.query(`UPDATE transferencias SET created_at = now() + interval '1 minute' WHERE id = $1`, [id]);
+
+    it('muda o saldo da carteira na hora, aparece na lista e se desfaz', async () => {
+      const saque = await mover(banco, carteira, 50);
+      expect(saque.status).toBe(201);
+      await depois(saque.corpo.id);
+      expect(await saldoDe(carteira)).toBe(150);
+      const deposito = await mover(carteira, banco, 200);
+      await depois(deposito.corpo.id);
+      expect(await saldoDe(carteira)).toBe(-50);
+
+      const lista = await pedir('GET', `/transferencias?carteira_id=${carteira}`);
+      expect(lista.corpo.map((t: any) => [t.tipo, t.valor, t.conta_nome, t.pode_desfazer])).toEqual([
+        ['deposito', 200, 'Banco', true],
+        ['saque', 50, 'Banco', true],
+      ]);
+
+      expect((await pedir('DELETE', `/transferencias/${deposito.corpo.id}`)).status).toBe(204);
+      expect(await saldoDe(carteira)).toBe(150);
+      expect((await pedir('DELETE', `/transferencias/${deposito.corpo.id}`)).status).toBe(404);
+    });
+
+    it('recusa conta alheia, duas contas do banco, valor zero e data futura', async () => {
+      const outraDoBanco = (await um(`INSERT INTO cartoes_contas (nome, tipo, titular_id) VALUES ('Poupança', 'aplicacao', $1) RETURNING id`, [ana])).id;
+      const daBia = (await um(`INSERT INTO cartoes_contas (nome, tipo, titular_id) VALUES ('Banco da Bia', 'debito', $1) RETURNING id`, [bia])).id;
+      expect((await mover(daBia, carteira, 10)).status).toBe(404);
+      expect((await mover(banco, outraDoBanco, 10)).status).toBe(400);
+      expect((await mover(banco, carteira, 0)).status).toBe(400);
+      expect((await mover(banco, carteira, 10, '2099-01-01')).status).toBe(400);
+    });
+
+    it('quem não alcança a carteira não lista nem desfaz', async () => {
+      const saque = await mover(banco, carteira, 50);
+      quemChama = bia;
+      expect((await pedir('GET', `/transferencias?carteira_id=${carteira}`)).status).toBe(404);
+      expect((await pedir('DELETE', `/transferencias/${saque.corpo.id}`)).status).toBe(404);
+    });
+
+    it('a linha do extrato importada depois é oferecida para o mesmo saque', async () => {
+      const saque = await mover(banco, carteira, 50);
+      const lote = (await um(`INSERT INTO importacoes_extrato (cartao_conta_id, importado_por_id, formato) VALUES ($1, $2, 'ofx') RETURNING id`, [banco, ana])).id;
+      const linha = (await um(
+        `INSERT INTO movimentos_bancarios (cartao_conta_id, chave_natural, data_lancamento, valor, descricao, chave_memoria, primeira_importacao_id)
+         VALUES ($1, $2, $3, -50, 'SAQUE', 'saque', $4) RETURNING id`,
+        [banco, `teste-${Date.now()}`, hoje, lote]
+      )).id;
+      const candidatas = await transferenciasCandidatas(db, ana, banco, [linha]);
+      expect(candidatas.get(linha)?.map((c) => c.id)).toEqual([saque.corpo.id]);
+    });
   });
 
   it('respeita a conta informada que não é carteira', async () => {

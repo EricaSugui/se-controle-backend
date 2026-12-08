@@ -240,8 +240,10 @@ ou no primeiro gasto naquela moeda. A despesa com forma `usa_carteira` e sem
 conta sai da carteira de quem lança, ou de `dinheiro_de_pessoa_id`, se essa
 pessoa autorizou (gravado em `cartao_conta_gestores`). Só titular e autorizados
 a veem, com `saldo_atual`; os outros leem "Carteira de {nome}" na despesa. Dela
-só mudam o saldo de partida e a autorização. Ainda não: saque e depósito (a carteira fica fora de
-transferência, repasse e importação) e a projeção.
+só mudam o saldo de partida e a autorização. Saque e depósito à mão
+(`services/saqueEDeposito.ts`, `POST /transferencias`) são transferências sem
+linha de extrato. Ainda não: criar o saque a partir da linha do extrato, a
+projeção; a carteira fica fora de repasse e importação.
 
 ## CPF na importação
 

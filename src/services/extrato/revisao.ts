@@ -158,8 +158,9 @@ export async function listarMovimentos(
             COALESCE(tco.titular_id, tr.pessoa_pendente_id) <> tcc.titular_id AS transferencia_repasse,
             tr.pessoa_pendente_id IS NOT NULL AS transferencia_pendente, tr.contestada_em IS NOT NULL AS transferencia_contestada,
             tr.contestacao AS transferencia_contestacao, tq.nome AS transferencia_quita_casa,
-            -- aplicação sem extrato nenhum não tem outro lado para chegar
+            -- carteira, e aplicação sem extrato nenhum, não têm outro lado para chegar
             tr.id IS NOT NULL
+              AND tco.tipo IS DISTINCT FROM 'dinheiro'
               AND NOT EXISTS (SELECT 1 FROM movimentos_bancarios o WHERE o.transferencia_id = tr.id AND o.id <> mb.id)
               AND (tco.id IS NULL OR tco.tipo <> 'aplicacao' OR EXISTS (SELECT 1 FROM importacoes_extrato i WHERE i.cartao_conta_id = tco.id))
               AS transferencia_falta_outro_lado,

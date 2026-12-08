@@ -378,8 +378,9 @@ schemas:
             description: >
               Só na carteira, e só para titular ou quem foi autorizado:
               saldo-base, mais o que tem data posterior até hoje, mais o do
-              mesmo dia lançado depois de o saldo-base ser informado; null sem
-              saldo-base. Presente apenas na listagem.
+              mesmo dia lançado depois de o saldo-base ser informado (receitas,
+              despesas, saques e depósitos); null sem saldo-base. Presente apenas
+              na listagem.
             example: 80
           pode_editar:
             type: boolean

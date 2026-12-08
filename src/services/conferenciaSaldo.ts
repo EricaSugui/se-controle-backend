@@ -162,8 +162,8 @@ async function lancamentosDaConta(db: Consulta, contaId: number, de: string, ate
 
 /**
  * Saldo da carteira: o valor na mão, mais o que tem data posterior a ele (até
- * `hoje`), mais o que é do mesmo dia e foi lançado depois de ele ser informado.
- * Só despesas e receitas: o saque (transferência) ainda não existe para ela.
+ * `hoje`), mais o que é do mesmo dia e foi lançado depois de ele ser informado:
+ * receitas, despesas, saques e depósitos.
  */
 export async function saldoPeloLancado(
   db: Consulta,
@@ -182,7 +182,13 @@ export async function saldoPeloLancado(
                FROM parcelas_com_caixa p
                JOIN compras c ON c.id = p.compra_id
                JOIN cartoes_contas cc ON cc.id = p.cartao_conta_id
-              WHERE cc.id = $1 AND p.data_propria = $2 AND c.created_at > cc.saldo_base_em) v`,
+              WHERE cc.id = $1 AND p.data_propria = $2 AND c.created_at > cc.saldo_base_em
+             UNION ALL
+             SELECT t.valor
+               FROM transferencias_por_conta t
+               JOIN transferencias tr ON tr.id = t.transferencia_id
+               JOIN cartoes_contas cc ON cc.id = t.cartao_conta_id
+              WHERE cc.id = $1 AND t.data = $2 AND tr.created_at > cc.saldo_base_em) v`,
     [contaId, base.data]
   );
   return reais(centavos(base.saldo) + depois + centavos(rows[0].valor));
