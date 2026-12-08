@@ -212,6 +212,13 @@ descrever('carteira de dinheiro vivo (banco real)', () => {
       expect((await mover(banco, carteira, 10, '2099-01-01')).status).toBe(400);
     });
 
+    it('recusa saque de conta em outra moeda', async () => {
+      const emDolar = (await um(`INSERT INTO cartoes_contas (nome, tipo, titular_id, moeda) VALUES ('Conta em dólar', 'debito', $1, 'USD') RETURNING id`, [ana])).id;
+      const recusado = await mover(emDolar, carteira, 20);
+      expect(recusado.status).toBe(400);
+      expect(recusado.corpo.erro).toMatch(/mesma moeda/);
+    });
+
     it('quem não alcança a carteira não lista nem desfaz', async () => {
       const saque = await mover(banco, carteira, 50);
       quemChama = bia;
