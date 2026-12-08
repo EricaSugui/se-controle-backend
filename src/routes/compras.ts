@@ -296,7 +296,7 @@ router.get('/:id', autenticar, async (req, res, next) => {
     res.json({
       ...rows[0],
       pagadores: await pagadoresDaCompra(pool, rows[0].id),
-      estornos: await estornosDaCompra(pool, rows[0].id),
+      estornos: await estornosDaCompra(pool, rows[0].id, pessoaId),
     });
   } catch (err) {
     next(err);

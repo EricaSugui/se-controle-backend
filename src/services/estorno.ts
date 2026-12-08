@@ -30,15 +30,19 @@ export async function temEstornoAtivo(db: Db, compraId: number): Promise<boolean
   return rows.length > 0;
 }
 
-export async function estornosDaCompra(db: Db, compraId: number) {
+// `pessoaId`: quem consulta; a carteira de outra pessoa aparece com o nome dela
+export async function estornosDaCompra(db: Db, compraId: number, pessoaId: number | null = null) {
   const { rows } = await db.query(
-    `SELECT e.id, e.data::text AS data, e.competencia, e.cartao_conta_id, cc.nome AS cartao_conta_nome,
+    `SELECT e.id, e.data::text AS data, e.competencia, e.cartao_conta_id,
+            CASE WHEN cc.tipo = 'dinheiro' AND cc.titular_id IS DISTINCT FROM $2
+                 THEN 'Carteira de ' || (SELECT dono.nome FROM pessoas dono WHERE dono.id = cc.titular_id)
+                 ELSE cc.nome END AS cartao_conta_nome,
             (SELECT -sum(p.valor) FROM parcelas p WHERE p.compra_id = e.id) AS valor
        FROM compras e
        LEFT JOIN cartoes_contas cc ON cc.id = e.cartao_conta_id
       WHERE e.estorno_de_id = $1 AND e.status = 'ativa'
       ORDER BY e.data, e.id`,
-    [compraId]
+    [compraId, pessoaId]
   );
   return rows.map((r) => ({ ...r, valor: Number(r.valor) }));
 }

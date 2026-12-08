@@ -280,8 +280,12 @@ descrever('carteira de dinheiro vivo (banco real)', () => {
   it('a lista mostra de quem é a carteira só para os outros', async () => {
     const { corpo } = await pedir('POST', '/compras', despesa());
     expect((await pedir('GET', `/compras/${corpo.id}`)).corpo.cartao_conta_nome).toBe('Carteira');
+    await pedir('POST', `/compras/${corpo.id}/estornos`, { valor: 1, data: '2026-11-11' });
+    expect((await pedir('GET', `/compras/${corpo.id}`)).corpo.estornos[0].cartao_conta_nome).toBe('Carteira');
     quemChama = bia;
-    expect((await pedir('GET', `/compras/${corpo.id}`)).corpo.cartao_conta_nome).toMatch(/^Carteira de Ana/);
+    const vista = (await pedir('GET', `/compras/${corpo.id}`)).corpo;
+    expect(vista.cartao_conta_nome).toMatch(/^Carteira de Ana/);
+    expect(vista.estornos[0].cartao_conta_nome).toMatch(/^Carteira de Ana/);
   });
 
   it('receita entra na própria carteira, não na de outra pessoa', async () => {
