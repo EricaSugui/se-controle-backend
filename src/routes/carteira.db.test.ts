@@ -157,6 +157,19 @@ descrever('carteira de dinheiro vivo (banco real)', () => {
     expect((await pedir('GET', `/compras/${corpo.id}`)).corpo.cartao_conta_nome).toMatch(/^Carteira de Ana/);
   });
 
+  it('receita entra na própria carteira, não na de outra pessoa', async () => {
+    await pedir('GET', '/auth/me');
+    quemChama = bia;
+    await pedir('GET', '/auth/me');
+    quemChama = ana;
+    const receita = async (pessoa: number) => ({
+      casa_id: casa, pessoa_id: ana, valor_liquido: 10, data: '2026-11-10', competencia: 'NOV-26',
+      conta_destino_id: await carteiraDe(pessoa),
+    });
+    expect((await pedir('POST', '/receitas', await receita(ana))).status).toBe(201);
+    expect((await pedir('POST', '/receitas', await receita(bia))).status).toBe(400);
+  });
+
   it('carteira: só vem para o app que a conhece, e só muda o saldo de partida', async () => {
     await pedir('GET', '/auth/me');
     const carteira = await carteiraDe(ana);
