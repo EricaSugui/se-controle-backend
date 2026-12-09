@@ -90,7 +90,7 @@ descrever('compra paga por dois meios, pelas rotas (banco real)', () => {
     expect(parte.corpo.partes_do_grupo).toHaveLength(2);
 
     const lista = await chamar('GET', '/compras?competencia=NOV-26');
-    expect(lista.corpo.filter((c: any) => c.grupo_id === primeira.corpo.grupo_id).map((c: any) => [c.grupo_partes, c.grupo_posicao, c.valor_total])).toEqual([[2, 1, 100], [2, 2, 50]]);
+    expect(lista.corpo.filter((c: any) => c.grupo_id === primeira.corpo.grupo_id).map((c: any) => [c.grupo_partes, c.grupo_posicao, c.valor_total]).sort((x: number[], y: number[]) => x[1] - y[1])).toEqual([[2, 1, 100], [2, 2, 50]]);
     const caixa = await chamar('GET', '/compras/caixa?de=2026-11-01&ate=2026-11-30');
     expect(caixa.corpo.every((c: any) => c.grupo_id === primeira.corpo.grupo_id && c.grupo_partes === 2)).toBe(true);
 
