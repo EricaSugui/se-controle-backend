@@ -8,7 +8,12 @@ export type Participante = {
   pessoa_id: number; nome: string; devido: number; desembolsado: number;
   pagamentos_enviados: number; pagamentos_recebidos: number; saldo: number;
 };
-export type Despesa = { origem_id: number | null; descricao: string; data: string; valor: number; nome_pessoa: string };
+export type ParteDaDespesa = { pessoa_id: number; nome: string; percentual: number; valor: number };
+export type Despesa = {
+  origem_id: number | null; descricao: string; data: string; valor: number; nome_pessoa: string;
+  /** Quem pagou e a parte de cada um; ausentes nos acertos anteriores a 09/12/2026. */
+  pagou_nome?: string | null; partes?: ParteDaDespesa[];
+};
 export type Transferencia = {
   origem_pagamento_id: number | null; de_nome: string; para_nome: string;
   valor: number; data: string; observacao: string | null; tipo: 'pagamento' | 'estorno';
