@@ -154,11 +154,13 @@ paths:
       description: >
         Reembolso e adiantamento são o mesmo registro — uma transferência
         real entre pessoas, fora do ledger da casa (não é receita). Requer
-        participação na casa; ambas as pessoas devem participar dela.
+        participação na casa; ambas as pessoas devem participar dela. Aceita o
+        cabeçalho opcional `Idempotency-Key` (reenvio devolve a mesma resposta).
       security:
         - bearerAuth: []
       parameters:
         - $ref: "../components/parameters.yml#/parameters/CasaId"
+        - $ref: "../components/parameters.yml#/parameters/IdempotencyKeyOpcional"
       requestBody:
         required: true
         content:
@@ -178,6 +180,8 @@ paths:
           $ref: "../components/responses.yml#/responses/NaoAutenticado"
         "403":
           $ref: "../components/responses.yml#/responses/SemPermissao"
+        "422":
+          description: A Idempotency-Key já foi usada com outro conteúdo
 
   acerto-pagamentos-id:
     delete:

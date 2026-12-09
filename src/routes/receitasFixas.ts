@@ -1,6 +1,7 @@
 import { erroContaDeOutraMoeda, erroContaDoContrato } from '../services/moedaDaConta';
 import { Router } from 'express';
 import pool from '../db';
+import { ErroIdempotencia, executarIdempotente, lerChave } from '../services/idempotencia';
 import { autenticar } from '../middleware/auth';
 import { ehCompetenciaValida } from '../utils/competencia';
 import { hojeNoFuso } from '../utils/fuso';
@@ -164,6 +165,7 @@ router.get('/:id', autenticar, async (req, res, next) => {
 router.post('/', autenticar, async (req, res, next) => {
   try {
     const pessoaId = (req as any).usuario.id;
+    lerChave(req);
     const {
       casa_id, pessoa_id, origem_id, descricao, tipo_confiabilidade, valor_esperado,
       periodicidade, dia_esperado_recebimento, vigente_desde, vigente_ate, receita_fixa_anterior_id,
@@ -213,20 +215,24 @@ router.post('/', autenticar, async (req, res, next) => {
     const original = typeof moeda === 'object' ? moeda : null;
 
     // lancado_por_id é sempre o usuário autenticado — nunca vem do body
-    const { rows } = await pool.query(
-      `INSERT INTO receitas_fixas
-         (casa_id, pessoa_id, origem_id, descricao, tipo_confiabilidade, valor_esperado,
-          periodicidade, dia_esperado_recebimento, vigente_desde, vigente_ate, receita_fixa_anterior_id, lancado_por_id, conta_destino_id,
-          moeda_original, valor_original_esperado)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING *`,
-      [
-        orNull(casa_id), orNull(pessoa_id), origem_id, descricao, tipo_confiabilidade, orNull(valor_esperado),
-        periodicidade, dia_esperado_recebimento, vigente_desde, orNull(vigente_ate), orNull(receita_fixa_anterior_id), pessoaId, orNull(conta_destino_id),
-        original?.moeda_original ?? null, original?.valor_original_esperado ?? null,
-      ]
-    );
-    res.status(201).json(rows[0]);
+    const r = await executarIdempotente(pool as any, req, pessoaId, async (client) => {
+      const { rows } = await client.query(
+        `INSERT INTO receitas_fixas
+           (casa_id, pessoa_id, origem_id, descricao, tipo_confiabilidade, valor_esperado,
+            periodicidade, dia_esperado_recebimento, vigente_desde, vigente_ate, receita_fixa_anterior_id, lancado_por_id, conta_destino_id,
+            moeda_original, valor_original_esperado)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) RETURNING *`,
+        [
+          orNull(casa_id), orNull(pessoa_id), origem_id, descricao, tipo_confiabilidade, orNull(valor_esperado),
+          periodicidade, dia_esperado_recebimento, vigente_desde, orNull(vigente_ate), orNull(receita_fixa_anterior_id), pessoaId, orNull(conta_destino_id),
+          original?.moeda_original ?? null, original?.valor_original_esperado ?? null,
+        ]
+      );
+      return { status: 201, corpo: rows[0] };
+    });
+    res.status(r.status).json(r.corpo);
   } catch (err) {
+    if (err instanceof ErroIdempotencia) return res.status(err.status).json({ erro: err.message });
     next(err);
   }
 });

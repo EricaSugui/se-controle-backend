@@ -53,9 +53,12 @@ paths:
         `receita_fixa_anterior_id` para ele — a anterior precisa estar
         encerrada e pertencer ao mesmo escopo. Receita pontual/avulsa continua
         indo direto em POST /receitas, sem passar por aqui. `lancado_por_id` é
-        sempre o usuário autenticado.
+        sempre o usuário autenticado. Aceita o cabeçalho opcional
+        `Idempotency-Key` (reenvio devolve a mesma resposta).
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/IdempotencyKeyOpcional"
       requestBody:
         required: true
         content:
@@ -75,6 +78,8 @@ paths:
           $ref: "../components/responses.yml#/responses/NaoAutenticado"
         "403":
           $ref: "../components/responses.yml#/responses/SemPermissao"
+        "422":
+          description: A Idempotency-Key já foi usada com outro conteúdo
 
   receitas-fixas-status:
     get:
