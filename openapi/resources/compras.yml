@@ -41,9 +41,12 @@ paths:
         `total_parcelas` parcelas: se `cartao_conta_id` referenciar um cartão
         de crédito, cada parcela é atribuída a uma fatura (criada sob demanda
         conforme o dia de fechamento/vencimento do cartão); senão, cada
-        parcela usa `data_propria` (data da compra + N meses).
+        parcela usa `data_propria` (data da compra + N meses). Aceita o cabeçalho
+        opcional `Idempotency-Key` (reenvio devolve a mesma resposta, sem duplicar).
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/IdempotencyKeyOpcional"
       requestBody:
         required: true
         content:
@@ -63,6 +66,10 @@ paths:
           $ref: "../components/responses.yml#/responses/NaoAutenticado"
         "403":
           $ref: "../components/responses.yml#/responses/SemPermissao"
+        "409":
+          description: Uma requisição igual, com a mesma Idempotency-Key, ainda está sendo processada
+        "422":
+          description: A Idempotency-Key já foi usada com outro conteúdo
 
   compras-caixa:
     get:

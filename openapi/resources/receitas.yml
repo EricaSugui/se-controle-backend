@@ -53,9 +53,12 @@ paths:
       description: >
         `lancado_por_id` é sempre definido como o usuário autenticado,
         ignorando qualquer valor enviado no corpo. Requer que o usuário seja
-        membro da casa informada em `casa_id`.
+        membro da casa informada em `casa_id`. Aceita o cabeçalho opcional
+        `Idempotency-Key` (reenvio devolve a mesma resposta, sem duplicar).
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/IdempotencyKeyOpcional"
       requestBody:
         required: true
         content:
@@ -75,6 +78,10 @@ paths:
           $ref: "../components/responses.yml#/responses/NaoAutenticado"
         "403":
           $ref: "../components/responses.yml#/responses/SemPermissao"
+        "409":
+          description: Uma requisição igual, com a mesma Idempotency-Key, ainda está sendo processada
+        "422":
+          description: A Idempotency-Key já foi usada com outro conteúdo
 
   receitas-id:
     get:

@@ -19,6 +19,7 @@ import { comprasParaIdentificar, ErroDecisao } from '../services/extrato/revisao
 import { descartarPagadoresDeFora, erroNosPagadores, gravarPagadores, lerPagadores, pagadoresDaCompra } from '../services/rateioDaCompra';
 import { erroSemAcessoAConta } from '../services/acessoLancamento';
 import { contaDaDespesa, ErroCarteira } from '../services/carteira';
+import { ErroIdempotencia, guardarResposta, lerChave, reservar, resumoDaRequisicao } from '../services/idempotencia';
 
 const router = Router();
 function orNull<T>(value: T | undefined): T | null {
@@ -336,6 +337,7 @@ router.post('/', autenticar, async (req, res, next) => {
       despesa_fixa_id, competencia_referencia, acerto_eixo, dinheiro_de_pessoa_id,
     } = req.body;
     const pessoaId = (req as any).usuario.id;
+    const chaveIdempotencia = lerChave(req);
 
     if (!casa_id || !pessoa_id || !categoria_id || !data || !competencia || valor_parcela === undefined) {
       return res.status(400).json({
@@ -380,6 +382,11 @@ router.post('/', autenticar, async (req, res, next) => {
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      const reserva = await reservar(client, pessoaId, chaveIdempotencia, resumoDaRequisicao(req));
+      if (reserva.tipo === 'repetida') {
+        await client.query('ROLLBACK');
+        return res.status(reserva.status).json(reserva.resposta);
+      }
 
       const vinculo = await validarVinculoDespesaFixa(despesa_fixa_id, competencia_referencia, casa_id, pessoa_id, competencia);
 
@@ -417,18 +424,22 @@ router.post('/', autenticar, async (req, res, next) => {
       const parcelas = await criarParcelas(client, compra.id, data, cartaoContaEfetivo, totalParcelas, valor_parcela);
       if (pagadores !== 'manter' && pagadores.length > 0) await gravarPagadores(client, compra.id, pagadores);
 
+      const corpo = { ...compra, valor_parcela, parcelas };
+      await guardarResposta(client, pessoaId, reserva, 201, corpo);
       await client.query('COMMIT');
-      res.status(201).json({ ...compra, valor_parcela, parcelas });
+      res.status(201).json(corpo);
     } catch (err) {
       await client.query('ROLLBACK');
       if (err instanceof ErroValidacaoCompra || err instanceof ErroCarteira) {
         return res.status(400).json({ erro: err.message });
       }
+      if (err instanceof ErroIdempotencia) return res.status(err.status).json({ erro: err.message });
       throw err;
     } finally {
       client.release();
     }
   } catch (err) {
+    if (err instanceof ErroIdempotencia) return res.status(err.status).json({ erro: err.message });
     next(err);
   }
 });
