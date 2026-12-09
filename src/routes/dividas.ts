@@ -6,6 +6,7 @@ import { calcularParcelas, ErroDivida } from '../services/calculoDivida';
 import { ehNumeroValido } from '../utils/numero';
 import { hojeNoFuso } from '../utils/fuso';
 import { sincronizarJurosAgora } from '../services/jurosDeDivida';
+import { desfazerAntecipacao, ErroAntecipacao, lerEntradaDaAntecipacao, preverAntecipacao, registrarAntecipacao } from '../services/antecipacaoDivida';
 
 // Dívidas de parcelas iguais (consignado). Só do titular: a de outra pessoa responde 404.
 // Plano: docs/planos/emprestimos-e-parcelamento-de-fatura.md (workspace).
@@ -43,15 +44,26 @@ async function lerDivida(id: number | string, pessoaId: number, hoje: string) {
   const { rows: ps } = await pool.query(
     `SELECT p.numero, to_char(p.vencimento, 'YYYY-MM-DD') AS vencimento, p.valor, p.principal, p.juros,
             p.paga_manual, ${consultaDeParcelas(2)} AS paga
-       FROM divida_parcelas p WHERE p.divida_id = $1 ORDER BY p.numero`,
+       FROM divida_parcelas p WHERE p.divida_id = $1 AND p.encerrada_por_id IS NULL ORDER BY p.vencimento, p.numero`,
     [id, hoje]
   );
-  return resumir(rows[0], ps);
+  const { rows: ants } = await pool.query(
+    `SELECT id, to_char(data, 'YYYY-MM-DD') AS data, valor_pago, total, principal_antes, principal_depois, juros, economia,
+            novas_parcelas, novo_valor_parcela
+       FROM divida_antecipacoes WHERE divida_id = $1 ORDER BY data, id`,
+    [id]
+  );
+  return resumir(rows[0], ps, ants);
 }
 
-function resumir(d: any, ps: any[]) {
-  const parcelas = ps.map((p) => ({
-    numero: p.numero, vencimento: p.vencimento, valor: nota(p.valor), principal: nota(p.principal), juros: nota(p.juros),
+function resumir(d: any, ps: any[], ants: any[]) {
+  const antecipacoes = ants.map((a) => ({
+    id: a.id, data: a.data, valor_pago: nota(a.valor_pago), total: a.total, principal_antes: nota(a.principal_antes),
+    principal_depois: nota(a.principal_depois), juros: nota(a.juros), economia: nota(a.economia),
+    novas_parcelas: a.novas_parcelas, novo_valor_parcela: a.novo_valor_parcela === null ? null : nota(a.novo_valor_parcela),
+  }));
+  const parcelas = ps.map((p, i) => ({
+    ordem: i + 1, numero: p.numero, vencimento: p.vencimento, valor: nota(p.valor), principal: nota(p.principal), juros: nota(p.juros),
     paga: p.paga === true, automatica: p.paga_manual === null,
   }));
   const abertas = parcelas.filter((p) => !p.paga);
@@ -66,7 +78,11 @@ function resumir(d: any, ps: any[]) {
     quantidade_parcelas: d.parcelas,
     valor_parcela: nota(d.valor_parcela),
     primeiro_vencimento: typeof d.primeiro_vencimento === 'string' ? d.primeiro_vencimento : d.primeiro_vencimento.toISOString().slice(0, 10),
-    juros_total: centavos(parcelas.map((p) => p.juros)),
+    // o juro previsto das parcelas que restam mais o já pago nas quitações
+    juros_total: centavos([...parcelas.map((p) => p.juros), ...antecipacoes.map((a) => a.juros)]),
+    quitada: abertas.length === 0,
+    economia_total: centavos(antecipacoes.map((a) => a.economia)),
+    antecipacoes,
     // quanto do que foi recebido ainda falta pagar (só o principal das parcelas em aberto)
     saldo_devedor: centavos(abertas.map((p) => p.principal)),
     parcelas_pagas: parcelas.length - abertas.length,
@@ -99,11 +115,17 @@ router.get('/resumo', autenticar, async (req, res, next) => {
       `SELECT COALESCE(SUM(p.juros), 0) AS total,
               COALESCE(SUM(p.juros) FILTER (WHERE ${consultaDeParcelas(3)}), 0) AS pagos
          FROM divida_parcelas p JOIN dividas d ON d.id = p.divida_id
-        WHERE d.pessoa_id = $1 AND EXTRACT(YEAR FROM p.vencimento) = $2`,
+        WHERE d.pessoa_id = $1 AND p.encerrada_por_id IS NULL AND EXTRACT(YEAR FROM p.vencimento) = $2`,
       [usuario.id, ano, hoje]
     );
-    const total = nota(rows[0].total);
-    const pagos = nota(rows[0].pagos);
+    // o juro pago numa quitação conta no ano da quitação
+    const { rows: quitacoes } = await pool.query(
+      `SELECT COALESCE(SUM(a.juros), 0) AS juros FROM divida_antecipacoes a JOIN dividas d ON d.id = a.divida_id
+        WHERE d.pessoa_id = $1 AND EXTRACT(YEAR FROM a.data) = $2`,
+      [usuario.id, ano]
+    );
+    const total = nota(rows[0].total) + nota(quitacoes[0].juros);
+    const pagos = nota(rows[0].pagos) + nota(quitacoes[0].juros);
     res.json({ ano, juros_do_ano: total, juros_pagos: pagos, juros_a_pagar: Math.round((total - pagos) * 100) / 100 });
   } catch (err) {
     next(err);
@@ -185,7 +207,7 @@ router.patch('/:id/parcelas/:numero', autenticar, async (req, res, next) => {
     const { rowCount } = await pool.query(
       `UPDATE divida_parcelas p SET paga_manual = $3
          FROM dividas d
-        WHERE p.divida_id = d.id AND d.id = $1 AND d.pessoa_id = $2 AND p.numero = $4`,
+        WHERE p.divida_id = d.id AND d.id = $1 AND d.pessoa_id = $2 AND p.numero = $4 AND p.encerrada_por_id IS NULL`,
       [req.params.id, usuario.id, paga, req.params.numero]
     );
     if (!rowCount) return res.status(404).json({ erro: 'Parcela não encontrada' });
@@ -199,7 +221,13 @@ router.patch('/:id/parcelas/:numero', autenticar, async (req, res, next) => {
 router.delete('/:id', autenticar, async (req, res, next) => {
   try {
     const usuario = (req as any).usuario;
-    // as despesas de juros que a dívida gerou saem junto
+    // as despesas de juros que a dívida gerou (das parcelas e das quitações) saem junto
+    await pool.query(
+      `DELETE FROM compras WHERE id IN (
+         SELECT a.juros_compra_id FROM divida_antecipacoes a JOIN dividas d ON d.id = a.divida_id
+          WHERE d.id = $1 AND d.pessoa_id = $2 AND a.juros_compra_id IS NOT NULL)`,
+      [req.params.id, usuario.id]
+    );
     await pool.query(
       `DELETE FROM compras WHERE id IN (
          SELECT p.juros_compra_id FROM divida_parcelas p JOIN dividas d ON d.id = p.divida_id
@@ -210,6 +238,71 @@ router.delete('/:id', autenticar, async (req, res, next) => {
     if (!rowCount) return res.status(404).json({ erro: 'Dívida não encontrada' });
     res.status(204).end();
   } catch (err) {
+    next(err);
+  }
+});
+
+// quitação antecipada: o que faria (sem gravar), grava e desfaz
+function lerIdDaDivida(req: any): number | null {
+  const id = Number(req.params.id);
+  return Number.isInteger(id) && id > 0 ? id : null;
+}
+
+router.post('/:id/antecipacoes/previa', autenticar, async (req, res, next) => {
+  try {
+    const usuario = (req as any).usuario;
+    const id = lerIdDaDivida(req);
+    if (!id) return res.status(404).json({ erro: 'Dívida não encontrada' });
+    const e = lerEntradaDaAntecipacao(req.body, hojeNoFuso(usuario.fuso_horario));
+    res.json(await preverAntecipacao(pool, usuario.id, id, e));
+  } catch (err) {
+    if (err instanceof ErroAntecipacao) return res.status(err.status).json({ erro: err.message });
+    next(err);
+  }
+});
+
+router.post('/:id/antecipacoes', autenticar, async (req, res, next) => {
+  try {
+    const usuario = (req as any).usuario;
+    const id = lerIdDaDivida(req);
+    if (!id) return res.status(404).json({ erro: 'Dívida não encontrada' });
+    lerChave(req);
+    const hoje = hojeNoFuso(usuario.fuso_horario);
+    const e = lerEntradaDaAntecipacao(req.body, hoje);
+    const r = await executarIdempotente(pool as any, req, usuario.id, async (client) => {
+      await registrarAntecipacao(client as any, usuario.id, id, e);
+      return { status: 201, corpo: { id } };
+    });
+    if (r.status >= 400) return res.status(r.status).json(r.corpo);
+    res.status(r.status).json(await lerDivida(id, usuario.id, hoje));
+  } catch (err) {
+    if (err instanceof ErroAntecipacao) return res.status(err.status).json({ erro: err.message });
+    if (err instanceof ErroIdempotencia) return res.status(err.status).json({ erro: err.message });
+    next(err);
+  }
+});
+
+router.delete('/:id/antecipacoes/:antecipacaoId', autenticar, async (req, res, next) => {
+  try {
+    const usuario = (req as any).usuario;
+    const id = lerIdDaDivida(req);
+    const antecipacaoId = Number(req.params.antecipacaoId);
+    if (!id || !Number.isInteger(antecipacaoId)) return res.status(404).json({ erro: 'Quitação não encontrada' });
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      await desfazerAntecipacao(client as any, usuario.id, id, antecipacaoId);
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+    await sincronizarJurosAgora(usuario.id, usuario.fuso_horario);
+    res.json(await lerDivida(id, usuario.id, hojeNoFuso(usuario.fuso_horario)));
+  } catch (err) {
+    if (err instanceof ErroAntecipacao) return res.status(err.status).json({ erro: err.message });
     next(err);
   }
 });

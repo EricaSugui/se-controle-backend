@@ -16,13 +16,32 @@ export const CATEGORIA_JUROS = 'Juros e encargos';
 
 const PAGA = `COALESCE(p.paga_manual, p.vencimento <= $2::date)`;
 
+/** Lança a despesa de juros (espaço pessoal, categoria Juros e encargos). Devolve o id da despesa, ou null se não há categoria. */
+export async function criarDespesaDeJuros(
+  client: any,
+  pessoaId: number,
+  d: { descricao: string; data: string; valor: number; contaId: number | null }
+): Promise<number | null> {
+  const db = client as Db;
+  const { rows: cat } = await db.query('SELECT id FROM categorias WHERE nome = $1', [CATEGORIA_JUROS]);
+  if (cat.length === 0) return null;
+  const casaId = await garantirCasaPessoal(db, pessoaId);
+  const { rows } = await db.query(
+    `INSERT INTO compras (casa_id, pessoa_id, lancado_por_id, categoria_id, descricao, cartao_conta_id, data, competencia, total_parcelas)
+     VALUES ($1, $2, $2, $3, $4, $5, $6, $7, 1) RETURNING id`,
+    [casaId, pessoaId, cat[0].id, d.descricao.slice(0, 255), d.contaId, d.data, dataParaCompetencia(d.data)]
+  );
+  await criarParcelas(client, rows[0].id, d.data, d.contaId, 1, d.valor);
+  return rows[0].id;
+}
+
 /** Lança os juros das parcelas pagas que ainda não têm despesa e desfaz os das que deixaram de ser pagas. */
 export async function sincronizarJuros(client: any, pessoaId: number, hoje: string): Promise<void> {
   const db = client as Db;
   const { rows: faltam } = await db.query(
     `SELECT p.id, p.numero, to_char(p.vencimento, 'YYYY-MM-DD') AS vencimento, p.juros, d.descricao, d.cartao_conta_id
        FROM divida_parcelas p JOIN dividas d ON d.id = p.divida_id
-      WHERE d.pessoa_id = $1 AND p.juros > 0 AND p.juros_compra_id IS NULL AND ${PAGA}
+      WHERE d.pessoa_id = $1 AND p.juros > 0 AND p.juros_compra_id IS NULL AND p.encerrada_por_id IS NULL AND ${PAGA}
       ORDER BY p.divida_id, p.numero`,
     [pessoaId, hoje]
   );

@@ -200,4 +200,94 @@ descrever('dívidas (banco real)', () => {
       expect(r.corpo.cartao_conta_id).toBeNull();
     });
   });
+
+  describe('quitação antecipada', () => {
+    const DATA = '2026-01-10';
+    const criar = async (extra: Record<string, unknown> = {}) => (await pedir('POST', '/dividas', consignado(extra))).corpo;
+    const juros = async () =>
+      (await db.query(
+        `SELECT c.data::text AS data, p.valor FROM compras c JOIN parcelas p ON p.compra_id = c.id JOIN categorias ca ON ca.id = c.categoria_id
+          WHERE c.pessoa_id = $1 AND ca.nome = 'Juros e encargos' ORDER BY c.data, c.id`,
+        [ana]
+      )).rows;
+
+    it('a prévia mostra juros, economia e quantas parcelas encerra, sem gravar', async () => {
+      const d = await criar();
+      const r = await pedir('POST', `/dividas/${d.id}/antecipacoes/previa`, { data: DATA, valor_pago: 10300 });
+      expect(r.status).toBe(200);
+      expect(r.corpo).toMatchObject({ total: true, principal_antes: 10000, principal_depois: 0, juros: 300, parcelas_encerradas: 12 });
+      expect(r.corpo.economia).toBe(1700);
+      expect((await pedir('GET', `/dividas/${d.id}`)).corpo.antecipacoes).toEqual([]);
+    });
+
+    it('quitação total: encerra as parcelas, zera o saldo, lança o juro na data e guarda a economia', async () => {
+      const d = await criar();
+      const r = await pedir('POST', `/dividas/${d.id}/antecipacoes`, { data: DATA, valor_pago: 10300 });
+      expect(r.status).toBe(201);
+      expect(r.corpo.quitada).toBe(true);
+      expect(r.corpo.saldo_devedor).toBe(0);
+      expect(r.corpo.parcelas).toEqual([]);
+      expect(r.corpo.proximo_vencimento).toBeNull();
+      expect(r.corpo.economia_total).toBe(1700);
+      expect(r.corpo.antecipacoes[0]).toMatchObject({ total: true, valor_pago: 10300, juros: 300 });
+      expect(await juros()).toEqual([{ data: DATA, valor: 300 }]);
+      expect((await pedir('POST', `/dividas/${d.id}/antecipacoes`, { data: DATA, valor_pago: 10 })).status).toBe(400); // já quitada
+    });
+
+    it('pagar menos que o principal quita sem juro e sem despesa', async () => {
+      const d = await criar();
+      const r = await pedir('POST', `/dividas/${d.id}/antecipacoes`, { data: DATA, valor_pago: 9000 });
+      expect(r.corpo.antecipacoes[0].juros).toBe(0);
+      expect(await juros()).toEqual([]);
+    });
+
+    it('quitação parcial: o cronograma novo entra e o saldo passa a ser o dele', async () => {
+      const d = await criar();
+      const r = await pedir('POST', `/dividas/${d.id}/antecipacoes`, { data: DATA, valor_pago: 2000, parcelas: 6, valor_parcela: 900 });
+      expect(r.status).toBe(201);
+      expect(r.corpo.quitada).toBe(false);
+      expect(r.corpo.parcelas).toHaveLength(6);
+      expect(r.corpo.parcelas.map((p: any) => p.ordem)).toEqual([1, 2, 3, 4, 5, 6]);
+      expect(r.corpo.parcelas[0].numero).toBe(13); // continua depois da última do contrato
+      expect(r.corpo.saldo_devedor).toBeCloseTo(r.corpo.antecipacoes[0].principal_depois, 2);
+      expect(r.corpo.antecipacoes[0]).toMatchObject({ total: false, novas_parcelas: 6, novo_valor_parcela: 900 });
+    });
+
+    it('desfazer devolve as parcelas, tira as novas e apaga o juro da quitação', async () => {
+      const d = await criar();
+      const q = await pedir('POST', `/dividas/${d.id}/antecipacoes`, { data: DATA, valor_pago: 2000, parcelas: 6, valor_parcela: 900 });
+      const r = await pedir('DELETE', `/dividas/${d.id}/antecipacoes/${q.corpo.antecipacoes[0].id}`);
+      expect(r.status).toBe(200);
+      expect(r.corpo.parcelas).toHaveLength(12);
+      expect(r.corpo.saldo_devedor).toBe(10000);
+      expect(r.corpo.antecipacoes).toEqual([]);
+      expect(await juros()).toEqual([]);
+    });
+
+    it('o juro da quitação entra no total do ano em que foi paga', async () => {
+      const d = await criar();
+      await pedir('POST', `/dividas/${d.id}/antecipacoes`, { data: DATA, valor_pago: 10300 });
+      const r = await pedir('GET', '/dividas/resumo?ano=2026');
+      expect(r.corpo.juros_do_ano).toBe(300);
+      expect(r.corpo.juros_pagos).toBe(300);
+    });
+
+    it('apagar a dívida apaga também o juro da quitação', async () => {
+      const d = await criar();
+      await pedir('POST', `/dividas/${d.id}/antecipacoes`, { data: DATA, valor_pago: 10300 });
+      await pedir('DELETE', `/dividas/${d.id}`);
+      expect(await juros()).toEqual([]);
+    });
+
+    it('recusa data no futuro, parcial incompleta, valor inválido e dívida de outra pessoa', async () => {
+      const d = await criar();
+      const ir = (corpo: unknown) => pedir('POST', `/dividas/${d.id}/antecipacoes`, corpo);
+      expect((await ir({ data: '2999-01-01', valor_pago: 100 })).status).toBe(400);
+      expect((await ir({ data: DATA, valor_pago: 100, parcelas: 6 })).status).toBe(400);
+      expect((await ir({ data: DATA, valor_pago: 0 })).status).toBe(400);
+      expect((await ir({ data: DATA, valor_pago: 100, parcelas: 12, valor_parcela: 1000 })).status).toBe(400); // não reduz a dívida
+      quemChama = bia;
+      expect((await ir({ data: DATA, valor_pago: 100 })).status).toBe(404);
+    });
+  });
 });

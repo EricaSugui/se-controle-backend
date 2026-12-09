@@ -1,4 +1,4 @@
-import { calcularParcelas, ErroDivida, somarMeses } from './calculoDivida';
+import { calcularAntecipacao, calcularParcelas, ErroDivida, somarMeses } from './calculoDivida';
 
 const soma = (xs: number[]) => Math.round(xs.reduce((a, b) => a + b, 0) * 100) / 100;
 
@@ -44,5 +44,47 @@ describe('cálculo de dívida em parcelas iguais', () => {
     expect(() => calcularParcelas({ ...entrada, parcelas: 0 })).toThrow(ErroDivida);
     expect(() => calcularParcelas({ ...entrada, principal: 0 })).toThrow(ErroDivida);
     expect(() => calcularParcelas({ ...entrada, primeiro_vencimento: '05/12/2026' })).toThrow(ErroDivida);
+  });
+});
+
+describe('quitação antecipada', () => {
+  const contrato = { principal: 10000, parcelas: 12, valor_parcela: 1000 };
+  const original = calcularParcelas({ ...contrato, primeiro_vencimento: '2026-12-05' });
+  // 4 parcelas pagas, 8 em aberto
+  const abertas = original.slice(4).map((p) => ({ vencimento: p.vencimento, valor: p.valor, principal: p.principal }));
+  const principalAberto = soma(abertas.map((p) => p.principal));
+
+  it('total: o juro é o que passa do principal quitado, e a economia é o que se deixa de pagar', () => {
+    const r = calcularAntecipacao({ abertas, contrato, valor_pago: principalAberto + 50 });
+    expect(r.total).toBe(true);
+    expect(r.principal_antes).toBe(principalAberto);
+    expect(r.principal_depois).toBe(0);
+    expect(r.juros).toBe(50);
+    expect(r.economia).toBeCloseTo(soma(abertas.map((p) => p.valor)) - (principalAberto + 50), 2);
+    expect(r.novas).toEqual([]);
+  });
+
+  it('total: pagar menos que o principal não dá juro negativo', () => {
+    expect(calcularAntecipacao({ abertas, contrato, valor_pago: principalAberto - 100 }).juros).toBe(0);
+  });
+
+  it('parcial: o novo cronograma do banco vira parcelas novas e o juro é o excedente do que amortizou', () => {
+    // paga 2.000 e o banco recalcula as 8 restantes em 6 parcelas de 900
+    const r = calcularAntecipacao({ abertas, contrato, valor_pago: 2000, novo: { parcelas: 6, valor_parcela: 900 } });
+    expect(r.total).toBe(false);
+    expect(r.novas).toHaveLength(6);
+    expect(r.novas[0].vencimento).toBe(abertas[0].vencimento);
+    expect(soma(r.novas.map((p) => p.principal))).toBeCloseTo(r.principal_depois, 2);
+    expect(r.principal_depois).toBeLessThan(r.principal_antes);
+    const amortizado = Math.round((r.principal_antes - r.principal_depois) * 100) / 100;
+    expect(r.juros).toBe(Math.max(0, Math.round((2000 - amortizado) * 100) / 100));
+    expect(r.economia).toBeGreaterThan(0);
+  });
+
+  it('recusa dívida quitada, valor zero e cronograma que não reduz a dívida', () => {
+    expect(() => calcularAntecipacao({ abertas: [], contrato, valor_pago: 10 })).toThrow(ErroDivida);
+    expect(() => calcularAntecipacao({ abertas, contrato, valor_pago: 0 })).toThrow(ErroDivida);
+    expect(() => calcularAntecipacao({ abertas, contrato, valor_pago: 500, novo: { parcelas: 12, valor_parcela: 1000 } })).toThrow(ErroDivida);
+    expect(() => calcularAntecipacao({ abertas, contrato, valor_pago: 500, novo: { parcelas: 0, valor_parcela: 100 } })).toThrow(ErroDivida);
   });
 });

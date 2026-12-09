@@ -115,7 +115,7 @@ const COLUNAS_MOVIMENTO = `
   mb.data_original::text AS data_original, mb.valor, mb.descricao, mb.acao, mb.contraparte,
   mb.tipo_banco, mb.chave_memoria, ${primeiraCompraSql('mb')} AS compra_id, mb.receita_id, mb.motivo_sem_lancamento, mb.nota,
   mb.decidido_em, mb.parcela_numero, mb.parcela_total, ${primeiraParcelaSql('mb')} AS compra_parcela,
-  mb.moeda_original, mb.valor_original, mb.acerto_pagamento_id, mb.transferencia_id, mb.divida_id, mb.divida_parcela_id,
+  mb.moeda_original, mb.valor_original, mb.acerto_pagamento_id, mb.transferencia_id, mb.divida_id, mb.divida_parcela_id, mb.divida_antecipacao_id,
   mb.outro_banco, mb.outra_conta_final,
   CASE WHEN ${temDespesaSql('mb')} OR mb.receita_id IS NOT NULL OR mb.motivo_sem_lancamento IS NOT NULL
          OR mb.acerto_pagamento_id IS NOT NULL OR mb.transferencia_id IS NOT NULL
@@ -626,7 +626,7 @@ function descreverDecisao(
   }
   return {
     tipo: 'sem_lancamento', motivo: m.motivo_sem_lancamento, nota: m.nota, decidido_em: m.decidido_em,
-    ...(m.motivo_sem_lancamento === 'divida' ? { divida_id: m.divida_id ?? null, divida_descricao: m.divida_descricao ?? null, divida_parcela: m.divida_parcela_numero ?? null } : {}),
+    ...(m.motivo_sem_lancamento === 'divida' ? { divida_id: m.divida_id ?? null, divida_descricao: m.divida_descricao ?? null, divida_parcela: m.divida_parcela_numero ?? null, divida_antecipacao: m.divida_antecipacao_id ?? null } : {}),
   };
 }
 
@@ -853,7 +853,7 @@ export type EntradaDecisao =
   | { transferencia_manual: { movimento_id?: number; transferencia_id?: number } }
   | { motivo: 'fatura' | 'transferencia' | 'estorno' | 'outro'; nota?: string | null }
   // crédito de uma dívida: o dinheiro do empréstimo que entrou na conta
-  | { motivo: 'divida'; divida_id: number; parcela?: number | null; nota?: string | null };
+  | { motivo: 'divida'; divida_id: number; parcela?: number | null; antecipacao_id?: number | null; nota?: string | null };
 
 // Os leitores de extrato e fatura são de bancos brasileiros: só valem para casa em reais.
 export const ERRO_CASA_NAO_BRL = 'A importação de extrato e fatura só vale para casas em reais.';
@@ -950,6 +950,7 @@ export async function registrarDecisao(
   let transferenciaId: number | null = null;
   let dividaId: number | null = null;
   let dividaParcelaId: number | null = null;
+  let dividaAntecipacaoId: number | null = null;
 
   if ('repasse_pessoa' in entrada) {
     try {
@@ -1056,14 +1057,26 @@ export async function registrarDecisao(
       if (saida) {
         // a parcela debitada da conta: só no empréstimo do banco, e daquela conta
         const numero = (entrada as { parcela?: unknown }).parcela;
+        const idAntecipacao = (entrada as { antecipacao_id?: unknown }).antecipacao_id;
         if (dividas[0].tipo !== 'banco') throw new ErroDecisao(400, 'Só o empréstimo do banco tem parcela debitada na conta.');
         if (dividas[0].cartao_conta_id !== movimento.cartao_conta_id) throw new ErroDecisao(400, 'Esta dívida é debitada de outra conta.');
-        if (!Number.isInteger(numero) || (numero as number) < 1) throw new ErroDecisao(400, 'Informe a parcela (parcela)');
+        if (idAntecipacao !== undefined && idAntecipacao !== null) {
+          // a quitação antecipada: o pagamento de uma vez que encerrou parcelas
+          if (!Number.isInteger(idAntecipacao) || (idAntecipacao as number) < 1) throw new ErroDecisao(400, 'antecipacao_id inválido');
+          const { rows: qs } = await db.query('SELECT valor_pago FROM divida_antecipacoes WHERE id = $1 AND divida_id = $2', [idAntecipacao, dividaId]);
+          if (qs.length === 0) throw new ErroDecisao(404, 'Quitação não encontrada');
+          dividaAntecipacaoId = idAntecipacao as number;
+          if (Math.abs(Math.abs(Number(movimento.valor)) - Number(qs[0].valor_pago)) > 0.005) {
+            avisos.push('O valor da linha é diferente do valor pago na quitação.');
+          }
+        } else {
+        if (!Number.isInteger(numero) || (numero as number) < 1) throw new ErroDecisao(400, 'Informe a parcela (parcela) ou a quitação (antecipacao_id)');
         const { rows: ps } = await db.query('SELECT id, valor FROM divida_parcelas WHERE divida_id = $1 AND numero = $2', [dividaId, numero]);
         if (ps.length === 0) throw new ErroDecisao(404, 'Parcela não encontrada');
         dividaParcelaId = ps[0].id;
         if (Math.abs(Math.abs(Number(movimento.valor)) - Number(ps[0].valor)) > 0.005) {
           avisos.push('O valor da linha é diferente do valor da parcela.');
+        }
         }
       }
     }
@@ -1083,9 +1096,9 @@ export async function registrarDecisao(
       `UPDATE movimentos_bancarios
           SET receita_id = $2, motivo_sem_lancamento = $3, nota = $4,
               decidido_por_id = $5, decidido_em = now(), acerto_pagamento_id = $6,
-              transferencia_id = $7, divida_id = $8, divida_parcela_id = $9
+              transferencia_id = $7, divida_id = $8, divida_parcela_id = $9, divida_antecipacao_id = $10
         WHERE id = $1`,
-      [movimentoId, receitaId, motivo, nota, pessoaId, pagamentoId, transferenciaId, dividaId, dividaParcelaId]
+      [movimentoId, receitaId, motivo, nota, pessoaId, pagamentoId, transferenciaId, dividaId, dividaParcelaId, dividaAntecipacaoId]
     );
     if (dividaParcelaId !== null) {
       // a parcela passou pelo banco: vale como paga, tenha vencido ou não
@@ -1157,7 +1170,7 @@ async function ligarOutraLinha(db: Consulta, pessoaId: number, movimentoId: numb
   await soltarParcelaDaLinha(db, movimentoId);
   await db.query(
     `UPDATE movimentos_bancarios
-        SET transferencia_id = $2, motivo_sem_lancamento = NULL, divida_id = NULL, divida_parcela_id = NULL, nota = NULL, decidido_por_id = $3, decidido_em = now()
+        SET transferencia_id = $2, motivo_sem_lancamento = NULL, divida_id = NULL, divida_parcela_id = NULL, divida_antecipacao_id = NULL, nota = NULL, decidido_por_id = $3, decidido_em = now()
       WHERE id = $1`,
     [movimentoId, transferenciaId, pessoaId]
   );
@@ -1464,7 +1477,7 @@ export async function desfazerDecisao(db: Consulta, pessoaId: number, movimentoI
   await db.query('DELETE FROM movimento_compras WHERE movimento_id = $1', [movimentoId]);
   await db.query(
     `UPDATE movimentos_bancarios
-        SET receita_id = NULL, motivo_sem_lancamento = NULL, nota = NULL, divida_id = NULL, divida_parcela_id = NULL,
+        SET receita_id = NULL, motivo_sem_lancamento = NULL, nota = NULL, divida_id = NULL, divida_parcela_id = NULL, divida_antecipacao_id = NULL,
             acerto_pagamento_id = NULL,
             decidido_por_id = NULL, decidido_em = NULL
       WHERE id = $1`,

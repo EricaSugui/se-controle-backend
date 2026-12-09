@@ -965,10 +965,10 @@ schemas:
           uma parcela só pode estar em uma linha, senão 409; valor diferente do da parcela vem em avisos).
       divida_id:
         type: integer
-        description: Só com motivo divida.
-      parcela:
+        description: Só com motivo divida (numa saída, com parcela ou antecipacao_id; parcela é o campo que já existia).
+      antecipacao_id:
         type: integer
-        description: Com motivo divida numa saída, o número da parcela da dívida.
+        description: Com motivo divida numa saída, no lugar de parcela, a quitação antecipada da dívida paga por esta linha (avisos se o valor difere).
       nota:
         type: string
         nullable: true

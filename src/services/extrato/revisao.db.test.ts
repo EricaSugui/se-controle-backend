@@ -6,6 +6,7 @@
 import { Client } from 'pg';
 import { lerExtrato } from './index';
 import { importarExtrato } from './importar';
+import { desfazerAntecipacao } from '../antecipacaoDivida';
 import { desfazerDecisao, listarMovimentos, registrarDecisao } from './revisao';
 
 const URL = process.env.TESTE_DB_URL;
@@ -342,6 +343,75 @@ descrever('revisão do extrato (banco real)', () => {
       await expect(registrarDecisao(db, pessoaId, l.id, { motivo: 'divida', divida_id: deOutra, parcela: 1 })).rejects.toMatchObject({ status: 400 });
       await expect(registrarDecisao(db, pessoaId, l.id, { motivo: 'divida', divida_id: banco, parcela: 99 })).rejects.toMatchObject({ status: 404 });
       await expect(registrarDecisao(db, pessoaId, l.id, { motivo: 'divida', divida_id: banco })).rejects.toMatchObject({ status: 400 });
+    });
+  });
+
+  describe('quitação antecipada no extrato (entrega 3b)', () => {
+    const QUITACAO = '2026-08-14;Débito;BANCO EMPRESTIMO;QUITACAO EMPRESTIMO;CONTA_CORRENTE;-950,00;';
+    const preparar = async (tipo = 'banco') => {
+      const divida = (
+        await db.query(
+          `INSERT INTO dividas (pessoa_id, tipo, descricao, principal, parcelas, valor_parcela, primeiro_vencimento, cartao_conta_id)
+           VALUES ($1, $2, 'Empréstimo', 1000, 12, 100, '2999-01-05', $3) RETURNING id`,
+          [pessoaId, tipo, tipo === 'banco' ? contaId : null]
+        )
+      ).rows[0].id as number;
+      const q = (
+        await db.query(
+          `INSERT INTO divida_antecipacoes (divida_id, data, valor_pago, total, principal_antes, principal_depois, juros, economia)
+           VALUES ($1, '2026-08-14', 950, true, 900, 0, 50, 250) RETURNING id`,
+          [divida]
+        )
+      ).rows[0].id as number;
+      return { divida, q };
+    };
+
+    it('a saída se liga à quitação: resolve a linha e mostra a quitação', async () => {
+      const lote = await importar([QUITACAO]);
+      const { divida, q } = await preparar();
+      const l = await linha(lote, 'QUITACAO EMPRESTIMO');
+      const r = await registrarDecisao(db, pessoaId, l.id, { motivo: 'divida', divida_id: divida, antecipacao_id: q });
+      expect(r.avisos).toEqual([]);
+      const depois = await linha(lote, 'QUITACAO EMPRESTIMO');
+      expect(depois.status).toBe('resolvido');
+      expect(depois.decisao).toMatchObject({ motivo: 'divida', divida_id: divida, divida_antecipacao: q });
+    });
+
+    it('avisa se o valor é diferente e solta a quitação ao desfazer', async () => {
+      const lote = await importar([QUITACAO]);
+      const { divida, q } = await preparar();
+      await db.query('UPDATE divida_antecipacoes SET valor_pago = 900 WHERE id = $1', [q]);
+      const l = await linha(lote, 'QUITACAO EMPRESTIMO');
+      const r = await registrarDecisao(db, pessoaId, l.id, { motivo: 'divida', divida_id: divida, antecipacao_id: q });
+      expect(r.avisos.join(' ')).toMatch(/diferente do valor pago na quitação/);
+      await desfazerDecisao(db, pessoaId, l.id);
+      expect((await db.query('SELECT divida_antecipacao_id FROM movimentos_bancarios WHERE id = $1', [l.id])).rows[0].divida_antecipacao_id).toBeNull();
+    });
+
+    it('não deixa desfazer a quitação enquanto ela está ligada a uma linha do extrato', async () => {
+      const lote = await importar([QUITACAO]);
+      const { divida, q } = await preparar();
+      const l = await linha(lote, 'QUITACAO EMPRESTIMO');
+      await registrarDecisao(db, pessoaId, l.id, { motivo: 'divida', divida_id: divida, antecipacao_id: q });
+      await expect(desfazerAntecipacao(db, pessoaId, divida, q)).rejects.toMatchObject({ status: 409 });
+      await desfazerDecisao(db, pessoaId, l.id);
+      await desfazerAntecipacao(db, pessoaId, divida, q);
+      expect((await db.query('SELECT 1 FROM divida_antecipacoes WHERE id = $1', [q])).rows).toHaveLength(0);
+    });
+
+    it('recusa quitação de outra dívida, consignado e a mesma quitação em duas linhas', async () => {
+      const lote = await importar([QUITACAO, '2026-08-15;Débito;BANCO EMPRESTIMO;QUITACAO EMPRESTIMO 2;CONTA_CORRENTE;-950,00;']);
+      const { divida, q } = await preparar();
+      const outra = await preparar();
+      const a = await linha(lote, 'QUITACAO EMPRESTIMO');
+      const b = await linha(lote, 'QUITACAO EMPRESTIMO 2');
+      await expect(registrarDecisao(db, pessoaId, a.id, { motivo: 'divida', divida_id: divida, antecipacao_id: outra.q })).rejects.toMatchObject({ status: 404 });
+      const folha = await preparar('consignado');
+      await expect(registrarDecisao(db, pessoaId, a.id, { motivo: 'divida', divida_id: folha.divida, antecipacao_id: folha.q })).rejects.toMatchObject({ status: 400 });
+      await registrarDecisao(db, pessoaId, a.id, { motivo: 'divida', divida_id: divida, antecipacao_id: q });
+      await db.query('SAVEPOINT s');
+      await expect(registrarDecisao(db, pessoaId, b.id, { motivo: 'divida', divida_id: divida, antecipacao_id: q })).rejects.toMatchObject({ status: 409 });
+      await db.query('ROLLBACK TO SAVEPOINT s');
     });
   });
 });

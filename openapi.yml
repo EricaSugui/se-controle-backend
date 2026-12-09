@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: SeControle - Controle Financeiro Familiar API
   description: API para gerenciar transações, receitas, metas e cadastros de apoio do controle financeiro familiar.
-  version: "3.50.0"
+  version: "3.51.0"
 
 servers:
   - url: http://localhost:3000
@@ -263,6 +263,12 @@ paths:
     $ref: './openapi/resources/dividas.yml#/paths/dividas-resumo'
   /dividas/{id}:
     $ref: './openapi/resources/dividas.yml#/paths/dividas-id'
+  /dividas/{id}/antecipacoes/previa:
+    $ref: './openapi/resources/dividas.yml#/paths/dividas-antecipacoes-previa'
+  /dividas/{id}/antecipacoes:
+    $ref: './openapi/resources/dividas.yml#/paths/dividas-antecipacoes'
+  /dividas/{id}/antecipacoes/{antecipacaoId}:
+    $ref: './openapi/resources/dividas.yml#/paths/dividas-antecipacao'
   /dividas/{id}/parcelas/{numero}:
     $ref: './openapi/resources/dividas.yml#/paths/dividas-parcela'
   /metas:

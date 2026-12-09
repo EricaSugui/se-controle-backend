@@ -184,7 +184,137 @@ paths:
         "404":
           $ref: "../components/responses.yml#/responses/NaoEncontrado"
 
+  dividas-antecipacoes-previa:
+    post:
+      tags: [Dívidas]
+      summary: Mostra o que uma quitação antecipada faria, sem gravar
+      description: >
+        Sem `parcelas` e `valor_parcela`, a quitação é total (encerra todas as parcelas em aberto). Com os dois, é parcial: eles
+        são o cronograma que o banco recalculou para o que sobra. O juro da quitação é o valor pago menos o principal
+        amortizado (nunca negativo); a economia é o que se pagaria sem antecipar menos o que se paga com ela.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/schemas/AntecipacaoInput"
+      responses:
+        "200":
+          description: Resultado da quitação
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/AntecipacaoPrevia"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+
+  dividas-antecipacoes:
+    post:
+      tags: [Dívidas]
+      summary: Registra uma quitação antecipada (total ou parcial)
+      description: >
+        As parcelas em aberto são encerradas (saem do saldo e da lista); na parcial, as do novo cronograma entram, numeradas
+        depois da última. O juro da quitação vira despesa pessoal na data do pagamento (na conta, no empréstimo do banco).
+        A data não pode ser futura. Aceita o cabeçalho opcional `Idempotency-Key`. Devolve a dívida.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/Id"
+        - $ref: "../components/parameters.yml#/parameters/IdempotencyKeyOpcional"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/schemas/AntecipacaoInput"
+      responses:
+        "201":
+          description: Dívida com a quitação registrada
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/Divida"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "422":
+          description: A Idempotency-Key já foi usada com outro conteúdo
+
+  dividas-antecipacao:
+    delete:
+      tags: [Dívidas]
+      summary: Desfaz uma quitação antecipada
+      description: >
+        As parcelas encerradas voltam, as do novo cronograma saem e a despesa de juros da quitação é apagada. 409 se a
+        quitação (ou uma parcela nova dela) está ligada a uma linha do extrato. Devolve a dívida.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/Id"
+        - name: antecipacaoId
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        "200":
+          description: Dívida sem a quitação
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/Divida"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "409":
+          description: A quitação está ligada a uma linha do extrato
+
 schemas:
+  AntecipacaoInput:
+    type: object
+    required: [data, valor_pago]
+    properties:
+      data: { type: string, format: date, description: "Dia do pagamento; não pode ser futuro" }
+      valor_pago: { type: number }
+      parcelas: { type: integer, minimum: 1, maximum: 600, description: "Quitação parcial: quantas parcelas o banco deixou" }
+      valor_parcela: { type: number, description: "Quitação parcial: o valor de cada uma, como o banco recalculou" }
+  AntecipacaoPrevia:
+    type: object
+    properties:
+      total: { type: boolean }
+      principal_antes: { type: number }
+      principal_depois: { type: number }
+      juros: { type: number }
+      economia: { type: number }
+      parcelas_encerradas: { type: integer }
+      novas:
+        type: array
+        items:
+          $ref: "#/schemas/ParcelaDaDividaCalculada"
+  Antecipacao:
+    type: object
+    properties:
+      id: { type: integer }
+      data: { type: string, format: date }
+      valor_pago: { type: number }
+      total: { type: boolean }
+      principal_antes: { type: number }
+      principal_depois: { type: number }
+      juros: { type: number }
+      economia: { type: number }
+      novas_parcelas: { type: integer, nullable: true }
+      novo_valor_parcela: { type: number, nullable: true }
   DividaInput:
     type: object
     required: [descricao, principal, parcelas, valor_parcela, primeiro_vencimento]
@@ -205,7 +335,7 @@ schemas:
   ParcelaDaDividaCalculada:
     type: object
     properties:
-      numero: { type: integer }
+      numero: { type: integer, description: "Identifica a parcela nas rotas; segue crescendo se uma quitação parcial cria parcelas novas" }
       vencimento: { type: string, format: date }
       valor: { type: number }
       principal: { type: number }
@@ -216,6 +346,7 @@ schemas:
       - type: object
         properties:
           paga: { type: boolean }
+          ordem: { type: integer, description: "Posição entre as parcelas em vigor (para mostrar: 1ª, 2ª...)" }
           automatica: { type: boolean, description: "true se a situação vem só da data de vencimento" }
   Divida:
     type: object
@@ -233,7 +364,14 @@ schemas:
       saldo_devedor: { type: number }
       parcelas_pagas: { type: integer }
       proximo_vencimento: { type: string, format: date, nullable: true }
+      quitada: { type: boolean }
+      economia_total: { type: number, description: "Soma da economia das quitações" }
+      antecipacoes:
+        type: array
+        items:
+          $ref: "#/schemas/Antecipacao"
       parcelas:
         type: array
+        description: As parcelas em vigor (as encerradas por uma quitação não aparecem), por vencimento.
         items:
           $ref: "#/schemas/ParcelaDaDivida"
