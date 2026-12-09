@@ -132,4 +132,72 @@ descrever('dívidas (banco real)', () => {
     expect((await pedir('POST', '/dividas', consignado({ principal: '100' }))).status).toBe(400);
     expect((await pedir('PATCH', '/dividas/1/parcelas/1', { paga: 'sim' })).status).toBe(400);
   });
+
+  describe('juros como despesa pessoal', () => {
+    const despesasDeJuros = async (pessoa: number) =>
+      (
+        await db.query(
+          `SELECT c.id, c.cartao_conta_id, c.data::text AS data, p.valor, ca.nome AS categoria, cs.pessoal
+             FROM compras c JOIN parcelas p ON p.compra_id = c.id
+             JOIN categorias ca ON ca.id = c.categoria_id JOIN casas cs ON cs.id = c.casa_id
+            WHERE c.pessoa_id = $1 AND ca.nome = 'Juros e encargos' ORDER BY c.data`,
+          [pessoa]
+        )
+      ).rows;
+    const vencida = (extra: Record<string, unknown> = {}) =>
+      consignado({ primeiro_vencimento: '2020-01-05', parcelas: 3, principal: 2700, valor_parcela: 1000, ...extra });
+    const novaConta = async (dono: number, nome: string) =>
+      (await db.query(`INSERT INTO cartoes_contas (nome, tipo, titular_id) VALUES ($1, 'debito', $2) RETURNING id`, [nome, dono])).rows[0].id as number;
+
+    it('o juro de cada parcela vencida vira despesa no espaço pessoal, sem conta (consignado)', async () => {
+      const r = await pedir('POST', '/dividas', vencida());
+      const ds = await despesasDeJuros(ana);
+      expect(ds).toHaveLength(3);
+      expect(ds.every((d) => d.pessoal === true && d.cartao_conta_id === null && d.categoria === 'Juros e encargos')).toBe(true);
+      expect(ds.map((d) => d.valor)).toEqual(r.corpo.parcelas.map((p: any) => p.juros));
+      expect(ds[0].data).toBe('2020-01-05');
+    });
+
+    it('não duplica ao ler de novo, e a parcela futura não gera despesa', async () => {
+      await pedir('POST', '/dividas', vencida());
+      await pedir('GET', '/dividas');
+      await pedir('GET', '/dividas');
+      expect(await despesasDeJuros(ana)).toHaveLength(3);
+      await pedir('POST', '/dividas', consignado());
+      expect(await despesasDeJuros(ana)).toHaveLength(3);
+    });
+
+    it('desmarcar a parcela desfaz a despesa; voltar ao automático lança de novo', async () => {
+      const r = await pedir('POST', '/dividas', vencida());
+      await pedir('PATCH', `/dividas/${r.corpo.id}/parcelas/2`, { paga: false });
+      expect(await despesasDeJuros(ana)).toHaveLength(2);
+      await pedir('PATCH', `/dividas/${r.corpo.id}/parcelas/2`, { paga: null });
+      expect(await despesasDeJuros(ana)).toHaveLength(3);
+    });
+
+    it('apagar a dívida apaga as despesas de juros dela', async () => {
+      const r = await pedir('POST', '/dividas', vencida());
+      expect((await pedir('DELETE', `/dividas/${r.corpo.id}`)).status).toBe(204);
+      expect(await despesasDeJuros(ana)).toHaveLength(0);
+    });
+
+    it('empréstimo do banco: a despesa fica na conta debitada, e a conta tem de ser sua', async () => {
+      const conta = await novaConta(ana, 'Conta Ana');
+      const deBia = await novaConta(bia, 'Conta Bia');
+      expect((await pedir('POST', '/dividas', vencida({ tipo: 'banco' }))).status).toBe(400); // sem conta
+      expect((await pedir('POST', '/dividas', vencida({ tipo: 'banco', cartao_conta_id: deBia }))).status).toBe(400); // conta de outra pessoa
+      const r = await pedir('POST', '/dividas', vencida({ tipo: 'banco', cartao_conta_id: conta }));
+      expect(r.status).toBe(201);
+      expect(r.corpo.cartao_conta_id).toBe(conta);
+      const ds = await despesasDeJuros(ana);
+      expect(ds).toHaveLength(3);
+      expect(ds.every((d) => d.cartao_conta_id === conta)).toBe(true);
+    });
+
+    it('o consignado ignora a conta enviada', async () => {
+      const conta = await novaConta(ana, 'Conta Ana');
+      const r = await pedir('POST', '/dividas', vencida({ cartao_conta_id: conta }));
+      expect(r.corpo.cartao_conta_id).toBeNull();
+    });
+  });
 });

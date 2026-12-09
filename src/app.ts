@@ -21,6 +21,8 @@ import receitasRouter from './routes/receitas';
 import origensReceitaRouter from './routes/origensReceita';
 import metasRouter from './routes/metas';
 import dividasRouter from './routes/dividas';
+import { autenticar } from './middleware/auth';
+import { jurosEmDia } from './services/jurosDeDivida';
 import despesasFixasRouter from './routes/despesasFixas';
 import receitasFixasRouter from './routes/receitasFixas';
 import saldoProjetadoRouter from './routes/saldoProjetado';
@@ -61,6 +63,8 @@ app.use('/categorias', categoriasRouter);
 app.use('/formas-pagamento', formasPagamentoRouter);
 app.use('/cartoes-contas', cartoesContasRouter);
 app.use('/cartoes-contas/:cartaoId/visibilidade', cartaoCasaVisibilidadeRouter);
+// antes de ler, põe em dia o juro das dívidas vencidas (vira despesa pessoal)
+app.use(['/dividas', '/compras', '/dashboard', '/relatorios', '/saldo-projetado', '/fechamento-mensal'], autenticar, jurosEmDia);
 app.use('/compras', comprasRouter);
 app.use('/compras/:compraId/pagadores', compraPagadoresRouter);
 app.use('/compras/:compraId/fiscal', compraFiscalRouter);

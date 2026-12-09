@@ -5,6 +5,7 @@ import { ErroIdempotencia, executarIdempotente, lerChave } from '../services/ide
 import { calcularParcelas, ErroDivida } from '../services/calculoDivida';
 import { ehNumeroValido } from '../utils/numero';
 import { hojeNoFuso } from '../utils/fuso';
+import { sincronizarJurosAgora } from '../services/jurosDeDivida';
 
 // Dívidas de parcelas iguais (consignado). Só do titular: a de outra pessoa responde 404.
 // Plano: docs/planos/emprestimos-e-parcelamento-de-fatura.md (workspace).
@@ -13,7 +14,7 @@ const router = Router();
 const DATA = /^\d{4}-\d{2}-\d{2}$/;
 
 function lerEntrada(corpo: any) {
-  const { descricao, tipo, principal, parcelas, valor_parcela, primeiro_vencimento } = corpo ?? {};
+  const { descricao, tipo, principal, parcelas, valor_parcela, primeiro_vencimento, cartao_conta_id } = corpo ?? {};
   if (!ehNumeroValido(principal) || !ehNumeroValido(valor_parcela)) throw new ErroDivida('principal e valor_parcela devem ser números');
   if (typeof primeiro_vencimento !== 'string' || !DATA.test(primeiro_vencimento)) throw new ErroDivida('primeiro_vencimento deve ser YYYY-MM-DD');
   return {
@@ -23,6 +24,7 @@ function lerEntrada(corpo: any) {
     parcelas: parcelas as number,
     valor_parcela,
     primeiro_vencimento,
+    cartao_conta_id: cartao_conta_id === undefined || cartao_conta_id === null ? null : Number(cartao_conta_id),
   };
 }
 
@@ -59,6 +61,7 @@ function resumir(d: any, ps: any[]) {
     tipo: d.tipo,
     descricao: d.descricao,
     moeda: d.moeda,
+    cartao_conta_id: d.cartao_conta_id ?? null,
     principal: nota(d.principal),
     quantidade_parcelas: d.parcelas,
     valor_parcela: nota(d.valor_parcela),
@@ -137,14 +140,22 @@ router.post('/', autenticar, async (req, res, next) => {
     lerChave(req);
     const e = lerEntrada(req.body);
     if (!e.descricao || e.descricao.length > 120) return res.status(400).json({ erro: 'descricao é obrigatória (até 120 caracteres)' });
-    if (!['consignado', 'outro'].includes(e.tipo)) return res.status(400).json({ erro: 'tipo deve ser consignado ou outro' });
+    if (!['consignado', 'banco', 'outro'].includes(e.tipo)) return res.status(400).json({ erro: 'tipo deve ser consignado, banco ou outro' });
+    if (e.tipo === 'banco') {
+      // o empréstimo do banco é debitado de uma conta sua; o consignado (em folha) não passa por conta
+      if (e.cartao_conta_id === null || !Number.isInteger(e.cartao_conta_id)) return res.status(400).json({ erro: 'cartao_conta_id é obrigatório no empréstimo do banco' });
+      const { rows: contas } = await pool.query("SELECT 1 FROM cartoes_contas WHERE id = $1 AND titular_id = $2 AND tipo IN ('debito', 'aplicacao')", [e.cartao_conta_id, usuario.id]);
+      if (contas.length === 0) return res.status(400).json({ erro: 'Escolha uma conta sua (débito) para o empréstimo do banco' });
+    } else {
+      e.cartao_conta_id = null;
+    }
     const ps = calcularParcelas(e);
 
     const r = await executarIdempotente(pool as any, req, usuario.id, async (client) => {
       const { rows } = await client.query(
-        `INSERT INTO dividas (pessoa_id, tipo, descricao, principal, parcelas, valor_parcela, primeiro_vencimento)
-         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
-        [usuario.id, e.tipo, e.descricao, e.principal, e.parcelas, e.valor_parcela, e.primeiro_vencimento]
+        `INSERT INTO dividas (pessoa_id, tipo, descricao, principal, parcelas, valor_parcela, primeiro_vencimento, cartao_conta_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
+        [usuario.id, e.tipo, e.descricao, e.principal, e.parcelas, e.valor_parcela, e.primeiro_vencimento, e.cartao_conta_id]
       );
       for (const p of ps) {
         await client.query(
@@ -155,6 +166,7 @@ router.post('/', autenticar, async (req, res, next) => {
       return { status: 201, corpo: { id: rows[0].id } };
     });
     if (r.status >= 400) return res.status(r.status).json(r.corpo);
+    await sincronizarJurosAgora(usuario.id, usuario.fuso_horario);
     const criada = await lerDivida((r.corpo as { id: number }).id, usuario.id, hojeNoFuso(usuario.fuso_horario));
     res.status(r.status).json(criada);
   } catch (err) {
@@ -177,6 +189,7 @@ router.patch('/:id/parcelas/:numero', autenticar, async (req, res, next) => {
       [req.params.id, usuario.id, paga, req.params.numero]
     );
     if (!rowCount) return res.status(404).json({ erro: 'Parcela não encontrada' });
+    await sincronizarJurosAgora(usuario.id, usuario.fuso_horario);
     res.json(await lerDivida(req.params.id, usuario.id, hojeNoFuso(usuario.fuso_horario)));
   } catch (err) {
     next(err);
@@ -186,6 +199,13 @@ router.patch('/:id/parcelas/:numero', autenticar, async (req, res, next) => {
 router.delete('/:id', autenticar, async (req, res, next) => {
   try {
     const usuario = (req as any).usuario;
+    // as despesas de juros que a dívida gerou saem junto
+    await pool.query(
+      `DELETE FROM compras WHERE id IN (
+         SELECT p.juros_compra_id FROM divida_parcelas p JOIN dividas d ON d.id = p.divida_id
+          WHERE d.id = $1 AND d.pessoa_id = $2 AND p.juros_compra_id IS NOT NULL)`,
+      [req.params.id, usuario.id]
+    );
     const { rowCount } = await pool.query('DELETE FROM dividas WHERE id = $1 AND pessoa_id = $2', [req.params.id, usuario.id]);
     if (!rowCount) return res.status(404).json({ erro: 'Dívida não encontrada' });
     res.status(204).end();
