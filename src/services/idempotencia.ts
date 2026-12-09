@@ -39,6 +39,37 @@ export function lerChave(req: Pick<Request, 'header'>): string | undefined {
   return chave.toLowerCase();
 }
 
+// Retenção: 7 dias (cobre também a janela offline em estudo). A limpeza roda de
+// carona numa reserva nova, no máximo uma vez por hora por processo, sem agendador.
+const RETENCAO_DIAS = 7;
+const INTERVALO_DA_LIMPEZA_MS = 60 * 60 * 1000;
+let ultimaLimpeza = 0;
+
+/** Só para os testes. */
+export function reiniciarControleDeLimpeza(): void {
+  ultimaLimpeza = 0;
+}
+
+/** Apaga os registros com mais de 7 dias; devolve quantos. */
+export async function limparAntigas(client: Pick<PoolClient, 'query'>): Promise<number> {
+  const { rowCount } = await client.query(
+    `DELETE FROM requisicoes_idempotentes WHERE criada_em < now() - ($1 || ' days')::interval`,
+    [String(RETENCAO_DIAS)]
+  );
+  return rowCount ?? 0;
+}
+
+async function limparSeChegouAHora(client: PoolClient): Promise<void> {
+  const agora = Date.now();
+  if (agora - ultimaLimpeza < INTERVALO_DA_LIMPEZA_MS) return;
+  ultimaLimpeza = agora;
+  try {
+    await limparAntigas(client);
+  } catch (err) {
+    console.error('Idempotência: não foi possível limpar os registros antigos', err);
+  }
+}
+
 export type Reserva =
   | { tipo: 'sem_chave' }
   | { tipo: 'nova'; chave: string }
@@ -55,7 +86,10 @@ export async function reservar(client: PoolClient, pessoaId: number, chave: stri
      ON CONFLICT (pessoa_id, chave) DO NOTHING`,
     [pessoaId, chave, resumo]
   );
-  if (rowCount === 1) return { tipo: 'nova', chave };
+  if (rowCount === 1) {
+    await limparSeChegouAHora(client);
+    return { tipo: 'nova', chave };
+  }
 
   const { rows } = await client.query(
     'SELECT resumo, status, resposta FROM requisicoes_idempotentes WHERE pessoa_id = $1 AND chave = $2',

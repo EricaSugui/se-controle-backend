@@ -5,7 +5,7 @@
 //   TESTE_DB_URL=<DATABASE_URL do .env.dev> npx jest idempotencia.db
 
 import { Pool, type PoolClient } from 'pg';
-import { ErroIdempotencia, guardarResposta, reservar } from './idempotencia';
+import { ErroIdempotencia, guardarResposta, limparAntigas, reiniciarControleDeLimpeza, reservar } from './idempotencia';
 
 const URL = process.env.TESTE_DB_URL;
 const descrever = URL ? describe : describe.skip;
@@ -124,5 +124,33 @@ descrever('idempotência (banco real)', () => {
   it('o erro de conteúdo diferente é ErroIdempotencia', async () => {
     await transacao(async (c) => guardarResposta(c, ana, await reservar(c, ana, KEY(7), RESUMO('a')), 201, {}));
     await expect(transacao((c) => reservar(c, ana, KEY(7), RESUMO('c')))).rejects.toBeInstanceOf(ErroIdempotencia);
+  });
+
+  const existe = async (chave: string) =>
+    (await pool.query('SELECT 1 FROM requisicoes_idempotentes WHERE pessoa_id = $1 AND chave = $2', [ana, chave])).rowCount === 1;
+  const envelhecer = (chave: string, dias: number) =>
+    pool.query(`UPDATE requisicoes_idempotentes SET criada_em = now() - ($3 || ' days')::interval WHERE pessoa_id = $1 AND chave = $2`, [ana, chave, String(dias)]);
+
+  it('limpeza: apaga o que passou de 7 dias e guarda o resto', async () => {
+    await transacao(async (c) => guardarResposta(c, ana, await reservar(c, ana, KEY(20), RESUMO('a')), 201, {}));
+    await transacao(async (c) => guardarResposta(c, ana, await reservar(c, ana, KEY(21), RESUMO('a')), 201, {}));
+    await envelhecer(KEY(20), 8);
+    await envelhecer(KEY(21), 6);
+    await transacao((c) => limparAntigas(c));
+    expect(await existe(KEY(20))).toBe(false);
+    expect(await existe(KEY(21))).toBe(true);
+  });
+
+  it('limpeza: roda de carona numa reserva nova, uma vez por hora', async () => {
+    await transacao(async (c) => guardarResposta(c, ana, await reservar(c, ana, KEY(22), RESUMO('a')), 201, {}));
+    await envelhecer(KEY(22), 9);
+    reiniciarControleDeLimpeza();
+    await transacao((c) => reservar(c, ana, KEY(23), RESUMO('a')));
+    expect(await existe(KEY(22))).toBe(false);
+    // dentro da hora, não limpa de novo
+    await transacao(async (c) => guardarResposta(c, ana, await reservar(c, ana, KEY(24), RESUMO('a')), 201, {}));
+    await envelhecer(KEY(24), 9);
+    await transacao((c) => reservar(c, ana, KEY(25), RESUMO('a')));
+    expect(await existe(KEY(24))).toBe(true);
   });
 });

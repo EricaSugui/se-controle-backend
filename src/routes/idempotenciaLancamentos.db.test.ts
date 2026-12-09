@@ -206,4 +206,38 @@ descrever('idempotência dos lançamentos (banco real)', () => {
     expect(await estornos()).toBe(2);
   });
 
+
+  // ── entrega 4: contas e receitas recorrentes, metas ─────────────────────
+  const despesaFixa = () => ({
+    casa_id: casa, categoria_id: categoria, descricao: 'Aluguel', tipo_valor: 'fixo', valor_referencia: 1000,
+    periodicidade: 'mensal', dia_esperado: 5, vigente_desde: '2026-01-01',
+  });
+  const origem = async () => (await um('SELECT id FROM origens_receita LIMIT 1')).id;
+
+  it('despesa fixa: o reenvio grava um contrato só', async () => {
+    const primeira = await pedir('/despesas-fixas', despesaFixa(), KEY(30));
+    const segunda = await pedir('/despesas-fixas', despesaFixa(), KEY(30));
+    expect(primeira.status).toBe(201);
+    expect(segunda.corpo).toEqual(primeira.corpo);
+    expect((await um('SELECT count(*)::int AS n FROM despesas_fixas WHERE casa_id = $1', [casa])).n).toBe(1);
+    expect((await pedir('/despesas-fixas', { ...despesaFixa(), valor_referencia: 1001 }, KEY(30))).status).toBe(422);
+  });
+
+  it('receita fixa: o reenvio grava um contrato só', async () => {
+    const corpo = { casa_id: casa, origem_id: await origem(), descricao: 'Salário', tipo_confiabilidade: 'fixa', valor_esperado: 5000, periodicidade: 'mensal', dia_esperado_recebimento: 5, vigente_desde: '2026-01-01' };
+    const primeira = await pedir('/receitas-fixas', corpo, KEY(31));
+    const segunda = await pedir('/receitas-fixas', corpo, KEY(31));
+    expect(primeira.status).toBe(201);
+    expect(segunda.corpo).toEqual(primeira.corpo);
+    expect((await um('SELECT count(*)::int AS n FROM receitas_fixas WHERE casa_id = $1', [casa])).n).toBe(1);
+  });
+
+  it('meta: o reenvio grava uma só', async () => {
+    const corpo = { objetivo: 'Viagem', meta: 1000, valor_atual: 100, casa_id: casa };
+    const primeira = await pedir('/metas', corpo, KEY(32));
+    const segunda = await pedir('/metas', corpo, KEY(32));
+    expect(primeira.status).toBe(201);
+    expect(segunda.corpo).toEqual(primeira.corpo);
+    expect((await um('SELECT count(*)::int AS n FROM metas WHERE casa_id = $1', [casa])).n).toBe(1);
+  });
 });
