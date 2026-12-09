@@ -356,12 +356,14 @@ schemas:
       descricao: { type: string, maxLength: 120 }
       tipo:
         type: string
-        enum: [consignado, banco, outro]
+        enum: [consignado, banco, fatura, outro]
         default: consignado
         description: >
           consignado = desconto em folha (a despesa de juros fica sem conta); banco = empréstimo debitado de uma conta
-          sua (exige cartao_conta_id; a despesa de juros fica nessa conta).
-      cartao_conta_id: { type: integer, nullable: true, description: "Só no tipo banco: conta de débito do titular" }
+          sua (exige cartao_conta_id; a despesa de juros fica nessa conta); fatura = parcelamento de fatura (exige um cartão
+          de crédito seu, com fechamento e vencimento, em cartao_conta_id; o juro vira despesa no cartão e o principal não é gasto).
+      cartao_conta_id: { type: integer, nullable: true, description: "Tipo banco: conta de débito do titular. Tipo fatura: cartão de crédito do titular." }
+      fatura_id: { type: integer, nullable: true, description: "Só no tipo fatura: a fatura do cartão que foi parcelada (opcional)" }
       casa_id:
         type: integer
         nullable: true
@@ -392,7 +394,9 @@ schemas:
     type: object
     properties:
       id: { type: integer }
-      tipo: { type: string, enum: [consignado, banco, outro] }
+      tipo: { type: string, enum: [consignado, banco, fatura, outro] }
+      fatura_id: { type: integer, nullable: true }
+      fatura_mes_referencia: { type: string, nullable: true, description: "Mês da fatura parcelada (tipo fatura)" }
       cartao_conta_id: { type: integer, nullable: true }
       casa_id: { type: integer, nullable: true, description: "Casa dos juros; nulo = pessoais" }
       descricao: { type: string }

@@ -16,7 +16,7 @@ const router = Router();
 const DATA = /^\d{4}-\d{2}-\d{2}$/;
 
 function lerEntrada(corpo: any) {
-  const { descricao, tipo, principal, parcelas, valor_parcela, primeiro_vencimento, cartao_conta_id, casa_id } = corpo ?? {};
+  const { descricao, tipo, principal, parcelas, valor_parcela, primeiro_vencimento, cartao_conta_id, casa_id, fatura_id } = corpo ?? {};
   if (!ehNumeroValido(principal) || !ehNumeroValido(valor_parcela)) throw new ErroDivida('principal e valor_parcela devem ser números');
   if (typeof primeiro_vencimento !== 'string' || !DATA.test(primeiro_vencimento)) throw new ErroDivida('primeiro_vencimento deve ser YYYY-MM-DD');
   return {
@@ -28,6 +28,7 @@ function lerEntrada(corpo: any) {
     primeiro_vencimento,
     cartao_conta_id: cartao_conta_id === undefined || cartao_conta_id === null ? null : Number(cartao_conta_id),
     casa_id: casa_id === undefined || casa_id === null ? null : Number(casa_id),
+    fatura_id: fatura_id === undefined || fatura_id === null ? null : Number(fatura_id),
   };
 }
 
@@ -69,10 +70,11 @@ async function lerDivida(id: number | string, pessoaId: number, hoje: string) {
        FROM divida_antecipacoes WHERE divida_id = $1 ORDER BY data, id`,
     [id]
   );
-  return resumir(rows[0], ps, ants);
+  const { rows: fat } = await pool.query('SELECT mes_referencia FROM faturas WHERE id = $1', [rows[0].fatura_id]);
+  return resumir(rows[0], ps, ants, fat[0]?.mes_referencia ?? null);
 }
 
-function resumir(d: any, ps: any[], ants: any[]) {
+function resumir(d: any, ps: any[], ants: any[], faturaMes: string | null = null) {
   const antecipacoes = ants.map((a) => ({
     id: a.id, data: a.data, valor_pago: nota(a.valor_pago), total: a.total, principal_antes: nota(a.principal_antes),
     principal_depois: nota(a.principal_depois), juros: nota(a.juros), economia: nota(a.economia),
@@ -91,6 +93,8 @@ function resumir(d: any, ps: any[], ants: any[]) {
     moeda: d.moeda,
     cartao_conta_id: d.cartao_conta_id ?? null,
     casa_id: d.casa_id ?? null,
+    fatura_id: d.fatura_id ?? null,
+    fatura_mes_referencia: faturaMes,
     principal: nota(d.principal),
     quantidade_parcelas: d.parcelas,
     valor_parcela: nota(d.valor_parcela),
@@ -179,7 +183,7 @@ router.post('/', autenticar, async (req, res, next) => {
     lerChave(req);
     const e = lerEntrada(req.body);
     if (!e.descricao || e.descricao.length > 120) return res.status(400).json({ erro: 'descricao é obrigatória (até 120 caracteres)' });
-    if (!['consignado', 'banco', 'outro'].includes(e.tipo)) return res.status(400).json({ erro: 'tipo deve ser consignado, banco ou outro' });
+    if (!['consignado', 'banco', 'fatura', 'outro'].includes(e.tipo)) return res.status(400).json({ erro: 'tipo deve ser consignado, banco, fatura ou outro' });
     if (e.tipo === 'banco') {
       // o empréstimo do banco é debitado de uma conta sua; o consignado (em folha) não passa por conta
       if (e.cartao_conta_id === null || !Number.isInteger(e.cartao_conta_id)) return res.status(400).json({ erro: 'cartao_conta_id é obrigatório no empréstimo do banco' });
@@ -189,6 +193,19 @@ router.post('/', autenticar, async (req, res, next) => {
         const erroCasa = await validarCasaDosJuros(usuario.id, e.casa_id);
         if (erroCasa) return res.status(400).json({ erro: erroCasa });
       }
+    } else if (e.tipo === 'fatura') {
+      // parcelamento de fatura: o cartão de crédito é seu e tem fechamento e vencimento (o juro vira despesa nele)
+      if (e.cartao_conta_id === null || !Number.isInteger(e.cartao_conta_id)) return res.status(400).json({ erro: 'cartao_conta_id é obrigatório no parcelamento de fatura' });
+      const { rows: cartoes } = await pool.query(
+        "SELECT 1 FROM cartoes_contas WHERE id = $1 AND titular_id = $2 AND tipo = 'credito' AND dia_fechamento IS NOT NULL AND dia_vencimento IS NOT NULL",
+        [e.cartao_conta_id, usuario.id]
+      );
+      if (cartoes.length === 0) return res.status(400).json({ erro: 'Escolha um cartão de crédito seu, com fechamento e vencimento configurados' });
+      if (e.fatura_id !== null) {
+        const { rows: faturas } = await pool.query('SELECT 1 FROM faturas WHERE id = $1 AND cartao_conta_id = $2', [e.fatura_id, e.cartao_conta_id]);
+        if (faturas.length === 0) return res.status(400).json({ erro: 'Essa fatura não é do cartão escolhido' });
+      }
+      if (e.casa_id !== null) return res.status(400).json({ erro: 'Só o empréstimo do banco pode ter os juros numa casa' });
     } else {
       e.cartao_conta_id = null;
       if (e.casa_id !== null) return res.status(400).json({ erro: 'Só o empréstimo do banco pode ter os juros numa casa' });
@@ -197,9 +214,9 @@ router.post('/', autenticar, async (req, res, next) => {
 
     const r = await executarIdempotente(pool as any, req, usuario.id, async (client) => {
       const { rows } = await client.query(
-        `INSERT INTO dividas (pessoa_id, tipo, descricao, principal, parcelas, valor_parcela, primeiro_vencimento, cartao_conta_id, casa_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
-        [usuario.id, e.tipo, e.descricao, e.principal, e.parcelas, e.valor_parcela, e.primeiro_vencimento, e.cartao_conta_id, e.casa_id]
+        `INSERT INTO dividas (pessoa_id, tipo, descricao, principal, parcelas, valor_parcela, primeiro_vencimento, cartao_conta_id, casa_id, fatura_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
+        [usuario.id, e.tipo, e.descricao, e.principal, e.parcelas, e.valor_parcela, e.primeiro_vencimento, e.cartao_conta_id, e.casa_id, e.tipo === 'fatura' ? e.fatura_id : null]
       );
       for (const p of ps) {
         await client.query(

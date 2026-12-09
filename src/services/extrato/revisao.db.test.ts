@@ -280,7 +280,7 @@ descrever('revisão do extrato (banco real)', () => {
         await db.query(
           `INSERT INTO dividas (pessoa_id, tipo, descricao, principal, parcelas, valor_parcela, primeiro_vencimento, cartao_conta_id)
            VALUES ($1, $2, 'Empréstimo', 1000, 12, 100, '2999-01-05', $3) RETURNING id`,
-          [pessoaId, tipo, tipo === 'banco' ? conta : null]
+          [pessoaId, tipo, tipo === 'banco' || tipo === 'fatura' ? conta : null]
         )
       ).rows[0].id as number;
       for (let n = 1; n <= 12; n++) {
@@ -325,6 +325,24 @@ descrever('revisão do extrato (banco real)', () => {
       await db.query('SAVEPOINT s');
       await expect(registrarDecisao(db, pessoaId, b.id, { motivo: 'divida', divida_id: divida, parcela: 2 })).rejects.toMatchObject({ status: 409 });
       await db.query('ROLLBACK TO SAVEPOINT s');
+    });
+
+    it('parcelamento de fatura: a parcela e o crédito se ligam às linhas do mesmo cartão', async () => {
+      const lote = await importar([PARCELA, SALARIO]);
+      const divida = await emprestimo({ tipo: 'fatura' });
+      const saida = await linha(lote, 'PARCELA EMPRESTIMO');
+      await registrarDecisao(db, pessoaId, saida.id, { motivo: 'divida', divida_id: divida, parcela: 2 });
+      expect(await estadoDaParcela(divida, 2)).toBe(true);
+      const entrada = await linha(lote, 'PAGTO SALARIO');
+      await registrarDecisao(db, pessoaId, entrada.id, { motivo: 'divida', divida_id: divida });
+      expect((await linha(lote, 'PAGTO SALARIO')).status).toBe('resolvido');
+    });
+
+    it('o crédito do parcelamento é do cartão parcelado, não de outro', async () => {
+      const lote = await importar([SALARIO]);
+      const outroCartao = (await db.query(`INSERT INTO cartoes_contas (nome, tipo, titular_id) VALUES ('Outro', 'debito', $1) RETURNING id`, [pessoaId])).rows[0].id;
+      const divida = await emprestimo({ tipo: 'fatura', conta: outroCartao });
+      await expect(registrarDecisao(db, pessoaId, (await linha(lote, 'PAGTO SALARIO')).id, { motivo: 'divida', divida_id: divida })).rejects.toMatchObject({ status: 400 });
     });
 
     it('avisa se o valor é diferente e recusa consignado, outra conta e parcela inexistente', async () => {

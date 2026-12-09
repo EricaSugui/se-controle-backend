@@ -368,4 +368,45 @@ descrever('dívidas (banco real)', () => {
       expect((await pedir('DELETE', `/dividas/${d.id}`)).status).toBe(409);
     });
   });
+
+  describe('parcelamento de fatura', () => {
+    const cartao = async (dono: number) =>
+      (await db.query(`INSERT INTO cartoes_contas (nome, tipo, titular_id, dia_fechamento, dia_vencimento) VALUES ('Cartão', 'credito', $1, 10, 20) RETURNING id`, [dono])).rows[0].id as number;
+    const parcelamento = (extra: Record<string, unknown>) =>
+      consignado({ tipo: 'fatura', descricao: 'Fatura 11/2026', primeiro_vencimento: '2020-01-05', parcelas: 3, principal: 2700, valor_parcela: 1000, ...extra });
+
+    it('cria no cartão de crédito e o juro vira despesa no cartão, dentro de uma fatura', async () => {
+      const c = await cartao(ana);
+      const r = await pedir('POST', '/dividas', parcelamento({ cartao_conta_id: c }));
+      expect(r.status).toBe(201);
+      expect(r.corpo).toMatchObject({ tipo: 'fatura', cartao_conta_id: c, casa_id: null });
+      const ds = (await db.query(
+        `SELECT c.cartao_conta_id, p.fatura_id FROM compras c JOIN parcelas p ON p.compra_id = c.id JOIN categorias ca ON ca.id = c.categoria_id
+          WHERE c.pessoa_id = $1 AND ca.nome = 'Juros e encargos'`, [ana])).rows;
+      expect(ds).toHaveLength(3);
+      expect(ds.every((d) => d.cartao_conta_id === c && d.fatura_id !== null)).toBe(true);
+    });
+
+    it('guarda a fatura parcelada e mostra o mês dela', async () => {
+      const c = await cartao(ana);
+      const f = (await db.query(`INSERT INTO faturas (cartao_conta_id, mes_referencia, data_fechamento, data_vencimento) VALUES ($1, 'NOV-26', '2026-11-10', '2026-11-20') RETURNING id`, [c])).rows[0].id;
+      const r = await pedir('POST', '/dividas', parcelamento({ cartao_conta_id: c, fatura_id: f }));
+      expect(r.corpo).toMatchObject({ fatura_id: f, fatura_mes_referencia: 'NOV-26' });
+    });
+
+    it('recusa conta de débito, cartão de outra pessoa, cartão sem fechamento, fatura de outro cartão e casa', async () => {
+      const debito = (await db.query(`INSERT INTO cartoes_contas (nome, tipo, titular_id) VALUES ('Conta', 'debito', $1) RETURNING id`, [ana])).rows[0].id;
+      const deBia = await cartao(bia);
+      const semDatas = (await db.query(`INSERT INTO cartoes_contas (nome, tipo, titular_id) VALUES ('Sem datas', 'credito', $1) RETURNING id`, [ana])).rows[0].id;
+      const meu = await cartao(ana);
+      const outro = await cartao(ana);
+      const faturaDoOutro = (await db.query(`INSERT INTO faturas (cartao_conta_id, mes_referencia, data_fechamento, data_vencimento) VALUES ($1, 'NOV-26', '2026-11-10', '2026-11-20') RETURNING id`, [outro])).rows[0].id;
+      expect((await pedir('POST', '/dividas', parcelamento({}))).status).toBe(400); // sem cartão
+      expect((await pedir('POST', '/dividas', parcelamento({ cartao_conta_id: debito }))).status).toBe(400);
+      expect((await pedir('POST', '/dividas', parcelamento({ cartao_conta_id: deBia }))).status).toBe(400);
+      expect((await pedir('POST', '/dividas', parcelamento({ cartao_conta_id: semDatas }))).status).toBe(400);
+      expect((await pedir('POST', '/dividas', parcelamento({ cartao_conta_id: meu, fatura_id: faturaDoOutro }))).status).toBe(400);
+      expect((await pedir('POST', '/dividas', parcelamento({ cartao_conta_id: meu, casa_id: 1 }))).status).toBe(400);
+    });
+  });
 });

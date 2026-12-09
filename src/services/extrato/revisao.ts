@@ -1054,11 +1054,15 @@ export async function registrarDecisao(
       const { rows: dividas } = await db.query('SELECT tipo, cartao_conta_id FROM dividas WHERE id = $1 AND pessoa_id = $2', [idDivida, pessoaId]);
       if (dividas.length === 0) throw new ErroDecisao(404, 'Dívida não encontrada');
       dividaId = idDivida as number;
+      // o crédito do parcelamento de fatura entra no cartão que foi parcelado
+      if (!saida && dividas[0].tipo === 'fatura' && dividas[0].cartao_conta_id !== movimento.cartao_conta_id) {
+        throw new ErroDecisao(400, 'Este parcelamento é de outro cartão.');
+      }
       if (saida) {
         // a parcela debitada da conta: só no empréstimo do banco, e daquela conta
         const numero = (entrada as { parcela?: unknown }).parcela;
         const idAntecipacao = (entrada as { antecipacao_id?: unknown }).antecipacao_id;
-        if (dividas[0].tipo !== 'banco') throw new ErroDecisao(400, 'Só o empréstimo do banco tem parcela debitada na conta.');
+        if (dividas[0].tipo !== 'banco' && dividas[0].tipo !== 'fatura') throw new ErroDecisao(400, 'Só o empréstimo do banco e o parcelamento de fatura têm parcela ligada ao extrato.');
         if (dividas[0].cartao_conta_id !== movimento.cartao_conta_id) throw new ErroDecisao(400, 'Esta dívida é debitada de outra conta.');
         if (idAntecipacao !== undefined && idAntecipacao !== null) {
           // a quitação antecipada: o pagamento de uma vez que encerrou parcelas
