@@ -3,6 +3,11 @@ import { getSupabaseUser } from '../config/supabase';
 import pool from '../db';
 
 export async function autenticar(req: Request, res: Response, next: NextFunction): Promise<void> {
+  // já autenticada mais acima (ex.: pelo middleware dos juros de dívida): não consulta o login de novo
+  if ((req as any).usuario) {
+    next();
+    return;
+  }
   const authHeader = req.headers.authorization;
 
   if (!authHeader || !authHeader.startsWith('Bearer ')) {

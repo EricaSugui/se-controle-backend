@@ -1,0 +1,426 @@
+paths:
+  dividas:
+    get:
+      tags: [Dívidas]
+      summary: Lista as dívidas do usuário
+      description: >
+        Dívidas de parcelas iguais (consignado ou empréstimo do banco) do usuário autenticado, cada uma com as parcelas, o saldo devedor
+        (principal das parcelas ainda não pagas) e o total de juros. Uma parcela vale como paga se o usuário a marcou ou,
+        sem marca, quando o vencimento chegou (data no fuso do usuário). Só o titular vê a dívida.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Lista de dívidas
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/schemas/Divida"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+    post:
+      tags: [Dívidas]
+      summary: Cria uma dívida
+      description: >
+        Informe o que recebeu (`principal`), o número de parcelas e o valor de cada uma. O juro é deduzido (soma das
+        parcelas − principal) e distribuído pela tabela Price: cada parcela paga o juro do saldo devedor e amortiza o
+        resto. Aceita o cabeçalho opcional `Idempotency-Key`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/IdempotencyKeyOpcional"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/schemas/DividaInput"
+      responses:
+        "201":
+          description: Dívida criada
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/Divida"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "422":
+          description: A Idempotency-Key já foi usada com outro conteúdo
+
+  dividas-previa:
+    post:
+      tags: [Dívidas]
+      summary: Mostra os juros de uma dívida sem gravar
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/schemas/DividaInput"
+      responses:
+        "200":
+          description: Juros e parcelas calculados
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  juros_total: { type: number }
+                  total_a_pagar: { type: number }
+                  parcelas:
+                    type: array
+                    items:
+                      $ref: "#/schemas/ParcelaDaDividaCalculada"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+
+  dividas-resumo:
+    get:
+      tags: [Dívidas]
+      summary: Total de juros do ano
+      description: >
+        Soma dos juros das parcelas que vencem no ano, em todas as dívidas do usuário: o total, o que já valeu como
+        pago e o que ainda falta. Sem `ano`, usa o ano de hoje.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: ano
+          in: query
+          required: false
+          schema: { type: integer, minimum: 2000, maximum: 2200 }
+      responses:
+        "200":
+          description: Juros do ano
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ano: { type: integer }
+                  juros_do_ano: { type: number }
+                  juros_pagos: { type: number }
+                  juros_a_pagar: { type: number }
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+
+  dividas-id:
+    get:
+      tags: [Dívidas]
+      summary: Busca uma dívida pelo id
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/Id"
+      responses:
+        "200":
+          description: Dívida encontrada
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/Divida"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+    patch:
+      tags: [Dívidas]
+      summary: Muda a casa dos juros
+      description: >
+        `casa_id` leva as despesas de juros já lançadas para a casa escolhida; `null` as devolve ao espaço pessoal. 409 se
+        algum desses juros já entrou num acerto confirmado. Só o empréstimo do banco pode ter casa.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [casa_id]
+              properties:
+                casa_id: { type: integer, nullable: true }
+      responses:
+        "200":
+          description: Dívida atualizada
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/Divida"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "409":
+          description: Os juros já entraram num acerto confirmado
+    delete:
+      tags: [Dívidas]
+      summary: Remove uma dívida e suas parcelas
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/Id"
+      responses:
+        "204":
+          description: Dívida removida
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+
+  dividas-parcela:
+    patch:
+      tags: [Dívidas]
+      summary: Marca ou desfaz o pagamento de uma parcela
+      description: >
+        `paga` true ou false decide; `null` volta ao automático (paga quando o vencimento chega). Devolve a dívida.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/Id"
+        - name: numero
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [paga]
+              properties:
+                paga: { type: boolean, nullable: true }
+      responses:
+        "200":
+          description: Dívida atualizada
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/Divida"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+
+  dividas-antecipacoes-previa:
+    post:
+      tags: [Dívidas]
+      summary: Mostra o que uma quitação antecipada faria, sem gravar
+      description: >
+        Sem `parcelas` e `valor_parcela`, a quitação é total (encerra todas as parcelas em aberto). Com os dois, é parcial: eles
+        são o cronograma que o banco recalculou para o que sobra. O juro da quitação é o valor pago menos o principal
+        amortizado (nunca negativo); a economia é o que se pagaria sem antecipar menos o que se paga com ela.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/schemas/AntecipacaoInput"
+      responses:
+        "200":
+          description: Resultado da quitação
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/AntecipacaoPrevia"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+
+  dividas-antecipacoes:
+    post:
+      tags: [Dívidas]
+      summary: Registra uma quitação antecipada (total ou parcial)
+      description: >
+        As parcelas em aberto são encerradas (saem do saldo e da lista); na parcial, as do novo cronograma entram, numeradas
+        depois da última. O juro da quitação vira despesa pessoal na data do pagamento (na conta, no empréstimo do banco).
+        A data não pode ser futura. Aceita o cabeçalho opcional `Idempotency-Key`. Devolve a dívida.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/Id"
+        - $ref: "../components/parameters.yml#/parameters/IdempotencyKeyOpcional"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/schemas/AntecipacaoInput"
+      responses:
+        "201":
+          description: Dívida com a quitação registrada
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/Divida"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "422":
+          description: A Idempotency-Key já foi usada com outro conteúdo
+
+  dividas-antecipacao:
+    delete:
+      tags: [Dívidas]
+      summary: Desfaz uma quitação antecipada
+      description: >
+        As parcelas encerradas voltam, as do novo cronograma saem e a despesa de juros da quitação é apagada. 409 se a
+        quitação (ou uma parcela nova dela) está ligada a uma linha do extrato. Devolve a dívida.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/Id"
+        - name: antecipacaoId
+          in: path
+          required: true
+          schema: { type: integer }
+      responses:
+        "200":
+          description: Dívida sem a quitação
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/Divida"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "409":
+          description: A quitação está ligada a uma linha do extrato
+
+schemas:
+  AntecipacaoInput:
+    type: object
+    required: [data, valor_pago]
+    properties:
+      data: { type: string, format: date, description: "Dia do pagamento; não pode ser futuro" }
+      valor_pago: { type: number }
+      parcelas: { type: integer, minimum: 1, maximum: 600, description: "Quitação parcial: quantas parcelas o banco deixou" }
+      valor_parcela: { type: number, description: "Quitação parcial: o valor de cada uma, como o banco recalculou" }
+  AntecipacaoPrevia:
+    type: object
+    properties:
+      total: { type: boolean }
+      principal_antes: { type: number }
+      principal_depois: { type: number }
+      juros: { type: number }
+      economia: { type: number }
+      parcelas_encerradas: { type: integer }
+      novas:
+        type: array
+        items:
+          $ref: "#/schemas/ParcelaDaDividaCalculada"
+  Antecipacao:
+    type: object
+    properties:
+      id: { type: integer }
+      data: { type: string, format: date }
+      valor_pago: { type: number }
+      total: { type: boolean }
+      principal_antes: { type: number }
+      principal_depois: { type: number }
+      juros: { type: number }
+      economia: { type: number }
+      novas_parcelas: { type: integer, nullable: true }
+      novo_valor_parcela: { type: number, nullable: true }
+  DividaInput:
+    type: object
+    required: [descricao, principal, parcelas, valor_parcela, primeiro_vencimento]
+    properties:
+      descricao: { type: string, maxLength: 120 }
+      tipo:
+        type: string
+        enum: [consignado, banco, fatura, outro]
+        default: consignado
+        description: >
+          consignado = desconto em folha (a despesa de juros fica sem conta); banco = empréstimo debitado de uma conta
+          sua (exige cartao_conta_id; a despesa de juros fica nessa conta); fatura = parcelamento de fatura (exige um cartão
+          de crédito seu, com fechamento e vencimento, em cartao_conta_id; o juro vira despesa no cartão e o principal não é gasto).
+      cartao_conta_id: { type: integer, nullable: true, description: "Tipo banco: conta de débito do titular. Tipo fatura: cartão de crédito do titular." }
+      fatura_id: { type: integer, nullable: true, description: "Só no tipo fatura: a fatura do cartão que foi parcelada (opcional)" }
+      entrada: { type: number, nullable: true, description: "Só no tipo fatura: a entrada do parcelamento, cobrada na fatura a vencer (não faz parte do principal, que é o total menos a entrada). Exige entrada_data." }
+      entrada_data: { type: string, format: date, nullable: true, description: "Data em que a entrada entra numa fatura do cartão" }
+      casa_id:
+        type: integer
+        nullable: true
+        description: >
+          Só no tipo banco: a casa em que os juros viram despesa (na conta do titular, entrando no acerto). Sem casa, os
+          juros são pessoais. Tem de ser uma casa de que o usuário faz parte, em reais, e não o espaço pessoal.
+      principal: { type: number, description: "O que entrou (valor recebido), maior que zero" }
+      parcelas: { type: integer, minimum: 1, maximum: 600 }
+      valor_parcela: { type: number, description: "Valor de cada parcela; parcelas × valor não pode ser menor que o principal" }
+      primeiro_vencimento: { type: string, format: date }
+  ParcelaDaDividaCalculada:
+    type: object
+    properties:
+      numero: { type: integer, description: "Identifica a parcela nas rotas; segue crescendo se uma quitação parcial cria parcelas novas" }
+      vencimento: { type: string, format: date }
+      valor: { type: number }
+      principal: { type: number }
+      juros: { type: number }
+  ParcelaDaDivida:
+    allOf:
+      - $ref: "#/schemas/ParcelaDaDividaCalculada"
+      - type: object
+        properties:
+          paga: { type: boolean }
+          ordem: { type: integer, description: "Posição entre as parcelas em vigor (para mostrar: 1ª, 2ª...)" }
+          automatica: { type: boolean, description: "true se a situação vem só da data de vencimento" }
+  Divida:
+    type: object
+    properties:
+      id: { type: integer }
+      tipo: { type: string, enum: [consignado, banco, fatura, outro] }
+      fatura_id: { type: integer, nullable: true }
+      fatura_mes_referencia: { type: string, nullable: true, description: "Mês da fatura parcelada (tipo fatura)" }
+      entrada: { type: number, nullable: true }
+      entrada_data: { type: string, format: date, nullable: true }
+      cartao_conta_id: { type: integer, nullable: true }
+      casa_id: { type: integer, nullable: true, description: "Casa dos juros; nulo = pessoais" }
+      descricao: { type: string }
+      moeda: { type: string }
+      principal: { type: number }
+      quantidade_parcelas: { type: integer }
+      valor_parcela: { type: number }
+      primeiro_vencimento: { type: string, format: date }
+      juros_total: { type: number }
+      saldo_devedor: { type: number }
+      parcelas_pagas: { type: integer }
+      proximo_vencimento: { type: string, format: date, nullable: true }
+      quitada: { type: boolean }
+      economia_total: { type: number, description: "Soma da economia das quitações" }
+      antecipacoes:
+        type: array
+        items:
+          $ref: "#/schemas/Antecipacao"
+      parcelas:
+        type: array
+        description: As parcelas em vigor (as encerradas por uma quitação não aparecem), por vencimento.
+        items:
+          $ref: "#/schemas/ParcelaDaDivida"
