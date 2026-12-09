@@ -5,7 +5,8 @@ import { ErroIdempotencia, executarIdempotente, lerChave } from '../services/ide
 import { calcularParcelas, ErroDivida } from '../services/calculoDivida';
 import { ehNumeroValido } from '../utils/numero';
 import { hojeNoFuso } from '../utils/fuso';
-import { sincronizarJurosAgora } from '../services/jurosDeDivida';
+import { garantirCasaPessoal } from '../services/casaPessoal';
+import { comprasEmAcerto, sincronizarJurosAgora } from '../services/jurosDeDivida';
 import { desfazerAntecipacao, ErroAntecipacao, lerEntradaDaAntecipacao, preverAntecipacao, registrarAntecipacao } from '../services/antecipacaoDivida';
 
 // Dívidas de parcelas iguais (consignado). Só do titular: a de outra pessoa responde 404.
@@ -15,7 +16,7 @@ const router = Router();
 const DATA = /^\d{4}-\d{2}-\d{2}$/;
 
 function lerEntrada(corpo: any) {
-  const { descricao, tipo, principal, parcelas, valor_parcela, primeiro_vencimento, cartao_conta_id } = corpo ?? {};
+  const { descricao, tipo, principal, parcelas, valor_parcela, primeiro_vencimento, cartao_conta_id, casa_id } = corpo ?? {};
   if (!ehNumeroValido(principal) || !ehNumeroValido(valor_parcela)) throw new ErroDivida('principal e valor_parcela devem ser números');
   if (typeof primeiro_vencimento !== 'string' || !DATA.test(primeiro_vencimento)) throw new ErroDivida('primeiro_vencimento deve ser YYYY-MM-DD');
   return {
@@ -26,7 +27,22 @@ function lerEntrada(corpo: any) {
     valor_parcela,
     primeiro_vencimento,
     cartao_conta_id: cartao_conta_id === undefined || cartao_conta_id === null ? null : Number(cartao_conta_id),
+    casa_id: casa_id === undefined || casa_id === null ? null : Number(casa_id),
   };
+}
+
+/** A casa dos juros: uma casa de verdade (não o espaço pessoal), em reais, da qual a pessoa faz parte. */
+async function validarCasaDosJuros(pessoaId: number, casaId: number): Promise<string | null> {
+  if (!Number.isInteger(casaId) || casaId < 1) return 'casa_id inválido';
+  const { rows } = await pool.query(
+    `SELECT c.pessoal, c.moeda, c.ativo FROM casas c JOIN casa_pessoas cp ON cp.casa_id = c.id AND cp.pessoa_id = $2 WHERE c.id = $1`,
+    [casaId, pessoaId]
+  );
+  if (rows.length === 0) return 'Casa não encontrada';
+  if (rows[0].pessoal) return 'Os juros pessoais são o padrão: não escolha o espaço pessoal';
+  if (rows[0].moeda && rows[0].moeda !== 'BRL') return 'A casa dos juros precisa ser em reais';
+  if (rows[0].ativo === false) return 'A casa está desativada';
+  return null;
 }
 
 /** A parcela vale como paga se a pessoa marcou, ou, sem marca, quando o vencimento já chegou. */
@@ -74,6 +90,7 @@ function resumir(d: any, ps: any[], ants: any[]) {
     descricao: d.descricao,
     moeda: d.moeda,
     cartao_conta_id: d.cartao_conta_id ?? null,
+    casa_id: d.casa_id ?? null,
     principal: nota(d.principal),
     quantidade_parcelas: d.parcelas,
     valor_parcela: nota(d.valor_parcela),
@@ -168,16 +185,21 @@ router.post('/', autenticar, async (req, res, next) => {
       if (e.cartao_conta_id === null || !Number.isInteger(e.cartao_conta_id)) return res.status(400).json({ erro: 'cartao_conta_id é obrigatório no empréstimo do banco' });
       const { rows: contas } = await pool.query("SELECT 1 FROM cartoes_contas WHERE id = $1 AND titular_id = $2 AND tipo IN ('debito', 'aplicacao')", [e.cartao_conta_id, usuario.id]);
       if (contas.length === 0) return res.status(400).json({ erro: 'Escolha uma conta sua (débito) para o empréstimo do banco' });
+      if (e.casa_id !== null) {
+        const erroCasa = await validarCasaDosJuros(usuario.id, e.casa_id);
+        if (erroCasa) return res.status(400).json({ erro: erroCasa });
+      }
     } else {
       e.cartao_conta_id = null;
+      if (e.casa_id !== null) return res.status(400).json({ erro: 'Só o empréstimo do banco pode ter os juros numa casa' });
     }
     const ps = calcularParcelas(e);
 
     const r = await executarIdempotente(pool as any, req, usuario.id, async (client) => {
       const { rows } = await client.query(
-        `INSERT INTO dividas (pessoa_id, tipo, descricao, principal, parcelas, valor_parcela, primeiro_vencimento, cartao_conta_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
-        [usuario.id, e.tipo, e.descricao, e.principal, e.parcelas, e.valor_parcela, e.primeiro_vencimento, e.cartao_conta_id]
+        `INSERT INTO dividas (pessoa_id, tipo, descricao, principal, parcelas, valor_parcela, primeiro_vencimento, cartao_conta_id, casa_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id`,
+        [usuario.id, e.tipo, e.descricao, e.principal, e.parcelas, e.valor_parcela, e.primeiro_vencimento, e.cartao_conta_id, e.casa_id]
       );
       for (const p of ps) {
         await client.query(
@@ -218,9 +240,48 @@ router.patch('/:id/parcelas/:numero', autenticar, async (req, res, next) => {
   }
 });
 
+// muda a casa dos juros (ou volta para o espaço pessoal com casa_id nulo): leva as despesas de juros já lançadas
+router.patch('/:id', autenticar, async (req, res, next) => {
+  try {
+    const usuario = (req as any).usuario;
+    const { rows } = await pool.query('SELECT tipo FROM dividas WHERE id = $1 AND pessoa_id = $2', [req.params.id, usuario.id]);
+    if (rows.length === 0) return res.status(404).json({ erro: 'Dívida não encontrada' });
+    if (!req.body || !('casa_id' in req.body)) return res.status(400).json({ erro: 'Informe casa_id (ou null para juros pessoais)' });
+    const casaId = req.body.casa_id === null ? null : Number(req.body.casa_id);
+    if (casaId !== null) {
+      if (rows[0].tipo !== 'banco') return res.status(400).json({ erro: 'Só o empréstimo do banco pode ter os juros numa casa' });
+      const erroCasa = await validarCasaDosJuros(usuario.id, casaId);
+      if (erroCasa) return res.status(400).json({ erro: erroCasa });
+    }
+    const { rows: jurosLancados } = await pool.query(
+      `SELECT p.juros_compra_id AS id FROM divida_parcelas p JOIN dividas d ON d.id = p.divida_id WHERE d.id = $1 AND p.juros_compra_id IS NOT NULL
+       UNION SELECT a.juros_compra_id FROM divida_antecipacoes a WHERE a.divida_id = $1 AND a.juros_compra_id IS NOT NULL`,
+      [req.params.id]
+    );
+    const ids = jurosLancados.map((x) => x.id as number);
+    if ((await comprasEmAcerto(pool, ids)).size > 0) {
+      return res.status(409).json({ erro: 'Juros desta dívida já entraram num acerto confirmado: não dá para mudar a casa deles.' });
+    }
+    const destino = casaId ?? (await garantirCasaPessoal(pool, usuario.id));
+    await pool.query('UPDATE dividas SET casa_id = $2 WHERE id = $1', [req.params.id, casaId]);
+    if (ids.length > 0) await pool.query('UPDATE compras SET casa_id = $2 WHERE id = ANY($1::int[])', [ids, destino]);
+    res.json(await lerDivida(req.params.id, usuario.id, hojeNoFuso(usuario.fuso_horario)));
+  } catch (err) {
+    next(err);
+  }
+});
+
 router.delete('/:id', autenticar, async (req, res, next) => {
   try {
     const usuario = (req as any).usuario;
+    const { rows: jurosDaDivida } = await pool.query(
+      `SELECT p.juros_compra_id AS id FROM divida_parcelas p JOIN dividas d ON d.id = p.divida_id WHERE d.id = $1 AND d.pessoa_id = $2 AND p.juros_compra_id IS NOT NULL
+       UNION SELECT a.juros_compra_id FROM divida_antecipacoes a JOIN dividas d ON d.id = a.divida_id WHERE d.id = $1 AND d.pessoa_id = $2 AND a.juros_compra_id IS NOT NULL`,
+      [req.params.id, usuario.id]
+    );
+    if ((await comprasEmAcerto(pool, jurosDaDivida.map((x) => x.id))).size > 0) {
+      return res.status(409).json({ erro: 'Juros desta dívida já entraram num acerto confirmado da casa. Cancele essas despesas no acerto antes de apagar a dívida.' });
+    }
     // as despesas de juros que a dívida gerou (das parcelas e das quitações) saem junto
     await pool.query(
       `DELETE FROM compras WHERE id IN (

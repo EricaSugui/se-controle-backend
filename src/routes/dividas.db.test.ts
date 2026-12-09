@@ -290,4 +290,82 @@ descrever('dívidas (banco real)', () => {
       expect((await ir({ data: DATA, valor_pago: 100 })).status).toBe(404);
     });
   });
+
+  describe('juros na casa (entrega 4)', () => {
+    const casaCom = async (...membros: number[]) => {
+      const id = (await db.query(`INSERT INTO casas (nome) VALUES ($1) RETURNING id`, [`Casa teste ${Date.now()}${Math.random()}`])).rows[0].id as number;
+      for (const m of membros) await db.query(`INSERT INTO casa_pessoas (casa_id, pessoa_id, papel) VALUES ($1, $2, 'admin')`, [id, m]);
+      return id;
+    };
+    const contaDe = async (dono: number) =>
+      (await db.query(`INSERT INTO cartoes_contas (nome, tipo, titular_id) VALUES ('Conta', 'debito', $1) RETURNING id`, [dono])).rows[0].id as number;
+    const banco = (extra: Record<string, unknown>) =>
+      consignado({ tipo: 'banco', primeiro_vencimento: '2020-01-05', parcelas: 3, principal: 2700, valor_parcela: 1000, ...extra });
+    const casasDosJuros = async () =>
+      (await db.query(
+        `SELECT c.casa_id, c.cartao_conta_id FROM compras c JOIN categorias ca ON ca.id = c.categoria_id
+          WHERE c.pessoa_id = $1 AND ca.nome = 'Juros e encargos' ORDER BY c.id`,
+        [ana]
+      )).rows;
+
+    it('com casa escolhida, o juro nasce na casa, na conta do titular', async () => {
+      const casa = await casaCom(ana);
+      const conta = await contaDe(ana);
+      const r = await pedir('POST', '/dividas', banco({ cartao_conta_id: conta, casa_id: casa }));
+      expect(r.status).toBe(201);
+      expect(r.corpo.casa_id).toBe(casa);
+      const ds = await casasDosJuros();
+      expect(ds).toHaveLength(3);
+      expect(ds.every((d) => d.casa_id === casa && d.cartao_conta_id === conta)).toBe(true);
+    });
+
+    it('a quitação também lança o juro na casa', async () => {
+      const casa = await casaCom(ana);
+      const conta = await contaDe(ana);
+      const d = (await pedir('POST', '/dividas', banco({ cartao_conta_id: conta, casa_id: casa, primeiro_vencimento: '2999-01-05' }))).corpo;
+      await pedir('POST', `/dividas/${d.id}/antecipacoes`, { data: '2026-01-10', valor_pago: 2800 });
+      expect((await casasDosJuros()).map((x) => x.casa_id)).toEqual([casa]);
+    });
+
+    it('recusa casa de que não faz parte, o espaço pessoal e juros em casa no consignado', async () => {
+      const conta = await contaDe(ana);
+      const deBia = await casaCom(bia);
+      const pessoal = (await db.query(`INSERT INTO casas (nome, pessoal, dono_pessoa_id) VALUES ('Pessoal', true, $1) RETURNING id`, [ana])).rows[0].id;
+      await db.query(`INSERT INTO casa_pessoas (casa_id, pessoa_id, papel) VALUES ($1, $2, 'admin')`, [pessoal, ana]);
+      expect((await pedir('POST', '/dividas', banco({ cartao_conta_id: conta, casa_id: deBia }))).status).toBe(400);
+      expect((await pedir('POST', '/dividas', banco({ cartao_conta_id: conta, casa_id: pessoal }))).status).toBe(400);
+      const casa = await casaCom(ana);
+      expect((await pedir('POST', '/dividas', consignado({ casa_id: casa }))).status).toBe(400);
+    });
+
+    it('mudar a casa leva as despesas já lançadas; null volta ao espaço pessoal', async () => {
+      const casa = await casaCom(ana);
+      const conta = await contaDe(ana);
+      const d = (await pedir('POST', '/dividas', banco({ cartao_conta_id: conta }))).corpo;
+      const antes = await casasDosJuros();
+      expect(antes).toHaveLength(3);
+      const r = await pedir('PATCH', `/dividas/${d.id}`, { casa_id: casa });
+      expect(r.status).toBe(200);
+      expect(r.corpo.casa_id).toBe(casa);
+      expect((await casasDosJuros()).every((x) => x.casa_id === casa)).toBe(true);
+      await pedir('PATCH', `/dividas/${d.id}`, { casa_id: null });
+      expect((await casasDosJuros()).every((x) => x.casa_id === antes[0].casa_id)).toBe(true);
+      expect((await pedir('PATCH', `/dividas/${d.id}`, {})).status).toBe(400);
+    });
+
+    it('não muda a casa nem apaga a dívida se o juro já entrou num acerto confirmado', async () => {
+      const casa = await casaCom(ana);
+      const conta = await contaDe(ana);
+      const d = (await pedir('POST', '/dividas', banco({ cartao_conta_id: conta, casa_id: casa }))).corpo;
+      const compra = (await casasDosJuros())[0];
+      const id = (await db.query(`SELECT c.id FROM compras c WHERE c.casa_id = $1 ORDER BY c.id LIMIT 1`, [casa])).rows[0].id;
+      const acerto = (await db.query(`INSERT INTO acertos (casa_id, confirmado_por_id, confirmado_em, moeda, precisao_moeda, nome_casa_snapshot, nome_arquivo_base, idempotency_key)
+         VALUES ($1, $2, now(), 'BRL', 2, 'Casa', 'casa', $3) RETURNING id`, [casa, ana, `t${Date.now()}`])).rows[0].id;
+      await db.query(`INSERT INTO acerto_despesas (acerto_id, origem_id, descricao_snapshot, data, competencia, valor, pessoa_id, nome_pessoa_snapshot, modo_acerto)
+         VALUES ($1, $2, 'Juros', '2020-01-05', 'JAN-20', 20, $3, 'Ana', 'competencia')`, [acerto, id, ana]);
+      expect(compra.casa_id).toBe(casa);
+      expect((await pedir('PATCH', `/dividas/${d.id}`, { casa_id: null })).status).toBe(409);
+      expect((await pedir('DELETE', `/dividas/${d.id}`)).status).toBe(409);
+    });
+  });
 });

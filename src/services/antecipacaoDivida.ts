@@ -2,7 +2,7 @@
 // (workspace), entrega 3. A conta é de calculoDivida.calcularAntecipacao; aqui entram os dados, a gravação e o desfazer.
 
 import { calcularAntecipacao, ErroDivida, type ResultadoAntecipacao } from './calculoDivida';
-import { criarDespesaDeJuros } from './jurosDeDivida';
+import { comprasEmAcerto, criarDespesaDeJuros } from './jurosDeDivida';
 import { ehNumeroValido } from '../utils/numero';
 
 type Db = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[]; rowCount?: number | null }> };
@@ -105,6 +105,7 @@ export async function registrarAntecipacao(db: Db, pessoaId: number, dividaId: n
       data: e.data,
       valor: r.juros,
       contaId: divida.cartao_conta_id,
+      casaId: divida.casa_id,
     });
     await db.query('UPDATE divida_antecipacoes SET juros_compra_id = $1 WHERE id = $2', [compraId, id]);
   }
@@ -123,6 +124,9 @@ export async function desfazerAntecipacao(db: Db, pessoaId: number, dividaId: nu
     [antecipacaoId]
   );
   if (ligadas.length > 0) throw new ErroAntecipacao(409, 'Esta quitação está ligada a uma linha do extrato. Desfaça a ligação antes.');
+  if (rows[0].juros_compra_id && (await comprasEmAcerto(db, [rows[0].juros_compra_id])).size > 0) {
+    throw new ErroAntecipacao(409, 'O juro desta quitação já entrou num acerto confirmado da casa. Cancele a despesa no acerto antes.');
+  }
   if (rows[0].juros_compra_id) await db.query('DELETE FROM compras WHERE id = $1', [rows[0].juros_compra_id]);
   // as parcelas novas saem junto (cascata); as encerradas voltam (a marca é solta pela chave estrangeira)
   await db.query('DELETE FROM divida_antecipacoes WHERE id = $1', [antecipacaoId]);

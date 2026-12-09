@@ -132,6 +132,40 @@ paths:
           $ref: "../components/responses.yml#/responses/NaoAutenticado"
         "404":
           $ref: "../components/responses.yml#/responses/NaoEncontrado"
+    patch:
+      tags: [Dívidas]
+      summary: Muda a casa dos juros
+      description: >
+        `casa_id` leva as despesas de juros já lançadas para a casa escolhida; `null` as devolve ao espaço pessoal. 409 se
+        algum desses juros já entrou num acerto confirmado. Só o empréstimo do banco pode ter casa.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/Id"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [casa_id]
+              properties:
+                casa_id: { type: integer, nullable: true }
+      responses:
+        "200":
+          description: Dívida atualizada
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/Divida"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "409":
+          description: Os juros já entraram num acerto confirmado
     delete:
       tags: [Dívidas]
       summary: Remove uma dívida e suas parcelas
@@ -328,6 +362,12 @@ schemas:
           consignado = desconto em folha (a despesa de juros fica sem conta); banco = empréstimo debitado de uma conta
           sua (exige cartao_conta_id; a despesa de juros fica nessa conta).
       cartao_conta_id: { type: integer, nullable: true, description: "Só no tipo banco: conta de débito do titular" }
+      casa_id:
+        type: integer
+        nullable: true
+        description: >
+          Só no tipo banco: a casa em que os juros viram despesa (na conta do titular, entrando no acerto). Sem casa, os
+          juros são pessoais. Tem de ser uma casa de que o usuário faz parte, em reais, e não o espaço pessoal.
       principal: { type: number, description: "O que entrou (valor recebido), maior que zero" }
       parcelas: { type: integer, minimum: 1, maximum: 600 }
       valor_parcela: { type: number, description: "Valor de cada parcela; parcelas × valor não pode ser menor que o principal" }
@@ -354,6 +394,7 @@ schemas:
       id: { type: integer }
       tipo: { type: string, enum: [consignado, banco, outro] }
       cartao_conta_id: { type: integer, nullable: true }
+      casa_id: { type: integer, nullable: true, description: "Casa dos juros; nulo = pessoais" }
       descricao: { type: string }
       moeda: { type: string }
       principal: { type: number }

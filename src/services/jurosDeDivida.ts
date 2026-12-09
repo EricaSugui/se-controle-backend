@@ -16,16 +16,24 @@ export const CATEGORIA_JUROS = 'Juros e encargos';
 
 const PAGA = `COALESCE(p.paga_manual, p.vencimento <= $2::date)`;
 
+/** Quais destas despesas já entraram num acerto confirmado. */
+export async function comprasEmAcerto(db: Db, ids: number[]): Promise<Set<number>> {
+  if (ids.length === 0) return new Set();
+  const { rows } = await db.query('SELECT DISTINCT origem_id FROM acerto_despesas WHERE origem_id = ANY($1::int[]) AND contada', [ids]);
+  return new Set(rows.map((x) => x.origem_id as number));
+}
+
 /** Lança a despesa de juros (espaço pessoal, categoria Juros e encargos). Devolve o id da despesa, ou null se não há categoria. */
 export async function criarDespesaDeJuros(
   client: any,
   pessoaId: number,
-  d: { descricao: string; data: string; valor: number; contaId: number | null }
+  d: { descricao: string; data: string; valor: number; contaId: number | null; casaId?: number | null }
 ): Promise<number | null> {
   const db = client as Db;
   const { rows: cat } = await db.query('SELECT id FROM categorias WHERE nome = $1', [CATEGORIA_JUROS]);
   if (cat.length === 0) return null;
-  const casaId = await garantirCasaPessoal(db, pessoaId);
+  // sem casa escolhida na dívida, o juro é pessoal
+  const casaId = d.casaId ?? (await garantirCasaPessoal(db, pessoaId));
   const { rows } = await db.query(
     `INSERT INTO compras (casa_id, pessoa_id, lancado_por_id, categoria_id, descricao, cartao_conta_id, data, competencia, total_parcelas)
      VALUES ($1, $2, $2, $3, $4, $5, $6, $7, 1) RETURNING id`,
@@ -39,7 +47,7 @@ export async function criarDespesaDeJuros(
 export async function sincronizarJuros(client: any, pessoaId: number, hoje: string): Promise<void> {
   const db = client as Db;
   const { rows: faltam } = await db.query(
-    `SELECT p.id, p.numero, to_char(p.vencimento, 'YYYY-MM-DD') AS vencimento, p.juros, d.descricao, d.cartao_conta_id
+    `SELECT p.id, p.numero, to_char(p.vencimento, 'YYYY-MM-DD') AS vencimento, p.juros, d.descricao, d.cartao_conta_id, d.casa_id
        FROM divida_parcelas p JOIN dividas d ON d.id = p.divida_id
       WHERE d.pessoa_id = $1 AND p.juros > 0 AND p.juros_compra_id IS NULL AND p.encerrada_por_id IS NULL AND ${PAGA}
       ORDER BY p.divida_id, p.numero`,
@@ -52,23 +60,25 @@ export async function sincronizarJuros(client: any, pessoaId: number, hoje: stri
   );
   if (faltam.length === 0 && sobram.length === 0) return;
 
+  // juros já incluído num acerto confirmado não se apaga por baixo dele: a despesa fica como está
+  const emAcerto = await comprasEmAcerto(db, sobram.map((x) => x.juros_compra_id));
   for (const s of sobram) {
+    if (emAcerto.has(s.juros_compra_id)) continue;
     await db.query('UPDATE divida_parcelas SET juros_compra_id = NULL WHERE id = $1', [s.id]);
     await db.query('DELETE FROM compras WHERE id = $1', [s.juros_compra_id]);
   }
   if (faltam.length === 0) return;
 
-  const casaId = await garantirCasaPessoal(db, pessoaId);
-  const { rows: cat } = await db.query('SELECT id FROM categorias WHERE nome = $1', [CATEGORIA_JUROS]);
-  if (cat.length === 0) return; // migration 045 ainda não rodou: nada a lançar
   for (const f of faltam) {
-    const { rows } = await db.query(
-      `INSERT INTO compras (casa_id, pessoa_id, lancado_por_id, categoria_id, descricao, cartao_conta_id, data, competencia, total_parcelas)
-       VALUES ($1, $2, $2, $3, $4, $5, $6, $7, 1) RETURNING id`,
-      [casaId, pessoaId, cat[0].id, `Juros: ${f.descricao} (${f.numero}ª parcela)`.slice(0, 255), f.cartao_conta_id, f.vencimento, dataParaCompetencia(f.vencimento)]
-    );
-    await criarParcelas(client, rows[0].id, f.vencimento, f.cartao_conta_id, 1, Number(f.juros));
-    await db.query('UPDATE divida_parcelas SET juros_compra_id = $1 WHERE id = $2', [rows[0].id, f.id]);
+    const compraId = await criarDespesaDeJuros(client, pessoaId, {
+      descricao: `Juros: ${f.descricao} (${f.numero}ª parcela)`,
+      data: f.vencimento,
+      valor: Number(f.juros),
+      contaId: f.cartao_conta_id,
+      casaId: f.casa_id,
+    });
+    if (compraId === null) return; // migration 045 ainda não rodou: nada a lançar
+    await db.query('UPDATE divida_parcelas SET juros_compra_id = $1 WHERE id = $2', [compraId, f.id]);
   }
 }
 
