@@ -395,6 +395,7 @@ paths:
                     parcela_sugerida: { type: integer, nullable: true, description: "A parcela que bate com a da linha, quando há." }
                     dias_de_diferenca: { type: integer }
                     valor_igual_a_diferenca: { type: boolean, description: "O valor ligável é igual ao que falta na linha; vem primeiro." }
+                    acertada: { type: boolean, description: "Já entrou num acerto confirmado: para corrigir o valor, use POST /compras/{id}/substituir." }
         "400":
           $ref: "../components/responses.yml#/responses/ErroValidacao"
         "401":
