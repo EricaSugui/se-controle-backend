@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: SeControle - Controle Financeiro Familiar API
   description: API para gerenciar transações, receitas, metas e cadastros de apoio do controle financeiro familiar.
-  version: "3.39.0"
+  version: "3.56.0"
 
 servers:
   - url: http://localhost:3000
@@ -24,6 +24,7 @@ tags:
   - name: Faturas
   - name: Receitas
   - name: Metas
+  - name: Dívidas
   - name: Despesas Fixas
   - name: Receitas Fixas
   - name: Saldo Projetado
@@ -216,6 +217,16 @@ paths:
     $ref: './openapi/resources/cartoes-contas.yml#/paths/cartoes-contas-cartaoId-visibilidade-casaId'
   /compras:
     $ref: './openapi/resources/compras.yml#/paths/compras'
+  /compras/grupos:
+    $ref: './openapi/resources/compras.yml#/paths/compras-grupos'
+  /compras/grupos/juntar/previa:
+    $ref: './openapi/resources/compras.yml#/paths/compras-grupos-juntar-previa'
+  /compras/grupos/juntar:
+    $ref: './openapi/resources/compras.yml#/paths/compras-grupos-juntar'
+  /compras/grupos/{grupoId}:
+    $ref: './openapi/resources/compras.yml#/paths/compras-grupos-id'
+  /compras/grupos/{grupoId}/fiscal:
+    $ref: './openapi/resources/compras.yml#/paths/compras-grupos-id-fiscal'
   /compras/caixa:
     $ref: './openapi/resources/compras.yml#/paths/compras-caixa'
   /compras/{id}:
@@ -226,6 +237,8 @@ paths:
     $ref: './openapi/resources/compras.yml#/paths/compras-id-cancelar-parcelas'
   /compras/{id}/compras-para-estorno:
     $ref: './openapi/resources/compras.yml#/paths/compras-id-compras-para-estorno'
+  /compras/{id}/substituir:
+    $ref: './openapi/resources/compras.yml#/paths/compras-id-substituir'
   /compras/{id}/identificar-estorno:
     $ref: './openapi/resources/compras.yml#/paths/compras-id-identificar-estorno'
   /compras/{id}/parcelas:
@@ -242,6 +255,22 @@ paths:
     $ref: './openapi/resources/receitas.yml#/paths/receitas'
   /receitas/{id}:
     $ref: './openapi/resources/receitas.yml#/paths/receitas-id'
+  /dividas:
+    $ref: './openapi/resources/dividas.yml#/paths/dividas'
+  /dividas/previa:
+    $ref: './openapi/resources/dividas.yml#/paths/dividas-previa'
+  /dividas/resumo:
+    $ref: './openapi/resources/dividas.yml#/paths/dividas-resumo'
+  /dividas/{id}:
+    $ref: './openapi/resources/dividas.yml#/paths/dividas-id'
+  /dividas/{id}/antecipacoes/previa:
+    $ref: './openapi/resources/dividas.yml#/paths/dividas-antecipacoes-previa'
+  /dividas/{id}/antecipacoes:
+    $ref: './openapi/resources/dividas.yml#/paths/dividas-antecipacoes'
+  /dividas/{id}/antecipacoes/{antecipacaoId}:
+    $ref: './openapi/resources/dividas.yml#/paths/dividas-antecipacao'
+  /dividas/{id}/parcelas/{numero}:
+    $ref: './openapi/resources/dividas.yml#/paths/dividas-parcela'
   /metas:
     $ref: './openapi/resources/metas.yml#/paths/metas'
   /metas/{id}:
@@ -395,6 +424,10 @@ components:
       $ref: './openapi/resources/receitas.yml#/schemas/ReceitaInput'
     Receita:
       $ref: './openapi/resources/receitas.yml#/schemas/Receita'
+    DividaInput:
+      $ref: './openapi/resources/dividas.yml#/schemas/DividaInput'
+    Divida:
+      $ref: './openapi/resources/dividas.yml#/schemas/Divida'
     MetaInput:
       $ref: './openapi/resources/metas.yml#/schemas/MetaInput'
     Meta:

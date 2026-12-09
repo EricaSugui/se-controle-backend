@@ -47,10 +47,37 @@ export interface PagamentoAcerto {
   tipo?: 'pagamento' | 'estorno';
 }
 
+/**
+ * Por que a despesa aparece num aviso. Os três primeiros a deixam FORA DA CONTA
+ * (o cálculo a pula, e a confirmação não a grava no snapshot, para continuar
+ * editável); `rateio_nao_soma_100` só normaliza os percentuais.
+ */
+export type MotivoDespesaDoAviso = 'sem_conta' | 'mes_sem_combinado' | 'divisao_invalida' | 'rateio_nao_soma_100';
+
+export interface DespesaDoAviso {
+  compra_id: number;
+  data: string;
+  descricao: string;
+  valor: number;
+  motivo: MotivoDespesaDoAviso;
+}
+
 export interface AvisoAcerto {
   tipo: 'meses_sem_combinado' | 'compras_sem_meio' | 'rateio_nao_soma_100' | 'combinado_nao_soma_100';
   mensagem: string;
   quantidade: number;
+  /** As despesas de que o aviso fala (ausente em `combinado_nao_soma_100`, que é do mês). */
+  despesas?: DespesaDoAviso[];
+}
+
+const MOTIVOS_FORA_DA_CONTA: MotivoDespesaDoAviso[] = ['sem_conta', 'mes_sem_combinado', 'divisao_invalida'];
+
+/** Ids das despesas que o acerto deixou fora da conta: não entram no snapshot. */
+export function idsForaDaConta(acerto: Pick<AcertoContas, 'avisos'>): number[] {
+  return acerto.avisos
+    .flatMap((a) => a.despesas ?? [])
+    .filter((d) => MOTIVOS_FORA_DA_CONTA.includes(d.motivo))
+    .map((d) => d.compra_id);
 }
 
 export interface AcertoContas {
@@ -132,7 +159,24 @@ function centavosParaReais(cents: number): number {
   return Math.round(cents) / 100;
 }
 
+/** Quem pagou uma despesa contada e quanto coube a cada pessoa (sobre o valor total da despesa). */
+export interface DetalheDaDespesa {
+  compra_id: number;
+  pagou_pessoa_id: number;
+  pagou_nome: string;
+  partes: Array<{ pessoa_id: number; nome: string; percentual: number; valor: number }>;
+}
+
 export async function calcularAcerto(casaId: number): Promise<AcertoContas | null> {
+  return (await calcularAcertoComDetalhes(casaId))?.acerto ?? null;
+}
+
+/**
+ * O acerto e, por despesa contada, quem pagou e a parte de cada pessoa. A parte
+ * é sobre o valor TOTAL da despesa (no eixo caixa o saldo é por parcela, mas o
+ * relatório mostra a despesa inteira); a soma das partes é o valor da despesa.
+ */
+export async function calcularAcertoComDetalhes(casaId: number): Promise<{ acerto: AcertoContas; detalhes: Map<number, DetalheDaDespesa> } | null> {
   const { rows: casaRows } = await pool.query('SELECT id, acerto_eixo, usa_custeio FROM casas WHERE id = $1', [casaId]);
   if (casaRows.length === 0) return null;
   const eixoCasa: EixoAcerto = casaRows[0].acerto_eixo;
@@ -142,10 +186,13 @@ export async function calcularAcerto(casaId: number): Promise<AcertoContas | nul
     await Promise.all([
       pool.query(
         `SELECT c.id, c.competencia, c.acerto_eixo, c.cartao_conta_id, cc.titular_id,
+                c.data::text AS data, COALESCE(NULLIF(c.descricao, ''), cat.nome, 'Despesa') AS descricao,
                 COALESCE((SELECT SUM(p.valor) FROM parcelas p WHERE p.compra_id = c.id), 0) AS valor_total
          FROM compras c
          LEFT JOIN cartoes_contas cc ON cc.id = c.cartao_conta_id
-         WHERE c.casa_id = $1 AND c.status = 'ativa'`,
+         LEFT JOIN categorias cat ON cat.id = c.categoria_id
+         WHERE c.casa_id = $1 AND c.status = 'ativa'
+         ORDER BY c.data, c.id`,
         [casaId]
       ),
       pool.query(
@@ -235,12 +282,20 @@ export async function calcularAcerto(casaId: number): Promise<AcertoContas | nul
   const combinadoNaoSoma100 = new Set<string>();
   let comprasSemMeio = 0;
   let rateioNaoSoma100 = 0;
+  const despesasDoAviso = (compra: any, motivo: MotivoDespesaDoAviso): DespesaDoAviso => ({
+    compra_id: compra.id, data: compra.data, descricao: compra.descricao, valor: Number(compra.valor_total), motivo,
+  });
+  const brutosPorCompra = new Map<number, { pagouId: number; shares: Share[]; totalCents: number }>();
+  const listaSemMeio: DespesaDoAviso[] = [];
+  const listaSemCombinado: DespesaDoAviso[] = [];
+  const listaRateio: DespesaDoAviso[] = [];
 
   for (const compra of compras) {
     // sem meio de pagamento não há desembolsador inferível — fora do acerto
     // por inteiro (incluir só o devido desbalancearia a soma-zero)
     if (compra.titular_id === null) {
       comprasSemMeio += 1;
+      listaSemMeio.push(despesasDoAviso(compra, 'sem_conta'));
       continue;
     }
 
@@ -249,19 +304,24 @@ export async function calcularAcerto(casaId: number): Promise<AcertoContas | nul
       : [{ pessoa_id: compra.titular_id, percentual: 100 }];
     if (rateioBruto === undefined) {
       mesesSemCombinado.add(compra.competencia);
+      listaSemCombinado.push(despesasDoAviso(compra, 'mes_sem_combinado'));
       continue;
     }
 
     const resolvido = resolverShares(rateioBruto);
     if (resolvido === null) {
       rateioNaoSoma100 += 1;
+      listaRateio.push(despesasDoAviso(compra, 'divisao_invalida'));
       continue;
     }
     if (!resolvido.soma100) {
-      if (pagadoresPorCompra.has(compra.id)) rateioNaoSoma100 += 1;
-      else combinadoNaoSoma100.add(compra.competencia);
+      if (pagadoresPorCompra.has(compra.id)) {
+        rateioNaoSoma100 += 1;
+        listaRateio.push(despesasDoAviso(compra, 'rateio_nao_soma_100'));
+      } else combinadoNaoSoma100.add(compra.competencia);
     }
 
+    brutosPorCompra.set(compra.id, { pagouId: compra.titular_id, shares: resolvido.shares, totalCents: Math.round(Number(compra.valor_total) * 100) });
     const eixoEfetivo: EixoAcerto = compra.acerto_eixo ?? eixoCasa;
     const porcoes: { mes: string; valorCents: number }[] = eixoEfetivo === 'caixa'
       ? (parcelasPorCompra.get(compra.id) ?? []).map((p) => ({
@@ -353,6 +413,7 @@ export async function calcularAcerto(casaId: number): Promise<AcertoContas | nul
       tipo: 'meses_sem_combinado',
       mensagem: `Compras fora do acerto: sem percentual de custeio registrado para ${[...mesesSemCombinado].sort().join(', ')}`,
       quantidade: mesesSemCombinado.size,
+      despesas: listaSemCombinado,
     });
   }
   if (comprasSemMeio > 0) {
@@ -360,6 +421,7 @@ export async function calcularAcerto(casaId: number): Promise<AcertoContas | nul
       tipo: 'compras_sem_meio',
       mensagem: `${comprasSemMeio} compra(s) sem cartão/conta — desembolsador desconhecido, fora do acerto`,
       quantidade: comprasSemMeio,
+      despesas: listaSemMeio,
     });
   }
   if (rateioNaoSoma100 > 0) {
@@ -367,6 +429,7 @@ export async function calcularAcerto(casaId: number): Promise<AcertoContas | nul
       tipo: 'rateio_nao_soma_100',
       mensagem: `${rateioNaoSoma100} compra(s) com rateio de pagadores que não soma 100% — percentuais normalizados`,
       quantidade: rateioNaoSoma100,
+      despesas: listaRateio,
     });
   }
   if (combinadoNaoSoma100.size > 0) {
@@ -377,7 +440,24 @@ export async function calcularAcerto(casaId: number): Promise<AcertoContas | nul
     });
   }
 
-  return {
+  const detalhes = new Map<number, DetalheDaDespesa>();
+  for (const [compraId, b] of brutosPorCompra) {
+    const percentuais = new Map<number, number>();
+    for (const sh of b.shares) percentuais.set(sh.pessoaId, (percentuais.get(sh.pessoaId) ?? 0) + sh.percentual);
+    detalhes.set(compraId, {
+      compra_id: compraId,
+      pagou_pessoa_id: b.pagouId,
+      pagou_nome: nomes.get(b.pagouId) ?? `Pessoa ${b.pagouId}`,
+      partes: [...ratear(b.totalCents, b.shares)].map(([pessoaId, cents]) => ({
+        pessoa_id: pessoaId,
+        nome: nomes.get(pessoaId) ?? `Pessoa ${pessoaId}`,
+        percentual: Math.round((percentuais.get(pessoaId) ?? 0) * 10000) / 10000,
+        valor: centavosParaReais(cents),
+      })),
+    });
+  }
+
+  const acerto: AcertoContas = {
     casa_id: casaId,
     acerto_eixo: eixoCasa,
     saldos,
@@ -390,4 +470,5 @@ export async function calcularAcerto(casaId: number): Promise<AcertoContas | nul
     despesas_canceladas: canceladas.map((c: any) => ({ ...c, valor: Number(c.valor) })),
     avisos,
   };
+  return { acerto, detalhes };
 }

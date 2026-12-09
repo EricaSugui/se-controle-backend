@@ -154,11 +154,13 @@ paths:
       description: >
         Reembolso e adiantamento são o mesmo registro — uma transferência
         real entre pessoas, fora do ledger da casa (não é receita). Requer
-        participação na casa; ambas as pessoas devem participar dela.
+        participação na casa; ambas as pessoas devem participar dela. Aceita o
+        cabeçalho opcional `Idempotency-Key` (reenvio devolve a mesma resposta).
       security:
         - bearerAuth: []
       parameters:
         - $ref: "../components/parameters.yml#/parameters/CasaId"
+        - $ref: "../components/parameters.yml#/parameters/IdempotencyKeyOpcional"
       requestBody:
         required: true
         content:
@@ -178,6 +180,8 @@ paths:
           $ref: "../components/responses.yml#/responses/NaoAutenticado"
         "403":
           $ref: "../components/responses.yml#/responses/SemPermissao"
+        "422":
+          description: A Idempotency-Key já foi usada com outro conteúdo
 
   acerto-pagamentos-id:
     delete:
@@ -299,7 +303,7 @@ schemas:
           $ref: "#/schemas/AcertoRelatorioDespesa"
       mudancas:
         type: array
-        description: Despesas já acertadas que mudaram de valor ou saíram (valor nulo).
+        description: Despesas já acertadas que mudaram de valor, saíram (valor nulo) ou foram substituídas (o par vira uma só linha, era X, agora Y).
         items:
           type: object
           properties:
@@ -377,9 +381,36 @@ schemas:
       categoria_nome:
         type: string
         nullable: true
+      substitui_origem_id:
+        type: integer
+        nullable: true
+        description: A despesa que esta substituiu (POST /compras/{id}/substituir). No período, o par vira uma mudança.
       modo_acerto:
         type: string
         enum: [competencia, caixa]
+      pagou_pessoa_id:
+        type: integer
+        nullable: true
+        description: >
+          Quem pagou: o titular do cartão ou da conta na hora da confirmação.
+          Nulo nos acertos confirmados antes de 09/12/2026. `nome_pessoa` é
+          quem lançou a despesa.
+      pagou_nome:
+        type: string
+        nullable: true
+      partes:
+        type: array
+        description: >
+          A parte de cada pessoa na despesa (percentual já normalizado e valor,
+          sobre o valor total da despesa; a soma das partes é `valor`). Vazio
+          nos acertos confirmados antes de 09/12/2026.
+        items:
+          type: object
+          properties:
+            pessoa_id: { type: integer }
+            nome: { type: string }
+            percentual: { type: number }
+            valor: { type: number }
 
   AcertoRelatorioTransferencia:
     type: object
@@ -603,3 +634,21 @@ schemas:
       quantidade:
         type: integer
         example: 1
+      despesas:
+        type: array
+        description: >
+          As despesas de que o aviso fala (ausente em `combinado_nao_soma_100`,
+          que é do mês). `sem_conta`, `mes_sem_combinado` e `divisao_invalida`
+          deixam a despesa FORA DA CONTA: ela não entra no snapshot da
+          confirmação, segue editável e entra como nova no acerto seguinte,
+          depois de corrigida. `rateio_nao_soma_100` só normaliza os percentuais.
+        items:
+          type: object
+          properties:
+            compra_id: { type: integer }
+            data: { type: string, format: date }
+            descricao: { type: string }
+            valor: { type: number }
+            motivo:
+              type: string
+              enum: [sem_conta, mes_sem_combinado, divisao_invalida, rateio_nao_soma_100]

@@ -395,6 +395,7 @@ paths:
                     parcela_sugerida: { type: integer, nullable: true, description: "A parcela que bate com a da linha, quando há." }
                     dias_de_diferenca: { type: integer }
                     valor_igual_a_diferenca: { type: boolean, description: "O valor ligável é igual ao que falta na linha; vem primeiro." }
+                    acertada: { type: boolean, description: "Já entrou num acerto confirmado: para corrigir o valor, use POST /compras/{id}/substituir." }
         "400":
           $ref: "../components/responses.yml#/responses/ErroValidacao"
         "401":
@@ -956,7 +957,21 @@ schemas:
           movimento_id: { type: integer }
       motivo:
         type: string
-        enum: [fatura, transferencia, estorno, outro]
+        enum: [fatura, transferencia, estorno, outro, divida]
+        description: >
+          divida = crédito de uma dívida (o dinheiro do empréstimo que entrou na conta): só numa entrada, exige
+          divida_id de uma dívida do próprio usuário; não é receita. Numa saída vale como a parcela debitada da conta:
+          só em empréstimo do banco daquela conta, com o número da parcela em parcela (a parcela passa a valer como paga;
+          uma parcela só pode estar em uma linha, senão 409; valor diferente do da parcela vem em avisos).
+      divida_id:
+        type: integer
+        description: Só com motivo divida (numa saída, com parcela ou antecipacao_id; parcela é o campo que já existia).
+      antecipacao_id:
+        type: integer
+        description: Com motivo divida numa saída, no lugar de parcela, a quitação antecipada da dívida paga por esta linha (avisos se o valor difere).
+      entrada:
+        type: boolean
+        description: Com motivo divida numa saída, no lugar de parcela e antecipacao_id, a entrada de um parcelamento de fatura cobrada na fatura a vencer (não é parcela nem gasto novo; uma por dívida; só dívida do tipo fatura).
       nota:
         type: string
         nullable: true
@@ -1031,7 +1046,7 @@ schemas:
           outra_conta_tipo, outra_titular_nome, repasse, falta_outro_lado e
           valor_outra_linha — com sinal, nulo se só esta está ligada —,
           pendente_de_confirmacao, contestado, contestacao e quita_casa_nome) ou sem_lancamento (motivo e
-          nota). Sem `pagamento-de-acerto` ou `transferencia-entre-contas` em
+          nota; com motivo divida, também divida_id, divida_descricao e, na saída, divida_parcela e divida_entrada). Sem `pagamento-de-acerto` ou `transferencia-entre-contas` em
           X-App-Suporta, o acerto ou a transferência vem como sem_lancamento
           com motivo transferencia.
       transferencias_registradas:
