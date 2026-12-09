@@ -85,6 +85,11 @@ descrever('substituir despesa acertada (banco real)', () => {
     await mockDb.query('ROLLBACK TO s');
   });
 
+  it('despesa parcelada não se substitui', async () => {
+    await mockDb.query('UPDATE compras SET total_parcelas = 3 WHERE id = $1', [compraId]);
+    await expect(substituirCompra(cliente, ana, compraId, 80)).rejects.toMatchObject({ status: 400 });
+  });
+
   it('despesa ainda não acertada: manda editar direto', async () => {
     await expect(substituirCompra(cliente, ana, semAcertoId, 60)).rejects.toBeInstanceOf(ErroSubstituicao);
     await expect(substituirCompra(cliente, ana, semAcertoId, 60)).rejects.toMatchObject({ status: 409 });

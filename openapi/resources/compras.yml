@@ -391,7 +391,8 @@ paths:
         Cancela a despesa antiga (o estorno entra no próximo acerto) e cria a nova
         com os mesmos dados, mudando só o valor da parcela. O comprovante e as
         etiquetas passam para a nova, que guarda `substitui_compra_id`. Só vale
-        para despesa já acertada (as demais se editam direto), em reais, e uma
+        para despesa já acertada (as demais se editam direto), à vista (parcelada: exclua e lance
+        de novo), em reais, e uma
         despesa só é substituída uma vez. Aceita `Idempotency-Key`.
       security:
         - bearerAuth: []

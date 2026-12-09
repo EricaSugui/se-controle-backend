@@ -28,6 +28,9 @@ export async function substituirCompra(
   if (antiga.estorno_de_id || antiga.estorno_a_identificar) {
     throw new ErroSubstituicao(409, 'Um estorno não se substitui: exclua e registre de novo');
   }
+  if (Number(antiga.total_parcelas) > 1) {
+    throw new ErroSubstituicao(400, 'Despesa parcelada não se substitui: exclua e lance de novo');
+  }
   if (antiga.moeda_original) {
     throw new ErroSubstituicao(400, 'Despesa em outra moeda: exclua e registre de novo');
   }
