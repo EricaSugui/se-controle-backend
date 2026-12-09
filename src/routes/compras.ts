@@ -19,15 +19,18 @@ import { comprasParaIdentificar, ErroDecisao } from '../services/extrato/revisao
 import { descartarPagadoresDeFora, erroNosPagadores, gravarPagadores, lerPagadores, pagadoresDaCompra } from '../services/rateioDaCompra';
 import { erroSemAcessoAConta } from '../services/acessoLancamento';
 import { contaDaDespesa, ErroCarteira } from '../services/carteira';
+import { criarParcelas, ErroValidacaoCompra, validarFormaPagamento, validarVinculoDespesaFixa } from '../services/gravarCompra';
+import { cancelarGrupo, criarGrupo, editarGrupo, ErroGrupo, lerGrupo } from '../services/compraEmGrupo';
+import { juntarCompras, previaDeJuntar } from '../services/juntarCompras';
+import { decidir as decidirFiscal, ErroFiscal } from '../services/fiscal/servico';
 import { ErroSubstituicao, substituirCompra } from '../services/substituirCompra';
 import { ErroIdempotencia, executarIdempotente, guardarResposta, lerChave, reservar, resumoDaRequisicao } from '../services/idempotencia';
 
 const router = Router();
+
 function orNull<T>(value: T | undefined): T | null {
   return value === undefined ? null : value;
 }
-
-class ErroValidacaoCompra extends Error {}
 
 // null/omitido = segue o padrão da casa (casas.acerto_eixo); valor explícito
 // sobrepõe o eixo do acerto só para esta compra (docs/acerto-contas.md)
@@ -41,151 +44,11 @@ function podeEditarExpr(paramIndex: number): string {
   )) AS pode_editar`;
 }
 
-// Cria as N parcelas de uma compra, atribuindo fatura (lazy, find-or-create) quando o
-// cartão é de crédito, ou data_propria quando não há cartão de crédito envolvido.
-async function criarParcelas(
-  client: PoolClient,
-  compraId: number,
-  data: string,
-  cartaoContaId: number | null,
-  totalParcelas: number,
-  valorParcela: number
-): Promise<any[]> {
-  let cartao: { tipo: string; dia_fechamento: number | null; dia_vencimento: number | null } | null = null;
-
-  if (cartaoContaId !== null) {
-    const { rows } = await client.query(
-      'SELECT tipo, dia_fechamento, dia_vencimento FROM cartoes_contas WHERE id = $1',
-      [cartaoContaId]
-    );
-    if (rows.length === 0) throw new ErroValidacaoCompra('Cartão/conta não encontrado');
-    cartao = rows[0];
-    if (cartao!.tipo === 'credito' && (cartao!.dia_fechamento === null || cartao!.dia_vencimento === null)) {
-      throw new ErroValidacaoCompra('Cartão de crédito sem dia_fechamento/dia_vencimento configurado');
-    }
-  }
-
-  const usaFatura = cartao !== null && cartao.tipo === 'credito';
-  const parcelas: any[] = [];
-  let mesReferenciaAtual: string | null = null;
-
-  for (let i = 1; i <= totalParcelas; i++) {
-    if (usaFatura) {
-      const diaFechamento = cartao!.dia_fechamento as number;
-      const diaVencimento = cartao!.dia_vencimento as number;
-
-      const mesReferencia: string = i === 1
-        ? calcularMesReferenciaFatura(data, diaFechamento, diaVencimento)
-        : adicionarMesesCompetencia(mesReferenciaAtual as string, 1);
-      mesReferenciaAtual = mesReferencia;
-
-      let datasFatura;
-      try {
-        datasFatura = calcularDatasFatura(mesReferencia, diaFechamento, diaVencimento);
-      } catch (e) {
-        throw new ErroValidacaoCompra((e as Error).message);
-      }
-
-      const insertFatura = await client.query(
-        `INSERT INTO faturas (cartao_conta_id, mes_referencia, data_fechamento, data_vencimento)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (cartao_conta_id, mes_referencia) DO NOTHING
-         RETURNING id`,
-        [cartaoContaId, mesReferencia, datasFatura.data_fechamento, datasFatura.data_vencimento]
-      );
-
-      let faturaId: number;
-      if (insertFatura.rows.length > 0) {
-        faturaId = insertFatura.rows[0].id;
-      } else {
-        const { rows } = await client.query(
-          'SELECT id FROM faturas WHERE cartao_conta_id = $1 AND mes_referencia = $2',
-          [cartaoContaId, mesReferencia]
-        );
-        faturaId = rows[0].id;
-      }
-
-      const { rows: parcelaRows } = await client.query(
-        `INSERT INTO parcelas (compra_id, numero_parcela, valor, fatura_id) VALUES ($1, $2, $3, $4) RETURNING *`,
-        [compraId, i, valorParcela, faturaId]
-      );
-      parcelas.push(parcelaRows[0]);
-    } else {
-      const dataPropria = adicionarMesesData(data, i - 1);
-      const { rows: parcelaRows } = await client.query(
-        `INSERT INTO parcelas (compra_id, numero_parcela, valor, data_propria) VALUES ($1, $2, $3, $4) RETURNING *`,
-        [compraId, i, valorParcela, dataPropria]
-      );
-      parcelas.push(parcelaRows[0]);
-    }
-  }
-
-  return parcelas;
-}
-
-// Valida o vínculo compra → despesa fixa e resolve a competencia_referencia
-// efetiva (default: a competência da própria compra).
-async function validarVinculoDespesaFixa(
-  despesaFixaId: unknown,
-  competenciaReferencia: unknown,
-  casaId: unknown,
-  pessoaCompraId: unknown,
-  competenciaCompra: string
-): Promise<{ despesaFixaId: number | null; competenciaReferencia: string | null; cartaoContaPadrao: number | null }> {
-  if (despesaFixaId === undefined || despesaFixaId === null) {
-    if (competenciaReferencia !== undefined && competenciaReferencia !== null) {
-      throw new ErroValidacaoCompra('competencia_referencia exige despesa_fixa_id');
-    }
-    return { despesaFixaId: null, competenciaReferencia: null, cartaoContaPadrao: null };
-  }
-
-  const { rows } = await pool.query(
-    `SELECT id, casa_id, pessoa_id, periodicidade, cartao_conta_padrao_id,
-            vigente_desde::text AS vigente_desde, vigente_ate::text AS vigente_ate
-     FROM despesas_fixas WHERE id = $1`,
-    [despesaFixaId]
-  );
-  if (rows.length === 0) throw new ErroValidacaoCompra('Despesa fixa não encontrada');
-  const despesa = rows[0];
-
-  const escopoCompativel = despesa.casa_id !== null
-    ? despesa.casa_id === Number(casaId)
-    : despesa.pessoa_id === Number(pessoaCompraId);
-  if (!escopoCompativel) {
-    throw new ErroValidacaoCompra('despesa fixa não pertence ao escopo desta compra (casa ou pessoa diferente)');
-  }
-
-  const referencia = (competenciaReferencia ?? competenciaCompra) as string;
-  if (!ehCompetenciaValida(referencia)) {
-    throw new ErroValidacaoCompra(`competencia_referencia inválida: ${referencia}`);
-  }
-
-  const competenciaInicio = dataParaCompetencia(despesa.vigente_desde);
-  const mesesDesdeInicio = mesesEntre(competenciaInicio, referencia);
-  const foraDoFim = despesa.vigente_ate !== null && mesesEntre(referencia, dataParaCompetencia(despesa.vigente_ate)) < 0;
-  if (mesesDesdeInicio < 0 || foraDoFim) {
-    throw new ErroValidacaoCompra('competencia_referencia fora da vigência da despesa fixa');
-  }
-
-  if (despesa.periodicidade === 'anual' && mesesDesdeInicio % 12 !== 0) {
-    throw new ErroValidacaoCompra('para despesa fixa anual, competencia_referencia deve usar o mês de início da vigência');
-  }
-
-  return { despesaFixaId: despesa.id, competenciaReferencia: referencia, cartaoContaPadrao: despesa.cartao_conta_padrao_id };
-}
-
-// PIX exige conta, dinheiro não: forma de pagamento com exige_conta = true
-// rejeita compra sem cartao_conta_id (roda APÓS a herança do padrão do
-// contrato — só falha se nem o default resolveu a conta).
-async function validarFormaPagamento(formaPagamentoId: unknown, cartaoContaEfetivo: number | null): Promise<void> {
-  if (formaPagamentoId === undefined || formaPagamentoId === null) return;
-
-  const { rows } = await pool.query('SELECT nome, exige_conta FROM formas_pagamento WHERE id = $1', [formaPagamentoId]);
-  if (rows.length === 0) throw new ErroValidacaoCompra('forma_pagamento_id inválido');
-  if (rows[0].exige_conta && cartaoContaEfetivo === null) {
-    throw new ErroValidacaoCompra(`a forma de pagamento "${rows[0].nome}" exige uma conta/cartão (informe cartao_conta_id)`);
-  }
-}
+// "parte 1 de 2": só conta as partes ativas; com uma só ativa o front não mostra a marca
+const GRUPO_EXPR = `
+  (SELECT count(*)::int FROM compras g WHERE g.grupo_id = c.grupo_id AND g.status = 'ativa') AS grupo_partes,
+  (SELECT count(*)::int FROM compras g WHERE g.grupo_id = c.grupo_id AND g.status = 'ativa' AND g.id <= c.id) AS grupo_posicao
+`;
 
 const FROM_BASE = `
   FROM compras c
@@ -200,6 +63,11 @@ const VALOR_PARCELA_EXPR = `
   (SELECT p2.valor FROM parcelas p2 WHERE p2.compra_id = c.id ORDER BY p2.numero_parcela LIMIT 1) AS valor_parcela
 `;
 
+// Total real da compra: com parcelas de valores diferentes (conjunto, centavos) valor_parcela x parcelas erra
+const VALOR_TOTAL_EXPR = `
+  (SELECT sum(p3.valor) FROM parcelas p3 WHERE p3.compra_id = c.id) AS valor_total
+`;
+
 router.get('/', autenticar, async (req, res, next) => {
   try {
     const { competencia, de, ate, despesa_fixa_id } = req.query;
@@ -207,8 +75,8 @@ router.get('/', autenticar, async (req, res, next) => {
     const params: unknown[] = [pessoaId];
     let query = `
       SELECT c.*, p.nome AS pessoa_nome, cat.nome AS categoria_nome, CASE WHEN cc.tipo = 'dinheiro' AND cc.titular_id <> $1 THEN 'Carteira de ' || (SELECT dono.nome FROM pessoas dono WHERE dono.id = cc.titular_id) ELSE cc.nome END AS cartao_conta_nome,
-             ${VALOR_PARCELA_EXPR}, ${ESTORNADO_EXPR} AS estornado, ${PARCELAS_CANCELADAS_EXPR} AS parcelas_canceladas,
-             ${podeEditarExpr(1)}
+             ${VALOR_PARCELA_EXPR}, ${VALOR_TOTAL_EXPR}, ${ESTORNADO_EXPR} AS estornado, ${PARCELAS_CANCELADAS_EXPR} AS parcelas_canceladas,
+             ${GRUPO_EXPR}, ${podeEditarExpr(1)}
       ${FROM_BASE}
       WHERE c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1)
         AND c.status = 'ativa'
@@ -263,7 +131,7 @@ router.get('/caixa', autenticar, async (req, res, next) => {
               c.data, c.competencia, c.despesa_fixa_id, c.competencia_referencia,
               c.moeda_original, c.valor_original, c.conversao,
               c.estorno_de_id, c.estorno_a_identificar, ${ESTORNADO_EXPR} AS estornado,
-              ${PARCELAS_CANCELADAS_EXPR} AS parcelas_canceladas,
+              ${PARCELAS_CANCELADAS_EXPR} AS parcelas_canceladas, c.grupo_id, ${GRUPO_EXPR}, ${VALOR_TOTAL_EXPR},
               p.nome AS pessoa_nome, cat.nome AS categoria_nome, CASE WHEN cc.tipo = 'dinheiro' AND cc.titular_id <> $1 THEN 'Carteira de ' || (SELECT dono.nome FROM pessoas dono WHERE dono.id = cc.titular_id) ELSE cc.nome END AS cartao_conta_nome,
               ${podeEditarExpr(1)}
        FROM parcelas_com_caixa pc
@@ -282,12 +150,137 @@ router.get('/caixa', autenticar, async (req, res, next) => {
   }
 });
 
+// Compra paga por mais de um meio. Registradas antes de '/:id'.
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+router.post('/grupos', autenticar, async (req, res, next) => {
+  try {
+    const pessoaId = (req as any).usuario.id;
+    lerChave(req);
+    const r = await executarIdempotente(pool as any, req, pessoaId, async (client) => ({
+      status: 201,
+      corpo: await criarGrupo(client, pessoaId, req.body),
+    }));
+    res.status(r.status).json(r.corpo);
+  } catch (err) {
+    if (err instanceof ErroIdempotencia || err instanceof ErroGrupo) return res.status(err.status).json({ erro: err.message });
+    next(err);
+  }
+});
+
+router.get('/grupos/:grupoId', autenticar, async (req, res, next) => {
+  try {
+    if (!UUID.test(req.params.grupoId)) return res.status(400).json({ erro: 'grupoId inválido' });
+    const grupo = await lerGrupo(pool, (req as any).usuario.id, req.params.grupoId);
+    if (!grupo) return res.status(404).json({ erro: 'Compra não encontrada' });
+    res.json(grupo);
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Juntar despesas já lançadas num conjunto (a principal manda; a prévia mostra o que muda nas outras).
+router.get('/grupos/juntar/previa', autenticar, async (req, res, next) => {
+  try {
+    const ids = String(req.query.ids ?? '').split(',').filter(Boolean).map(Number);
+    res.json(await previaDeJuntar(pool, (req as any).usuario.id, ids, Number(req.query.principal)));
+  } catch (err) {
+    if (err instanceof ErroGrupo) return res.status(err.status).json({ erro: err.message });
+    next(err);
+  }
+});
+
+router.post('/grupos/juntar', autenticar, async (req, res, next) => {
+  try {
+    const pessoaId = (req as any).usuario.id;
+    lerChave(req);
+    const { compra_ids, principal_id } = req.body ?? {};
+    const r = await executarIdempotente(pool as any, req, pessoaId, async (client) => ({
+      status: 200,
+      corpo: await juntarCompras(client, pessoaId, compra_ids, Number(principal_id)),
+    }));
+    res.status(r.status).json(r.corpo);
+  } catch (err) {
+    if (err instanceof ErroIdempotencia || err instanceof ErroGrupo) return res.status(err.status).json({ erro: err.message });
+    next(err);
+  }
+});
+
+router.put('/grupos/:grupoId', autenticar, async (req, res, next) => {
+  if (!UUID.test(req.params.grupoId)) return res.status(400).json({ erro: 'grupoId inválido' });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const r = await editarGrupo(client, (req as any).usuario.id, req.params.grupoId, req.body);
+    await client.query('COMMIT');
+    res.json(r);
+  } catch (err) {
+    await client.query('ROLLBACK');
+    if (err instanceof ErroGrupo) return res.status(err.status).json({ erro: err.message });
+    next(err);
+  } finally {
+    client.release();
+  }
+});
+
+// A decisão de dedutível vale para todas as partes do conjunto (a rota por despesa segue valendo para uma só).
+router.put('/grupos/:grupoId/fiscal', autenticar, async (req, res, next) => {
+  if (!UUID.test(req.params.grupoId)) return res.status(400).json({ erro: 'grupoId inválido' });
+  const corpo = req.body ?? {};
+  if (!('fiscal_status' in corpo)) return res.status(400).json({ erro: 'fiscal_status é obrigatório (use null para voltar a "sem revisão")' });
+  const inteiroOuNulo = (v: unknown) => v === undefined || v === null || Number.isInteger(v);
+  if (!inteiroOuNulo(corpo.natureza_fiscal_id) || !inteiroOuNulo(corpo.beneficiario_id)) {
+    return res.status(400).json({ erro: 'natureza_fiscal_id e beneficiario_id devem ser números' });
+  }
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const pessoaId = (req as any).usuario.id;
+    const grupo = await lerGrupo(client, pessoaId, req.params.grupoId);
+    if (!grupo) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ erro: 'Compra não encontrada' });
+    }
+    const salvas = [];
+    for (const parte of grupo.partes) {
+      salvas.push(await decidirFiscal(client, pessoaId, parte.id, {
+        fiscal_status: corpo.fiscal_status, natureza_fiscal_id: corpo.natureza_fiscal_id, beneficiario_id: corpo.beneficiario_id,
+      }));
+    }
+    await client.query('COMMIT');
+    res.json({ grupo_id: req.params.grupoId, partes: salvas });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    if (err instanceof ErroFiscal) return res.status(err.status).json({ erro: err.message });
+    next(err);
+  } finally {
+    client.release();
+  }
+});
+
+router.delete('/grupos/:grupoId', autenticar, async (req, res, next) => {
+  if (!UUID.test(req.params.grupoId)) return res.status(400).json({ erro: 'grupoId inválido' });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    await cancelarGrupo(client, (req as any).usuario.id, req.params.grupoId, req.body?.motivo);
+    await client.query('COMMIT');
+    res.status(204).send();
+  } catch (err) {
+    await client.query('ROLLBACK');
+    if (err instanceof ErroGrupo) return res.status(err.status).json({ erro: err.message });
+    next(err);
+  } finally {
+    client.release();
+  }
+});
+
 router.get('/:id', autenticar, async (req, res, next) => {
   try {
     const pessoaId = (req as any).usuario.id;
     const { rows } = await pool.query(
       `SELECT c.*, p.nome AS pessoa_nome, cat.nome AS categoria_nome, CASE WHEN cc.tipo = 'dinheiro' AND cc.titular_id <> $2 THEN 'Carteira de ' || (SELECT dono.nome FROM pessoas dono WHERE dono.id = cc.titular_id) ELSE cc.nome END AS cartao_conta_nome,
-              ${VALOR_PARCELA_EXPR}, ${ESTORNADO_EXPR} AS estornado, ${PARCELAS_CANCELADAS_EXPR} AS parcelas_canceladas,
+              ${VALOR_PARCELA_EXPR}, ${VALOR_TOTAL_EXPR}, ${ESTORNADO_EXPR} AS estornado, ${PARCELAS_CANCELADAS_EXPR} AS parcelas_canceladas, ${GRUPO_EXPR},
               EXISTS (SELECT 1 FROM acerto_despesas a WHERE a.origem_id = c.id AND a.contada) AS em_acerto, ${podeEditarExpr(2)}
        ${FROM_BASE}
        WHERE c.id = $1
@@ -299,6 +292,7 @@ router.get('/:id', autenticar, async (req, res, next) => {
       ...rows[0],
       pagadores: await pagadoresDaCompra(pool, rows[0].id),
       estornos: await estornosDaCompra(pool, rows[0].id, pessoaId),
+      partes_do_grupo: rows[0].grupo_id ? (await lerGrupo(pool, pessoaId, rows[0].grupo_id))?.partes ?? null : null,
     });
   } catch (err) {
     next(err);

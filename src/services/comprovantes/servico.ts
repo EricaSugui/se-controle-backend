@@ -309,13 +309,19 @@ export async function listar(db: Consulta, pessoaId: number, f: FiltroLista) {
   // o que foi apagado para sempre não é arquivo: não tem mais o que mostrar
   onde += ' AND c.descartado_em IS NULL';
   if (!f.incluirInativos) onde += ' AND c.ativo';
+  let posicaoDaCompra = 0;
   if (f.compraId !== undefined) {
     params.push(f.compraId);
-    onde += ` AND c.compra_id = $${params.length}`;
+    posicaoDaCompra = params.length;
+    // compra paga por mais de um meio: o comprovante vale para o conjunto e aparece em todas as partes ativas
+    onde += ` AND (c.compra_id = $${params.length} OR c.compra_id IN (
+      SELECT g.id FROM compras g WHERE g.status = 'ativa' AND g.grupo_id IS NOT NULL
+         AND g.grupo_id = (SELECT grupo_id FROM compras WHERE id = $${params.length})))`;
   }
   if (f.caixa) onde += ' AND c.compra_id IS NULL';
   if (f.ligados) onde += ' AND c.compra_id IS NOT NULL';
-  const colunas = f.ligados ? COLUNAS + COLUNAS_DA_DESPESA : COLUNAS;
+  const colunas = (f.ligados ? COLUNAS + COLUNAS_DA_DESPESA : COLUNAS)
+    + (f.compraId !== undefined ? `, (c.compra_id IS DISTINCT FROM $${posicaoDaCompra}) AS de_outra_parte` : '');
   const ordem = f.ligados ? 'despesa_data DESC, c.id DESC' : 'c.created_at DESC, c.id DESC';
   const { rows } = await db.query(`SELECT ${colunas} FROM comprovantes c WHERE ${onde} ORDER BY ${ordem}`, params);
   return rows

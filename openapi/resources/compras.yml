@@ -383,6 +383,286 @@ paths:
         "409":
           description: Passa do que resta da compra, ou o estorno não pode mudar de casa
 
+  compras-grupos:
+    post:
+      tags: [Compras]
+      summary: Lança uma compra paga por mais de um meio
+      description: >
+        Uma despesa por meio, ligadas por `grupo_id`, numa transação só. De 2 a 3 meios, cada um com
+        uma conta diferente; a soma dos meios fecha com o `total`, em centavos. Cada meio pode ser
+        parcelado, com o valor de cada parcela (`parcelas`) ou dividido com os centavos na primeira.
+        Outra moeda não é aceita. Aceita `Idempotency-Key`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/IdempotencyKeyOpcional"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/schemas/CompraEmGrupoInput"
+      responses:
+        "201":
+          description: O conjunto criado
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  grupo_id: { type: string, format: uuid }
+                  total: { type: number }
+                  partes:
+                    type: array
+                    items:
+                      $ref: "#/schemas/Compra"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "409":
+          description: Uma requisição igual, com a mesma Idempotency-Key, ainda está sendo processada
+        "422":
+          description: A Idempotency-Key já foi usada com outro conteúdo
+
+  compras-grupos-id:
+    get:
+      tags: [Compras]
+      summary: Lê o conjunto de uma compra paga por mais de um meio
+      description: Só as partes ativas; o total é a soma delas.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: grupoId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "200":
+          description: O conjunto
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/CompraEmGrupo"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+    put:
+      tags: [Compras]
+      summary: Edita o conjunto de uma compra paga por mais de um meio
+      description: >
+        Os campos comuns valem para todas as partes; cada meio traz o `id` da despesa dele (meio sem `id` é
+        parte nova; parte que não vem na lista é cancelada). Valem as regras da criação (de 2 a 3 meios, contas
+        diferentes, soma fechando com o total). Uma parte já acertada, com estorno ou com parcelas canceladas
+        impede o conjunto inteiro (409, dizendo qual).
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: grupoId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/schemas/CompraEmGrupoInput"
+                - type: object
+                  properties:
+                    meios:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          id: { type: integer, description: A despesa deste meio; omitido = parte nova }
+      responses:
+        "200":
+          description: O conjunto como ficou
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "409":
+          description: Uma parte já foi acertada, tem estorno ou parcelas canceladas
+    delete:
+      tags: [Compras]
+      summary: Exclui todas as partes do conjunto
+      description: >
+        Numa transação só. A parte que já entrou num acerto gera estorno, como na exclusão de uma despesa.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: grupoId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        "204":
+          description: Excluído
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "409":
+          description: Uma parte tem estorno ativo (exclua o estorno antes) ou já está cancelada
+
+  compras-grupos-id-fiscal:
+    put:
+      tags: [Compras]
+      summary: Decisão de dedutível para todas as partes do conjunto
+      description: Igual a PUT /compras/{compraId}/fiscal, aplicada a cada parte ativa, numa transação.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: grupoId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fiscal_status]
+              properties:
+                fiscal_status: { type: string, enum: [dedutivel, nao_dedutivel], nullable: true }
+                natureza_fiscal_id: { type: integer, nullable: true }
+                beneficiario_id: { type: integer, nullable: true }
+      responses:
+        "200":
+          description: Decisão gravada em todas as partes
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+
+  compras-grupos-juntar-previa:
+    get:
+      tags: [Compras]
+      summary: O que muda se as despesas forem juntadas
+      description: >
+        A despesa principal manda: categoria, descrição, data, competência, eixo e quem paga dela valem para as
+        outras. Devolve a lista de mudanças, sem gravar nada. Recusa (409) despesa já acertada, estorno,
+        outra moeda e parcelas canceladas; (400) a mesma conta duas vezes e mais de 3 meios.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: ids
+          in: query
+          required: true
+          schema: { type: string, example: "12,15" }
+        - name: principal
+          in: query
+          required: true
+          schema: { type: integer }
+      responses:
+        "200":
+          description: As mudanças
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  principal_id: { type: integer }
+                  grupo_id: { type: string, format: uuid, nullable: true }
+                  despesas:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: integer }
+                        conta: { type: string, nullable: true }
+                        descricao: { type: string, nullable: true }
+                  mudancas:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        compra_id: { type: integer }
+                        campo: { type: string }
+                        rotulo: { type: string }
+                        de: { type: string }
+                        para: { type: string }
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "409":
+          description: Alguma despesa não pode entrar num conjunto (a mensagem diz qual e por quê)
+
+  compras-grupos-juntar:
+    post:
+      tags: [Compras]
+      summary: Junta despesas já lançadas num conjunto de compra paga por mais de um meio
+      description: >
+        As regras e a recusa são as da prévia. A principal manda: as outras ganham os dados dela (e as parcelas são
+        refeitas, com os mesmos valores, se a data mudar). Para entrar num conjunto que já existe, a principal é
+        uma das partes dele. Aceita `Idempotency-Key`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/IdempotencyKeyOpcional"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [compra_ids, principal_id]
+              properties:
+                compra_ids:
+                  type: array
+                  minItems: 2
+                  maxItems: 3
+                  items: { type: integer }
+                principal_id: { type: integer }
+      responses:
+        "200":
+          description: Juntadas
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  grupo_id: { type: string, format: uuid }
+                  mudancas:
+                    type: array
+                    items: { type: object }
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "409":
+          description: Alguma despesa não pode entrar num conjunto, ou requisição igual em andamento
+        "422":
+          description: A Idempotency-Key já foi usada com outro conteúdo
+
   compras-id-substituir:
     post:
       tags: [Compras]
@@ -709,6 +989,75 @@ schemas:
         enum: [ultima_confirmada, ptax, fatura, extrato, manual, null]
         description: De onde veio o valor em reais. Confirmada sem fonte vira `manual`.
 
+  CompraEmGrupoInput:
+    type: object
+    required: [casa_id, pessoa_id, categoria_id, data, competencia, total, meios]
+    properties:
+      casa_id: { type: integer }
+      pessoa_id: { type: integer }
+      categoria_id: { type: integer }
+      descricao: { type: string, nullable: true }
+      data: { type: string, format: date }
+      competencia: { type: string, example: JUL-26 }
+      acerto_eixo: { type: string, enum: [competencia, caixa], nullable: true }
+      pagadores:
+        type: array
+        nullable: true
+        items: { $ref: "#/schemas/CompraPagador" }
+      total: { type: number }
+      meios:
+        type: array
+        minItems: 2
+        maxItems: 3
+        items:
+          type: object
+          required: [valor]
+          properties:
+            cartao_conta_id: { type: integer, nullable: true }
+            forma_pagamento_id: { type: integer, nullable: true }
+            dinheiro_de_pessoa_id: { type: integer, nullable: true }
+            valor: { type: number }
+            total_parcelas: { type: integer, minimum: 1 }
+            parcelas:
+              type: array
+              description: Valor de cada parcela; a soma fecha com o valor do meio.
+              items: { type: number }
+
+  CompraEmGrupoParte:
+    type: object
+    properties:
+      id: { type: integer }
+      cartao_conta_id: { type: integer, nullable: true }
+      cartao_conta_nome: { type: string, nullable: true }
+      forma_pagamento_id: { type: integer, nullable: true }
+      total_parcelas: { type: integer }
+      valor: { type: number }
+      parcelas:
+        type: array
+        items:
+          type: object
+          properties:
+            numero: { type: integer }
+            valor: { type: number }
+      em_acerto: { type: boolean }
+      pode_editar: { type: boolean }
+
+  CompraEmGrupo:
+    type: object
+    properties:
+      grupo_id: { type: string, format: uuid }
+      casa_id: { type: integer }
+      pessoa_id: { type: integer }
+      categoria_id: { type: integer }
+      descricao: { type: string, nullable: true }
+      data: { type: string, format: date }
+      competencia: { type: string }
+      acerto_eixo: { type: string, nullable: true }
+      total: { type: number }
+      partes:
+        type: array
+        items: { $ref: "#/schemas/CompraEmGrupoParte" }
+
   Compra:
     allOf:
       - $ref: "#/schemas/CompraInput"
@@ -745,6 +1094,27 @@ schemas:
             type: number
             readOnly: true
             description: Quanto já voltou desta compra (positivo; 0 sem estorno).
+          valor_total:
+            type: number
+            description: Soma das parcelas (a conta certa quando as parcelas têm valores diferentes).
+          grupo_id:
+            type: string
+            format: uuid
+            nullable: true
+            description: Liga as partes de uma compra paga por mais de um meio.
+          grupo_partes:
+            type: integer
+            nullable: true
+            description: Quantas partes ativas o grupo tem; a marca "parte N de M" só vale com 2 ou mais.
+          grupo_posicao:
+            type: integer
+            nullable: true
+          partes_do_grupo:
+            type: array
+            nullable: true
+            description: Só em GET /compras/{id}, quando há grupo.
+            items:
+              $ref: "#/schemas/CompraEmGrupoParte"
           estorno_a_identificar:
             type: boolean
             readOnly: true
