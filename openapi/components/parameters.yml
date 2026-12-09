@@ -9,6 +9,19 @@ parameters:
       minLength: 1
       maxLength: 255
 
+  IdempotencyKeyOpcional:
+    name: Idempotency-Key
+    in: header
+    required: false
+    description: >
+      UUID gerado pelo app para cada lançamento. Se a resposta se perder e o app
+      reenviar com a mesma chave e o mesmo corpo, a API devolve a resposta
+      guardada em vez de gravar de novo (retenção de 7 dias, por pessoa).
+      Mesma chave com outro conteúdo: 422. Sem o cabeçalho, cada envio grava.
+    schema:
+      type: string
+      format: uuid
+
   Id:
     name: id
     in: path

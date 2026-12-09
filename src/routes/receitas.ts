@@ -1,4 +1,5 @@
 import { erroContaDeOutraMoeda } from '../services/moedaDaConta';
+import { ErroIdempotencia, guardarResposta, lerChave, reservar, resumoDaRequisicao } from '../services/idempotencia';
 import { Router } from 'express';
 import pool from '../db';
 import { autenticar } from '../middleware/auth';
@@ -181,6 +182,7 @@ router.post('/', autenticar, async (req, res, next) => {
   try {
     const { casa_id, pessoa_id, origem_id, observacao, valor_bruto, descontos, valor_liquido, data, competencia, receita_fixa_id, competencia_referencia, conta_destino_id } = req.body;
     const pessoaId = (req as any).usuario.id;
+    const chaveIdempotencia = lerChave(req);
 
     if (!casa_id || valor_liquido === undefined) {
       return res.status(400).json({ erro: 'casa_id e valor_liquido são obrigatórios' });
@@ -213,17 +215,35 @@ router.post('/', autenticar, async (req, res, next) => {
     );
     if (membroRows.length === 0) return res.status(403).json({ erro: 'Você não é membro desta casa' });
 
-    // lancado_por_id é sempre o usuário autenticado, nunca o valor enviado pelo cliente
-    const { rows } = await pool.query(
-      `INSERT INTO receitas
-         (casa_id, pessoa_id, lancado_por_id, origem_id, observacao, valor_bruto, descontos, valor_liquido, data, competencia, receita_fixa_id, competencia_referencia, conta_destino_id,
-          moeda_original, valor_original, conversao, conversao_fonte)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING *`,
-      [casa_id, orNull(pessoa_id), pessoaId, orNull(origem_id), orNull(observacao), orNull(valor_bruto), orNull(descontos), valor_liquido, orNull(data), orNull(competencia), vinculo.receitaFixaId, vinculo.competenciaReferencia, contaDestino.contaDestinoId,
-       original?.moeda_original ?? null, original?.valor_original ?? null, original?.conversao ?? null, original?.conversao_fonte ?? null]
-    );
-    res.status(201).json(rows[0]);
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const reserva = await reservar(client, pessoaId, chaveIdempotencia, resumoDaRequisicao(req));
+      if (reserva.tipo === 'repetida') {
+        await client.query('ROLLBACK');
+        return res.status(reserva.status).json(reserva.resposta);
+      }
+
+      // lancado_por_id é sempre o usuário autenticado, nunca o valor enviado pelo cliente
+      const { rows } = await client.query(
+        `INSERT INTO receitas
+           (casa_id, pessoa_id, lancado_por_id, origem_id, observacao, valor_bruto, descontos, valor_liquido, data, competencia, receita_fixa_id, competencia_referencia, conta_destino_id,
+            moeda_original, valor_original, conversao, conversao_fonte)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17) RETURNING *`,
+        [casa_id, orNull(pessoa_id), pessoaId, orNull(origem_id), orNull(observacao), orNull(valor_bruto), orNull(descontos), valor_liquido, orNull(data), orNull(competencia), vinculo.receitaFixaId, vinculo.competenciaReferencia, contaDestino.contaDestinoId,
+         original?.moeda_original ?? null, original?.valor_original ?? null, original?.conversao ?? null, original?.conversao_fonte ?? null]
+      );
+      await guardarResposta(client, pessoaId, reserva, 201, rows[0]);
+      await client.query('COMMIT');
+      res.status(201).json(rows[0]);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
   } catch (err) {
+    if (err instanceof ErroIdempotencia) return res.status(err.status).json({ erro: err.message });
     next(err);
   }
 });

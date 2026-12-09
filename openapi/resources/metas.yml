@@ -25,9 +25,12 @@ paths:
       description: >
         Exige exatamente um entre `pessoa_id` e `casa_id`. Meta pessoal só
         pode ser criada pelo próprio usuário (`pessoa_id` = usuário
-        autenticado); meta de casa exige que o usuário seja admin da casa.
+        autenticado); meta de casa exige que o usuário seja admin da casa. Aceita o cabeçalho opcional
+        `Idempotency-Key` (reenvio devolve a mesma resposta).
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/IdempotencyKeyOpcional"
       requestBody:
         required: true
         content:
@@ -47,6 +50,8 @@ paths:
           $ref: "../components/responses.yml#/responses/NaoAutenticado"
         "403":
           $ref: "../components/responses.yml#/responses/SemPermissao"
+        "422":
+          description: A Idempotency-Key já foi usada com outro conteúdo
 
   metas-id:
     get:

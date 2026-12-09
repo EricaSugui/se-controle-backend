@@ -37,9 +37,12 @@ paths:
         carteira, na mesma moeda: origem no banco é saque, origem na carteira é
         depósito. Quem registra precisa ser titular ou gestor das duas (404). A
         data não pode ser futura. A revisão do extrato importado depois oferece
-        a linha para esta mesma transferência.
+        a linha para esta mesma transferência. Aceita o cabeçalho opcional
+        `Idempotency-Key` (reenvio devolve a mesma resposta).
       security:
         - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/IdempotencyKeyOpcional"
       requestBody:
         required: true
         content:
@@ -67,6 +70,8 @@ paths:
           $ref: "../components/responses.yml#/responses/NaoAutenticado"
         "404":
           $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "422":
+          description: A Idempotency-Key já foi usada com outro conteúdo
 
   transferencias-id:
     delete:

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import pool from '../db';
+import { ErroIdempotencia, executarIdempotente, lerChave } from '../services/idempotencia';
 import { autenticar } from '../middleware/auth';
 import { ehNumeroValido } from '../utils/numero';
 
@@ -70,6 +71,7 @@ router.get('/:id', autenticar, async (req, res, next) => {
 router.post('/', autenticar, async (req, res, next) => {
   try {
     const pessoaId = (req as any).usuario.id;
+    lerChave(req);
     const { objetivo, valor_atual, meta, falta, pessoa_id, casa_id } = req.body;
     if (!objetivo) return res.status(400).json({ erro: 'objetivo é obrigatório' });
 
@@ -83,13 +85,17 @@ router.post('/', autenticar, async (req, res, next) => {
       return res.status(403).json({ erro: 'Você não tem permissão para criar meta neste escopo' });
     }
 
-    const { rows } = await pool.query(
-      `INSERT INTO metas (objetivo, valor_atual, meta, falta, pessoa_id, casa_id)
-       VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
-      [objetivo, orNull(valor_atual), orNull(meta), orNull(falta), orNull(pessoa_id), orNull(casa_id)]
-    );
-    res.status(201).json(rows[0]);
+    const r = await executarIdempotente(pool as any, req, pessoaId, async (client) => {
+      const { rows } = await client.query(
+        `INSERT INTO metas (objetivo, valor_atual, meta, falta, pessoa_id, casa_id)
+         VALUES ($1, $2, $3, $4, $5, $6) RETURNING *`,
+        [objetivo, orNull(valor_atual), orNull(meta), orNull(falta), orNull(pessoa_id), orNull(casa_id)]
+      );
+      return { status: 201, corpo: rows[0] };
+    });
+    res.status(r.status).json(r.corpo);
   } catch (err) {
+    if (err instanceof ErroIdempotencia) return res.status(err.status).json({ erro: err.message });
     next(err);
   }
 });
