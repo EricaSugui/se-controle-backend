@@ -2,7 +2,7 @@ openapi: 3.0.3
 info:
   title: SeControle - Controle Financeiro Familiar API
   description: API para gerenciar transações, receitas, metas e cadastros de apoio do controle financeiro familiar.
-  version: "3.46.0"
+  version: "3.47.0"
 
 servers:
   - url: http://localhost:3000
@@ -24,6 +24,7 @@ tags:
   - name: Faturas
   - name: Receitas
   - name: Metas
+  - name: Dívidas
   - name: Despesas Fixas
   - name: Receitas Fixas
   - name: Saldo Projetado
@@ -254,6 +255,16 @@ paths:
     $ref: './openapi/resources/receitas.yml#/paths/receitas'
   /receitas/{id}:
     $ref: './openapi/resources/receitas.yml#/paths/receitas-id'
+  /dividas:
+    $ref: './openapi/resources/dividas.yml#/paths/dividas'
+  /dividas/previa:
+    $ref: './openapi/resources/dividas.yml#/paths/dividas-previa'
+  /dividas/resumo:
+    $ref: './openapi/resources/dividas.yml#/paths/dividas-resumo'
+  /dividas/{id}:
+    $ref: './openapi/resources/dividas.yml#/paths/dividas-id'
+  /dividas/{id}/parcelas/{numero}:
+    $ref: './openapi/resources/dividas.yml#/paths/dividas-parcela'
   /metas:
     $ref: './openapi/resources/metas.yml#/paths/metas'
   /metas/{id}:
@@ -407,6 +418,10 @@ components:
       $ref: './openapi/resources/receitas.yml#/schemas/ReceitaInput'
     Receita:
       $ref: './openapi/resources/receitas.yml#/schemas/Receita'
+    DividaInput:
+      $ref: './openapi/resources/dividas.yml#/schemas/DividaInput'
+    Divida:
+      $ref: './openapi/resources/dividas.yml#/schemas/Divida'
     MetaInput:
       $ref: './openapi/resources/metas.yml#/schemas/MetaInput'
     Meta:

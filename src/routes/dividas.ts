@@ -1,0 +1,197 @@
+import { Router } from 'express';
+import pool from '../db';
+import { autenticar } from '../middleware/auth';
+import { ErroIdempotencia, executarIdempotente, lerChave } from '../services/idempotencia';
+import { calcularParcelas, ErroDivida } from '../services/calculoDivida';
+import { ehNumeroValido } from '../utils/numero';
+import { hojeNoFuso } from '../utils/fuso';
+
+// Dívidas de parcelas iguais (consignado). Só do titular: a de outra pessoa responde 404.
+// Plano: docs/planos/emprestimos-e-parcelamento-de-fatura.md (workspace).
+const router = Router();
+
+const DATA = /^\d{4}-\d{2}-\d{2}$/;
+
+function lerEntrada(corpo: any) {
+  const { descricao, tipo, principal, parcelas, valor_parcela, primeiro_vencimento } = corpo ?? {};
+  if (!ehNumeroValido(principal) || !ehNumeroValido(valor_parcela)) throw new ErroDivida('principal e valor_parcela devem ser números');
+  if (typeof primeiro_vencimento !== 'string' || !DATA.test(primeiro_vencimento)) throw new ErroDivida('primeiro_vencimento deve ser YYYY-MM-DD');
+  return {
+    descricao: typeof descricao === 'string' ? descricao.trim() : '',
+    tipo: tipo ?? 'consignado',
+    principal,
+    parcelas: parcelas as number,
+    valor_parcela,
+    primeiro_vencimento,
+  };
+}
+
+/** A parcela vale como paga se a pessoa marcou, ou, sem marca, quando o vencimento já chegou. */
+const PAGA = `COALESCE(p.paga_manual, p.vencimento <= $HOJE::date)`;
+
+function consultaDeParcelas(posicaoHoje: number) {
+  return PAGA.replace('$HOJE', `$${posicaoHoje}`);
+}
+
+const nota = (v: unknown) => Number(v);
+
+async function lerDivida(id: number | string, pessoaId: number, hoje: string) {
+  const { rows } = await pool.query('SELECT * FROM dividas WHERE id = $1 AND pessoa_id = $2', [id, pessoaId]);
+  if (rows.length === 0) return null;
+  const { rows: ps } = await pool.query(
+    `SELECT p.numero, to_char(p.vencimento, 'YYYY-MM-DD') AS vencimento, p.valor, p.principal, p.juros,
+            p.paga_manual, ${consultaDeParcelas(2)} AS paga
+       FROM divida_parcelas p WHERE p.divida_id = $1 ORDER BY p.numero`,
+    [id, hoje]
+  );
+  return resumir(rows[0], ps);
+}
+
+function resumir(d: any, ps: any[]) {
+  const parcelas = ps.map((p) => ({
+    numero: p.numero, vencimento: p.vencimento, valor: nota(p.valor), principal: nota(p.principal), juros: nota(p.juros),
+    paga: p.paga === true, automatica: p.paga_manual === null,
+  }));
+  const abertas = parcelas.filter((p) => !p.paga);
+  const centavos = (xs: number[]) => Math.round(xs.reduce((a, b) => a + b, 0) * 100) / 100;
+  return {
+    id: d.id,
+    tipo: d.tipo,
+    descricao: d.descricao,
+    moeda: d.moeda,
+    principal: nota(d.principal),
+    quantidade_parcelas: d.parcelas,
+    valor_parcela: nota(d.valor_parcela),
+    primeiro_vencimento: typeof d.primeiro_vencimento === 'string' ? d.primeiro_vencimento : d.primeiro_vencimento.toISOString().slice(0, 10),
+    juros_total: centavos(parcelas.map((p) => p.juros)),
+    // quanto do que foi recebido ainda falta pagar (só o principal das parcelas em aberto)
+    saldo_devedor: centavos(abertas.map((p) => p.principal)),
+    parcelas_pagas: parcelas.length - abertas.length,
+    proximo_vencimento: abertas[0]?.vencimento ?? null,
+    parcelas,
+  };
+}
+
+// o que a pessoa vai pagar de juros, sem gravar: para conferir antes de salvar
+router.post('/previa', autenticar, async (req, res, next) => {
+  try {
+    const e = lerEntrada(req.body);
+    const ps = calcularParcelas(e);
+    const centavos = (xs: number[]) => Math.round(xs.reduce((a, b) => a + b, 0) * 100) / 100;
+    res.json({ juros_total: centavos(ps.map((p) => p.juros)), total_a_pagar: centavos(ps.map((p) => p.valor)), parcelas: ps });
+  } catch (err) {
+    if (err instanceof ErroDivida) return res.status(400).json({ erro: err.message });
+    next(err);
+  }
+});
+
+// quanto a pessoa paga de juros no ano (todas as dívidas): pagos até hoje e ainda por pagar
+router.get('/resumo', autenticar, async (req, res, next) => {
+  try {
+    const usuario = (req as any).usuario;
+    const hoje = hojeNoFuso(usuario.fuso_horario);
+    const ano = req.query.ano === undefined ? Number(hoje.slice(0, 4)) : Number(req.query.ano);
+    if (!Number.isInteger(ano) || ano < 2000 || ano > 2200) return res.status(400).json({ erro: 'ano inválido' });
+    const { rows } = await pool.query(
+      `SELECT COALESCE(SUM(p.juros), 0) AS total,
+              COALESCE(SUM(p.juros) FILTER (WHERE ${consultaDeParcelas(3)}), 0) AS pagos
+         FROM divida_parcelas p JOIN dividas d ON d.id = p.divida_id
+        WHERE d.pessoa_id = $1 AND EXTRACT(YEAR FROM p.vencimento) = $2`,
+      [usuario.id, ano, hoje]
+    );
+    const total = nota(rows[0].total);
+    const pagos = nota(rows[0].pagos);
+    res.json({ ano, juros_do_ano: total, juros_pagos: pagos, juros_a_pagar: Math.round((total - pagos) * 100) / 100 });
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/', autenticar, async (req, res, next) => {
+  try {
+    const usuario = (req as any).usuario;
+    const hoje = hojeNoFuso(usuario.fuso_horario);
+    const { rows } = await pool.query('SELECT id FROM dividas WHERE pessoa_id = $1 ORDER BY id', [usuario.id]);
+    const lista = [];
+    for (const r of rows) lista.push(await lerDivida(r.id, usuario.id, hoje));
+    res.json(lista);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.get('/:id', autenticar, async (req, res, next) => {
+  try {
+    const usuario = (req as any).usuario;
+    const d = Number.isInteger(Number(req.params.id)) ? await lerDivida(req.params.id, usuario.id, hojeNoFuso(usuario.fuso_horario)) : null;
+    if (!d) return res.status(404).json({ erro: 'Dívida não encontrada' });
+    res.json(d);
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.post('/', autenticar, async (req, res, next) => {
+  try {
+    const usuario = (req as any).usuario;
+    lerChave(req);
+    const e = lerEntrada(req.body);
+    if (!e.descricao || e.descricao.length > 120) return res.status(400).json({ erro: 'descricao é obrigatória (até 120 caracteres)' });
+    if (!['consignado', 'outro'].includes(e.tipo)) return res.status(400).json({ erro: 'tipo deve ser consignado ou outro' });
+    const ps = calcularParcelas(e);
+
+    const r = await executarIdempotente(pool as any, req, usuario.id, async (client) => {
+      const { rows } = await client.query(
+        `INSERT INTO dividas (pessoa_id, tipo, descricao, principal, parcelas, valor_parcela, primeiro_vencimento)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id`,
+        [usuario.id, e.tipo, e.descricao, e.principal, e.parcelas, e.valor_parcela, e.primeiro_vencimento]
+      );
+      for (const p of ps) {
+        await client.query(
+          `INSERT INTO divida_parcelas (divida_id, numero, vencimento, valor, principal, juros) VALUES ($1, $2, $3, $4, $5, $6)`,
+          [rows[0].id, p.numero, p.vencimento, p.valor, p.principal, p.juros]
+        );
+      }
+      return { status: 201, corpo: { id: rows[0].id } };
+    });
+    if (r.status >= 400) return res.status(r.status).json(r.corpo);
+    const criada = await lerDivida((r.corpo as { id: number }).id, usuario.id, hojeNoFuso(usuario.fuso_horario));
+    res.status(r.status).json(criada);
+  } catch (err) {
+    if (err instanceof ErroDivida) return res.status(400).json({ erro: err.message });
+    if (err instanceof ErroIdempotencia) return res.status(err.status).json({ erro: err.message });
+    next(err);
+  }
+});
+
+// marca ou desfaz uma parcela: paga true/false decide; null volta ao automático (paga no vencimento)
+router.patch('/:id/parcelas/:numero', autenticar, async (req, res, next) => {
+  try {
+    const usuario = (req as any).usuario;
+    const { paga } = req.body ?? {};
+    if (paga !== true && paga !== false && paga !== null) return res.status(400).json({ erro: 'paga deve ser true, false ou null' });
+    const { rowCount } = await pool.query(
+      `UPDATE divida_parcelas p SET paga_manual = $3
+         FROM dividas d
+        WHERE p.divida_id = d.id AND d.id = $1 AND d.pessoa_id = $2 AND p.numero = $4`,
+      [req.params.id, usuario.id, paga, req.params.numero]
+    );
+    if (!rowCount) return res.status(404).json({ erro: 'Parcela não encontrada' });
+    res.json(await lerDivida(req.params.id, usuario.id, hojeNoFuso(usuario.fuso_horario)));
+  } catch (err) {
+    next(err);
+  }
+});
+
+router.delete('/:id', autenticar, async (req, res, next) => {
+  try {
+    const usuario = (req as any).usuario;
+    const { rowCount } = await pool.query('DELETE FROM dividas WHERE id = $1 AND pessoa_id = $2', [req.params.id, usuario.id]);
+    if (!rowCount) return res.status(404).json({ erro: 'Dívida não encontrada' });
+    res.status(204).end();
+  } catch (err) {
+    next(err);
+  }
+});
+
+export default router;

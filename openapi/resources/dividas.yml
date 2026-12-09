@@ -1,0 +1,231 @@
+paths:
+  dividas:
+    get:
+      tags: [Dívidas]
+      summary: Lista as dívidas do usuário
+      description: >
+        Dívidas de parcelas iguais (consignado) do usuário autenticado, cada uma com as parcelas, o saldo devedor
+        (principal das parcelas ainda não pagas) e o total de juros. Uma parcela vale como paga se o usuário a marcou ou,
+        sem marca, quando o vencimento chegou (data no fuso do usuário). Só o titular vê a dívida.
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: Lista de dívidas
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/schemas/Divida"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+    post:
+      tags: [Dívidas]
+      summary: Cria uma dívida
+      description: >
+        Informe o que recebeu (`principal`), o número de parcelas e o valor de cada uma. O juro é deduzido (soma das
+        parcelas − principal) e distribuído pela tabela Price: cada parcela paga o juro do saldo devedor e amortiza o
+        resto. Aceita o cabeçalho opcional `Idempotency-Key`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/IdempotencyKeyOpcional"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/schemas/DividaInput"
+      responses:
+        "201":
+          description: Dívida criada
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/Divida"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "422":
+          description: A Idempotency-Key já foi usada com outro conteúdo
+
+  dividas-previa:
+    post:
+      tags: [Dívidas]
+      summary: Mostra os juros de uma dívida sem gravar
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/schemas/DividaInput"
+      responses:
+        "200":
+          description: Juros e parcelas calculados
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  juros_total: { type: number }
+                  total_a_pagar: { type: number }
+                  parcelas:
+                    type: array
+                    items:
+                      $ref: "#/schemas/ParcelaDaDividaCalculada"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+
+  dividas-resumo:
+    get:
+      tags: [Dívidas]
+      summary: Total de juros do ano
+      description: >
+        Soma dos juros das parcelas que vencem no ano, em todas as dívidas do usuário: o total, o que já valeu como
+        pago e o que ainda falta. Sem `ano`, usa o ano de hoje.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: ano
+          in: query
+          required: false
+          schema: { type: integer, minimum: 2000, maximum: 2200 }
+      responses:
+        "200":
+          description: Juros do ano
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ano: { type: integer }
+                  juros_do_ano: { type: number }
+                  juros_pagos: { type: number }
+                  juros_a_pagar: { type: number }
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+
+  dividas-id:
+    get:
+      tags: [Dívidas]
+      summary: Busca uma dívida pelo id
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/Id"
+      responses:
+        "200":
+          description: Dívida encontrada
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/Divida"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+    delete:
+      tags: [Dívidas]
+      summary: Remove uma dívida e suas parcelas
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/Id"
+      responses:
+        "204":
+          description: Dívida removida
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+
+  dividas-parcela:
+    patch:
+      tags: [Dívidas]
+      summary: Marca ou desfaz o pagamento de uma parcela
+      description: >
+        `paga` true ou false decide; `null` volta ao automático (paga quando o vencimento chega). Devolve a dívida.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/Id"
+        - name: numero
+          in: path
+          required: true
+          schema: { type: integer, minimum: 1 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [paga]
+              properties:
+                paga: { type: boolean, nullable: true }
+      responses:
+        "200":
+          description: Dívida atualizada
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/Divida"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+
+schemas:
+  DividaInput:
+    type: object
+    required: [descricao, principal, parcelas, valor_parcela, primeiro_vencimento]
+    properties:
+      descricao: { type: string, maxLength: 120 }
+      tipo: { type: string, enum: [consignado, outro], default: consignado }
+      principal: { type: number, description: "O que entrou (valor recebido), maior que zero" }
+      parcelas: { type: integer, minimum: 1, maximum: 600 }
+      valor_parcela: { type: number, description: "Valor de cada parcela; parcelas × valor não pode ser menor que o principal" }
+      primeiro_vencimento: { type: string, format: date }
+  ParcelaDaDividaCalculada:
+    type: object
+    properties:
+      numero: { type: integer }
+      vencimento: { type: string, format: date }
+      valor: { type: number }
+      principal: { type: number }
+      juros: { type: number }
+  ParcelaDaDivida:
+    allOf:
+      - $ref: "#/schemas/ParcelaDaDividaCalculada"
+      - type: object
+        properties:
+          paga: { type: boolean }
+          automatica: { type: boolean, description: "true se a situação vem só da data de vencimento" }
+  Divida:
+    type: object
+    properties:
+      id: { type: integer }
+      tipo: { type: string, enum: [consignado, outro] }
+      descricao: { type: string }
+      moeda: { type: string }
+      principal: { type: number }
+      quantidade_parcelas: { type: integer }
+      valor_parcela: { type: number }
+      primeiro_vencimento: { type: string, format: date }
+      juros_total: { type: number }
+      saldo_devedor: { type: number }
+      parcelas_pagas: { type: integer }
+      proximo_vencimento: { type: string, format: date, nullable: true }
+      parcelas:
+        type: array
+        items:
+          $ref: "#/schemas/ParcelaDaDivida"
