@@ -25,6 +25,7 @@ import { ErroSubstituicao, substituirCompra } from '../services/substituirCompra
 import { ErroIdempotencia, executarIdempotente, guardarResposta, lerChave, reservar, resumoDaRequisicao } from '../services/idempotencia';
 
 const router = Router();
+
 function orNull<T>(value: T | undefined): T | null {
   return value === undefined ? null : value;
 }
@@ -60,6 +61,11 @@ const VALOR_PARCELA_EXPR = `
   (SELECT p2.valor FROM parcelas p2 WHERE p2.compra_id = c.id ORDER BY p2.numero_parcela LIMIT 1) AS valor_parcela
 `;
 
+// Total real da compra: com parcelas de valores diferentes (conjunto, centavos) valor_parcela x parcelas erra
+const VALOR_TOTAL_EXPR = `
+  (SELECT sum(p3.valor) FROM parcelas p3 WHERE p3.compra_id = c.id) AS valor_total
+`;
+
 router.get('/', autenticar, async (req, res, next) => {
   try {
     const { competencia, de, ate, despesa_fixa_id } = req.query;
@@ -67,7 +73,7 @@ router.get('/', autenticar, async (req, res, next) => {
     const params: unknown[] = [pessoaId];
     let query = `
       SELECT c.*, p.nome AS pessoa_nome, cat.nome AS categoria_nome, CASE WHEN cc.tipo = 'dinheiro' AND cc.titular_id <> $1 THEN 'Carteira de ' || (SELECT dono.nome FROM pessoas dono WHERE dono.id = cc.titular_id) ELSE cc.nome END AS cartao_conta_nome,
-             ${VALOR_PARCELA_EXPR}, ${ESTORNADO_EXPR} AS estornado, ${PARCELAS_CANCELADAS_EXPR} AS parcelas_canceladas,
+             ${VALOR_PARCELA_EXPR}, ${VALOR_TOTAL_EXPR}, ${ESTORNADO_EXPR} AS estornado, ${PARCELAS_CANCELADAS_EXPR} AS parcelas_canceladas,
              ${GRUPO_EXPR}, ${podeEditarExpr(1)}
       ${FROM_BASE}
       WHERE c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1)
@@ -123,7 +129,7 @@ router.get('/caixa', autenticar, async (req, res, next) => {
               c.data, c.competencia, c.despesa_fixa_id, c.competencia_referencia,
               c.moeda_original, c.valor_original, c.conversao,
               c.estorno_de_id, c.estorno_a_identificar, ${ESTORNADO_EXPR} AS estornado,
-              ${PARCELAS_CANCELADAS_EXPR} AS parcelas_canceladas, c.grupo_id, ${GRUPO_EXPR},
+              ${PARCELAS_CANCELADAS_EXPR} AS parcelas_canceladas, c.grupo_id, ${GRUPO_EXPR}, ${VALOR_TOTAL_EXPR},
               p.nome AS pessoa_nome, cat.nome AS categoria_nome, CASE WHEN cc.tipo = 'dinheiro' AND cc.titular_id <> $1 THEN 'Carteira de ' || (SELECT dono.nome FROM pessoas dono WHERE dono.id = cc.titular_id) ELSE cc.nome END AS cartao_conta_nome,
               ${podeEditarExpr(1)}
        FROM parcelas_com_caixa pc
@@ -193,7 +199,7 @@ router.get('/:id', autenticar, async (req, res, next) => {
     const pessoaId = (req as any).usuario.id;
     const { rows } = await pool.query(
       `SELECT c.*, p.nome AS pessoa_nome, cat.nome AS categoria_nome, CASE WHEN cc.tipo = 'dinheiro' AND cc.titular_id <> $2 THEN 'Carteira de ' || (SELECT dono.nome FROM pessoas dono WHERE dono.id = cc.titular_id) ELSE cc.nome END AS cartao_conta_nome,
-              ${VALOR_PARCELA_EXPR}, ${ESTORNADO_EXPR} AS estornado, ${PARCELAS_CANCELADAS_EXPR} AS parcelas_canceladas, ${GRUPO_EXPR},
+              ${VALOR_PARCELA_EXPR}, ${VALOR_TOTAL_EXPR}, ${ESTORNADO_EXPR} AS estornado, ${PARCELAS_CANCELADAS_EXPR} AS parcelas_canceladas, ${GRUPO_EXPR},
               EXISTS (SELECT 1 FROM acerto_despesas a WHERE a.origem_id = c.id AND a.contada) AS em_acerto, ${podeEditarExpr(2)}
        ${FROM_BASE}
        WHERE c.id = $1

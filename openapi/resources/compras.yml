@@ -909,6 +909,9 @@ schemas:
             type: number
             readOnly: true
             description: Quanto já voltou desta compra (positivo; 0 sem estorno).
+          valor_total:
+            type: number
+            description: Soma das parcelas (a conta certa quando as parcelas têm valores diferentes).
           grupo_id:
             type: string
             format: uuid
