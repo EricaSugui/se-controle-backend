@@ -21,6 +21,7 @@ import { erroSemAcessoAConta } from '../services/acessoLancamento';
 import { contaDaDespesa, ErroCarteira } from '../services/carteira';
 import { criarParcelas, ErroValidacaoCompra, validarFormaPagamento, validarVinculoDespesaFixa } from '../services/gravarCompra';
 import { cancelarGrupo, criarGrupo, editarGrupo, ErroGrupo, lerGrupo } from '../services/compraEmGrupo';
+import { juntarCompras, previaDeJuntar } from '../services/juntarCompras';
 import { decidir as decidirFiscal, ErroFiscal } from '../services/fiscal/servico';
 import { ErroSubstituicao, substituirCompra } from '../services/substituirCompra';
 import { ErroIdempotencia, executarIdempotente, guardarResposta, lerChave, reservar, resumoDaRequisicao } from '../services/idempotencia';
@@ -174,6 +175,33 @@ router.get('/grupos/:grupoId', autenticar, async (req, res, next) => {
     if (!grupo) return res.status(404).json({ erro: 'Compra não encontrada' });
     res.json(grupo);
   } catch (err) {
+    next(err);
+  }
+});
+
+// Juntar despesas já lançadas num conjunto (a principal manda; a prévia mostra o que muda nas outras).
+router.get('/grupos/juntar/previa', autenticar, async (req, res, next) => {
+  try {
+    const ids = String(req.query.ids ?? '').split(',').filter(Boolean).map(Number);
+    res.json(await previaDeJuntar(pool, (req as any).usuario.id, ids, Number(req.query.principal)));
+  } catch (err) {
+    if (err instanceof ErroGrupo) return res.status(err.status).json({ erro: err.message });
+    next(err);
+  }
+});
+
+router.post('/grupos/juntar', autenticar, async (req, res, next) => {
+  try {
+    const pessoaId = (req as any).usuario.id;
+    lerChave(req);
+    const { compra_ids, principal_id } = req.body ?? {};
+    const r = await executarIdempotente(pool as any, req, pessoaId, async (client) => ({
+      status: 200,
+      corpo: await juntarCompras(client, pessoaId, compra_ids, Number(principal_id)),
+    }));
+    res.status(r.status).json(r.corpo);
+  } catch (err) {
+    if (err instanceof ErroIdempotencia || err instanceof ErroGrupo) return res.status(err.status).json({ erro: err.message });
     next(err);
   }
 });

@@ -554,6 +554,115 @@ paths:
         "404":
           $ref: "../components/responses.yml#/responses/NaoEncontrado"
 
+  compras-grupos-juntar-previa:
+    get:
+      tags: [Compras]
+      summary: O que muda se as despesas forem juntadas
+      description: >
+        A despesa principal manda: categoria, descrição, data, competência, eixo e quem paga dela valem para as
+        outras. Devolve a lista de mudanças, sem gravar nada. Recusa (409) despesa já acertada, estorno,
+        outra moeda e parcelas canceladas; (400) a mesma conta duas vezes e mais de 3 meios.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: ids
+          in: query
+          required: true
+          schema: { type: string, example: "12,15" }
+        - name: principal
+          in: query
+          required: true
+          schema: { type: integer }
+      responses:
+        "200":
+          description: As mudanças
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  principal_id: { type: integer }
+                  grupo_id: { type: string, format: uuid, nullable: true }
+                  despesas:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: integer }
+                        conta: { type: string, nullable: true }
+                        descricao: { type: string, nullable: true }
+                  mudancas:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        compra_id: { type: integer }
+                        campo: { type: string }
+                        rotulo: { type: string }
+                        de: { type: string }
+                        para: { type: string }
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "409":
+          description: Alguma despesa não pode entrar num conjunto (a mensagem diz qual e por quê)
+
+  compras-grupos-juntar:
+    post:
+      tags: [Compras]
+      summary: Junta despesas já lançadas num conjunto de compra paga por mais de um meio
+      description: >
+        As regras e a recusa são as da prévia. A principal manda: as outras ganham os dados dela (e as parcelas são
+        refeitas, com os mesmos valores, se a data mudar). Para entrar num conjunto que já existe, a principal é
+        uma das partes dele. Aceita `Idempotency-Key`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/IdempotencyKeyOpcional"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [compra_ids, principal_id]
+              properties:
+                compra_ids:
+                  type: array
+                  minItems: 2
+                  maxItems: 3
+                  items: { type: integer }
+                principal_id: { type: integer }
+      responses:
+        "200":
+          description: Juntadas
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  grupo_id: { type: string, format: uuid }
+                  mudancas:
+                    type: array
+                    items: { type: object }
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "409":
+          description: Alguma despesa não pode entrar num conjunto, ou requisição igual em andamento
+        "422":
+          description: A Idempotency-Key já foi usada com outro conteúdo
+
   compras-id-substituir:
     post:
       tags: [Compras]

@@ -136,4 +136,23 @@ descrever('compra paga por dois meios, pelas rotas (banco real)', () => {
     expect((await chamar('PUT', `/compras/grupos/${criada.corpo.grupo_id}/fiscal`, {})).status).toBe(400);
     expect((await chamar('PUT', '/compras/grupos/20000000-0000-4000-8000-0000000000ff', { ...corpo })).status).toBe(404);
   });
+
+  it('junta duas despesas já lançadas pela rota, com prévia', async () => {
+    const meios = corpo.meios as { cartao_conta_id: number }[];
+    const nova = async (conta: number, descricao: string) => (await chamar('POST', '/compras', {
+      casa_id: casa, pessoa_id: ana, categoria_id: corpo.categoria_id, descricao, cartao_conta_id: conta,
+      data: '2026-11-10', competencia: 'NOV-26', valor_parcela: 10,
+    })).corpo.id as number;
+    const a = await nova(meios[0].cartao_conta_id, 'Mercado');
+    const b = await nova(meios[1].cartao_conta_id, 'Feira');
+    const previa = await chamar('GET', `/compras/grupos/juntar/previa?ids=${a},${b}&principal=${a}`);
+    expect(previa.status).toBe(200);
+    expect(previa.corpo.mudancas.map((m: any) => m.campo)).toEqual(['descricao']);
+    const r = await chamar('POST', '/compras/grupos/juntar', { compra_ids: [a, b], principal_id: a }, KEY(5));
+    const de_novo = await chamar('POST', '/compras/grupos/juntar', { compra_ids: [a, b], principal_id: a }, KEY(5));
+    expect(r.status).toBe(200);
+    expect(de_novo.corpo.grupo_id).toBe(r.corpo.grupo_id);
+    expect((await chamar('GET', `/compras/grupos/${r.corpo.grupo_id}`)).corpo.partes).toHaveLength(2);
+    expect((await chamar('POST', '/compras/grupos/juntar', { compra_ids: [a], principal_id: a })).status).toBe(400);
+  });
 });
