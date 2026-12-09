@@ -13,6 +13,8 @@ export type Despesa = {
   origem_id: number | null; descricao: string; data: string; valor: number; nome_pessoa: string;
   /** Quem pagou e a parte de cada um; ausentes nos acertos anteriores a 09/12/2026. */
   pagou_nome?: string | null; partes?: ParteDaDespesa[];
+  /** A despesa que esta substituiu (Substituir): o par entra no relatório como uma mudança. */
+  substitui_origem_id?: number | null;
 };
 export type Transferencia = {
   origem_pagamento_id: number | null; de_nome: string; para_nome: string;
@@ -82,6 +84,7 @@ export function montarPeriodo<D extends Despesa, T extends Transferencia>(
 
   const naAtual = new Map(atual.despesas.filter((d) => d.origem_id !== null).map((d) => [d.origem_id as number, d]));
   const mudancas: Periodo['mudancas'] = [];
+  const origemDaMudanca: Array<number | null> = [];
   for (const d of anterior?.despesas ?? []) {
     if (d.origem_id === null) continue;
     const hoje = naAtual.get(d.origem_id);
@@ -90,7 +93,23 @@ export function montarPeriodo<D extends Despesa, T extends Transferencia>(
       descricao: (hoje ?? d).descricao, data: (hoje ?? d).data, nome_pessoa: (hoje ?? d).nome_pessoa,
       valor_anterior: d.valor, valor: hoje ? hoje.valor : null,
     });
+    origemDaMudanca.push(d.origem_id);
   }
+
+  // Substituir: a antiga saiu e a nova entrou; no relatório é uma despesa que mudou de valor
+  const despesasNovas = atual.despesas.filter((d) => d.origem_id === null || !jaAcertados.despesas.has(d.origem_id));
+  const parDaNova = new Set<D>();
+  const mudancasFinais: Periodo['mudancas'] = [];
+  mudancas.forEach((m, i) => {
+    const nova = m.valor === null
+      ? despesasNovas.find((d) => d.substitui_origem_id != null && d.substitui_origem_id === origemDaMudanca[i] && !parDaNova.has(d))
+      : undefined;
+    if (!nova) return void mudancasFinais.push(m);
+    parDaNova.add(nova);
+    if (centavos(nova.valor) !== centavos(m.valor_anterior)) {
+      mudancasFinais.push({ descricao: nova.descricao, data: nova.data, nome_pessoa: nova.nome_pessoa, valor_anterior: m.valor_anterior, valor: nova.valor });
+    }
+  });
 
   const pagamentosDeAgora = new Set(atual.transferencias.map((t) => t.origem_pagamento_id));
   const mesesDeAntes = new Map((anterior?.meses ?? []).map((m) => [`${m.mes}|${m.pessoa_id}`, m]));
@@ -113,8 +132,8 @@ export function montarPeriodo<D extends Despesa, T extends Transferencia>(
     anterior: anterior ? { id: anterior.id, confirmado_em: anterior.confirmado_em } : null,
     total: reais(desembolsado(atual.participantes) - desembolsado(anterior?.participantes ?? [])),
     participantes,
-    despesas: atual.despesas.filter((d) => d.origem_id === null || !jaAcertados.despesas.has(d.origem_id)),
-    mudancas,
+    despesas: despesasNovas.filter((d) => !parDaNova.has(d)),
+    mudancas: mudancasFinais,
     // o estorno de uma despesa excluída já aparece nas mudanças
     pagamentos: atual.transferencias.filter(
       (t) => t.tipo !== 'estorno' && (t.origem_pagamento_id === null || !jaAcertados.pagamentos.has(t.origem_pagamento_id))

@@ -351,11 +351,13 @@ export async function confirmarAcerto(
 export async function cancelarCompra(
     compraId: number,
     pessoaId: number,
-    motivo?: string
+    motivo?: string,
+    // transação de quem chama (Substituir): não abre, não fecha e não desfaz
+    clienteDeFora?: PoolClient
   ): Promise<{ estornada: boolean }> {
-    const client = await pool.connect();
+    const client = clienteDeFora ?? await pool.connect();
     try {
-      await client.query('BEGIN');
+      if (!clienteDeFora) await client.query('BEGIN');
       const { rows } = await client.query(
         `SELECT c.id, c.casa_id, c.status, c.data::text AS data, c.competencia,
                 COALESCE(SUM(parcela.valor), 0) AS valor,
@@ -381,7 +383,7 @@ export async function cancelarCompra(
 
       if (!compra.participou) {
         await client.query('DELETE FROM compras WHERE id = $1', [compraId]);
-        await client.query('COMMIT');
+        if (!clienteDeFora) await client.query('COMMIT');
         return { estornada: false };
       }
       if (!compra.desembolsado_por_id) {
@@ -472,13 +474,13 @@ export async function cancelarCompra(
             ajuste.para_nome_snapshot, ajuste.valor, ajuste.moeda, ajuste.data, ajuste.descricao]
         );
       }
-      await client.query('COMMIT');
+      if (!clienteDeFora) await client.query('COMMIT');
       return { estornada: true };
     } catch (error) {
-      await client.query('ROLLBACK');
+      if (!clienteDeFora) await client.query('ROLLBACK');
       throw error;
     } finally {
-      client.release();
+      if (!clienteDeFora) client.release();
     }
 }
 
@@ -551,7 +553,8 @@ async function lerFotografia(acertoId: number) {
       `SELECT id, origem_id, descricao_snapshot AS descricao, data::text AS data, competencia,
               valor, pessoa_id, nome_pessoa_snapshot AS nome_pessoa,
               categoria_nome_snapshot AS categoria_nome, modo_acerto,
-              pagou_pessoa_id, pagou_nome_snapshot AS pagou_nome
+              pagou_pessoa_id, pagou_nome_snapshot AS pagou_nome,
+              (SELECT c.substitui_compra_id FROM compras c WHERE c.id = acerto_despesas.origem_id) AS substitui_origem_id
        FROM acerto_despesas WHERE acerto_id = $1 ORDER BY data, id`,
       [acertoId]
     ),

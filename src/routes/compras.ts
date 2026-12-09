@@ -19,6 +19,7 @@ import { comprasParaIdentificar, ErroDecisao } from '../services/extrato/revisao
 import { descartarPagadoresDeFora, erroNosPagadores, gravarPagadores, lerPagadores, pagadoresDaCompra } from '../services/rateioDaCompra';
 import { erroSemAcessoAConta } from '../services/acessoLancamento';
 import { contaDaDespesa, ErroCarteira } from '../services/carteira';
+import { ErroSubstituicao, substituirCompra } from '../services/substituirCompra';
 import { ErroIdempotencia, executarIdempotente, guardarResposta, lerChave, reservar, resumoDaRequisicao } from '../services/idempotencia';
 
 const router = Router();
@@ -713,6 +714,32 @@ router.post('/:id/identificar-estorno', autenticar, async (req, res, next) => {
     feito = true;
   });
   if (!res.headersSent && feito) res.status(204).send();
+});
+
+router.post('/:id/substituir', autenticar, async (req, res, next) => {
+  try {
+    const pessoaId = (req as any).usuario.id;
+    const compraId = Number(req.params.id);
+    if (!idValido(compraId)) return res.status(400).json({ erro: 'id inválido' });
+    const { valor_parcela, motivo } = req.body ?? {};
+    if (!ehNumeroValido(valor_parcela) || Number(valor_parcela) <= 0) {
+      return res.status(400).json({ erro: 'valor_parcela deve ser um número maior que zero' });
+    }
+    const autorizacao = await autorizarGerenciamento(pessoaId, req.params.id);
+    if (autorizacao === 'nao_encontrado') return res.status(404).json({ erro: 'Compra não encontrada' });
+    if (autorizacao === 'sem_permissao') return res.status(403).json({ erro: 'Você não tem permissão para substituir esta compra' });
+    lerChave(req);
+    const r = await executarIdempotente(pool as any, req, pessoaId, async (client) => ({
+      status: 201,
+      corpo: await substituirCompra(client, pessoaId, compraId, Number(valor_parcela), typeof motivo === 'string' ? motivo : undefined),
+    }));
+    res.status(r.status).json(r.corpo);
+  } catch (err) {
+    if (err instanceof ErroIdempotencia || err instanceof ErroSubstituicao) {
+      return res.status(err.status).json({ erro: err.message });
+    }
+    next(err);
+  }
 });
 
 router.delete('/:id', autenticar, async (req, res, next) => {

@@ -1565,6 +1565,7 @@ export async function despesasParaVincular(db: Consulta, pessoaId: number, movim
   const { rows } = await db.query(
     `SELECT c.id, c.data::text AS data, c.descricao, c.total_parcelas, ca.nome AS casa_nome, cat.nome AS categoria_nome,
             c.moeda_original, c.valor_original, c.conversao,
+            EXISTS (SELECT 1 FROM acerto_despesas ad WHERE ad.origem_id = c.id AND ad.contada) AS acertada,
             (SELECT sum(p.valor) FROM parcelas p WHERE p.compra_id = c.id) AS valor,
             (SELECT coalesce(json_agg(json_build_object('numero', p.numero_parcela, 'valor', p.valor) ORDER BY p.numero_parcela), '[]')
                FROM parcelas p
@@ -1607,6 +1608,8 @@ export async function despesasParaVincular(db: Consulta, pessoaId: number, movim
         parcela_sugerida: sugerida,
         dias_de_diferenca: diasEntre(r.data, dataDaLinha),
         valor_igual_a_diferenca: alvo > 0 && Math.round(valorLigavel * 100) === alvo,
+        // já entrou num acerto: corrigir o valor é "substituir", não editar
+        acertada: Boolean(r.acertada),
         ...(r.moeda_original
           ? { moeda_original: r.moeda_original, valor_original: Number(r.valor_original), conversao: r.conversao }
           : {}),

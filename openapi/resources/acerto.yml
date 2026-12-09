@@ -303,7 +303,7 @@ schemas:
           $ref: "#/schemas/AcertoRelatorioDespesa"
       mudancas:
         type: array
-        description: Despesas já acertadas que mudaram de valor ou saíram (valor nulo).
+        description: Despesas já acertadas que mudaram de valor, saíram (valor nulo) ou foram substituídas (o par vira uma só linha, era X, agora Y).
         items:
           type: object
           properties:
@@ -381,6 +381,10 @@ schemas:
       categoria_nome:
         type: string
         nullable: true
+      substitui_origem_id:
+        type: integer
+        nullable: true
+        description: A despesa que esta substituiu (POST /compras/{id}/substituir). No período, o par vira uma mudança.
       modo_acerto:
         type: string
         enum: [competencia, caixa]
