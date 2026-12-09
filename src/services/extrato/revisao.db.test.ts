@@ -215,4 +215,57 @@ descrever('revisão do extrato (banco real)', () => {
     expect(depois.candidatos.map((c) => c.id)).toEqual([id]);
     expect((await db.query('SELECT 1 FROM compras WHERE id = $1', [id])).rows).toHaveLength(1);
   });
+
+  describe('crédito de dívida (entrega 2b)', () => {
+    const novaDivida = async (dono: number) =>
+      (
+        await db.query(
+          `INSERT INTO dividas (pessoa_id, descricao, principal, parcelas, valor_parcela, primeiro_vencimento)
+           VALUES ($1, 'Consignado', 1000, 12, 100, '2999-01-05') RETURNING id`,
+          [dono]
+        )
+      ).rows[0].id as number;
+
+    it('a entrada vira o crédito da dívida: resolve a linha, não é receita e mostra a dívida', async () => {
+      const lote = await importar([SALARIO]);
+      const dividaId = await novaDivida(pessoaId);
+      const entrada = await linha(lote, 'PAGTO SALARIO');
+      await registrarDecisao(db, pessoaId, entrada.id, { motivo: 'divida', divida_id: dividaId });
+      const depois = await linha(lote, 'PAGTO SALARIO');
+      expect(depois.status).toBe('resolvido');
+      expect(depois.decisao).toMatchObject({ tipo: 'sem_lancamento', motivo: 'divida', divida_id: dividaId, divida_descricao: 'Consignado' });
+      expect((await db.query('SELECT 1 FROM receitas WHERE pessoa_id = $1', [pessoaId])).rows).toHaveLength(0);
+    });
+
+    it('desfazer devolve a linha a pendente e solta a dívida', async () => {
+      const lote = await importar([SALARIO]);
+      const dividaId = await novaDivida(pessoaId);
+      const entrada = await linha(lote, 'PAGTO SALARIO');
+      await registrarDecisao(db, pessoaId, entrada.id, { motivo: 'divida', divida_id: dividaId });
+      await desfazerDecisao(db, pessoaId, entrada.id);
+      expect((await linha(lote, 'PAGTO SALARIO')).status).toBe('pendente');
+      expect((await db.query('SELECT divida_id FROM movimentos_bancarios WHERE id = $1', [entrada.id])).rows[0].divida_id).toBeNull();
+    });
+
+    it('recusa saída, dívida de outra pessoa e dívida que não existe', async () => {
+      const lote = await importar([SALARIO, PADARIA]);
+      const dividaId = await novaDivida(pessoaId);
+      const deOutro = await novaDivida(estranhoId);
+      const entrada = await linha(lote, 'PAGTO SALARIO');
+      const saida = await linha(lote, 'PIX QRS PADARIA SOL12/08');
+      await expect(registrarDecisao(db, pessoaId, saida.id, { motivo: 'divida', divida_id: dividaId })).rejects.toMatchObject({ status: 400 });
+      await expect(registrarDecisao(db, pessoaId, entrada.id, { motivo: 'divida', divida_id: deOutro })).rejects.toMatchObject({ status: 404 });
+      await expect(registrarDecisao(db, pessoaId, entrada.id, { motivo: 'divida', divida_id: 0 })).rejects.toMatchObject({ status: 400 });
+    });
+
+    it('a memória não repete o crédito de dívida sozinha na próxima importação', async () => {
+      const lote = await importar([SALARIO]);
+      const dividaId = await novaDivida(pessoaId);
+      await registrarDecisao(db, pessoaId, (await linha(lote, 'PAGTO SALARIO')).id, { motivo: 'divida', divida_id: dividaId });
+      const outroMes = await importar([SALARIO.replace('2026-08-05', '2026-08-06').replace('PAGTO SALARIO;PAGTO SALARIO', 'PAGTO SALARIO;PAGTO SALARIO')]);
+      const nova = (await revisar(outroMes))!.movimentos.find((m) => m.status === 'pendente');
+      const sugeriu = (nova?.sugestoes ?? []).some((x: any) => x.decisao === 'sem_lancamento' && x.motivo === 'divida');
+      expect(sugeriu).toBe(false);
+    });
+  });
 });
