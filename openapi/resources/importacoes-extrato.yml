@@ -969,6 +969,9 @@ schemas:
       antecipacao_id:
         type: integer
         description: Com motivo divida numa saída, no lugar de parcela, a quitação antecipada da dívida paga por esta linha (avisos se o valor difere).
+      entrada:
+        type: boolean
+        description: Com motivo divida numa saída, no lugar de parcela e antecipacao_id, a entrada de um parcelamento de fatura cobrada na fatura a vencer (não é parcela nem gasto novo; uma por dívida; só dívida do tipo fatura).
       nota:
         type: string
         nullable: true
@@ -1043,7 +1046,7 @@ schemas:
           outra_conta_tipo, outra_titular_nome, repasse, falta_outro_lado e
           valor_outra_linha — com sinal, nulo se só esta está ligada —,
           pendente_de_confirmacao, contestado, contestacao e quita_casa_nome) ou sem_lancamento (motivo e
-          nota; com motivo divida, também divida_id, divida_descricao e, na saída, divida_parcela). Sem `pagamento-de-acerto` ou `transferencia-entre-contas` em
+          nota; com motivo divida, também divida_id, divida_descricao e, na saída, divida_parcela e divida_entrada). Sem `pagamento-de-acerto` ou `transferencia-entre-contas` em
           X-App-Suporta, o acerto ou a transferência vem como sem_lancamento
           com motivo transferencia.
       transferencias_registradas:
