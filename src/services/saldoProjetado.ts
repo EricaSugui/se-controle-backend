@@ -3,7 +3,7 @@ import { podeConta } from './extrato/transferencia';
 import { adicionarMesesCompetencia, competenciaParaData, dataParaCompetencia, mesesEntre } from '../utils/competencia';
 import { hojeNoFuso } from '../utils/fuso';
 
-export type TipoEvento = 'receita' | 'receita_esperada' | 'parcela_debito' | 'fatura' | 'despesa_esperada' | 'pagamento_acerto' | 'transferencia' | 'repasse';
+export type TipoEvento = 'receita' | 'receita_esperada' | 'parcela_debito' | 'fatura' | 'despesa_esperada' | 'pagamento_acerto' | 'transferencia' | 'repasse' | 'parcela_divida' | 'quitacao_divida';
 
 export interface EventoProjecao {
   data: string;
@@ -132,6 +132,29 @@ export async function calcularSaldoProjetado(
       adicionarEvento(p.cartao_conta_id, {
         data: p.data, tipo: 'parcela_debito', descricao: p.descricao ?? `Parcela ${p.numero_parcela}`, valor: -p.valor,
       });
+    }
+
+    // - parcelas e quitações de empréstimo do banco debitadas da conta (entrega 4 das dívidas). O juro, quando já virou
+    //   despesa na conta (parcela paga ou quitação), já entra pelas parcelas de débito acima: aqui vai só o que falta.
+    const { rows: parcelasDeDivida } = await pool.query(
+      `SELECT d.cartao_conta_id, d.descricao, to_char(p.vencimento, 'YYYY-MM-DD') AS data,
+              CASE WHEN p.juros_compra_id IS NOT NULL THEN p.principal ELSE p.valor END AS valor
+         FROM divida_parcelas p JOIN dividas d ON d.id = p.divida_id
+        WHERE d.cartao_conta_id = ANY($1) AND p.encerrada_por_id IS NULL AND p.vencimento <= $2`,
+      [contaIds, ate]
+    );
+    for (const p of parcelasDeDivida) {
+      adicionarEvento(p.cartao_conta_id, { data: p.data, tipo: 'parcela_divida', descricao: `Parcela do empréstimo ${p.descricao}`, valor: -Number(p.valor) });
+    }
+    const { rows: quitacoes } = await pool.query(
+      `SELECT d.cartao_conta_id, d.descricao, to_char(a.data, 'YYYY-MM-DD') AS data,
+              CASE WHEN a.juros_compra_id IS NOT NULL THEN a.valor_pago - a.juros ELSE a.valor_pago END AS valor
+         FROM divida_antecipacoes a JOIN dividas d ON d.id = a.divida_id
+        WHERE d.cartao_conta_id = ANY($1) AND a.data <= $2`,
+      [contaIds, ate]
+    );
+    for (const q of quitacoes) {
+      adicionarEvento(q.cartao_conta_id, { data: q.data, tipo: 'quitacao_divida', descricao: `Quitação do empréstimo ${q.descricao}`, valor: -Number(q.valor) });
     }
 
     // ± pagamentos de acerto vistos no extrato (valor e data da linha da conta)
