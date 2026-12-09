@@ -177,6 +177,14 @@ descrever('compra paga por mais de um meio (banco real)', () => {
       expect(descricoes.rows).toEqual([{ descricao: 'Mercado do mês' }]);
     });
 
+    it('a forma de pagamento omitida na edição fica como estava', async () => {
+      const pix = (await um("SELECT id FROM formas_pagamento WHERE nome = 'PIX'", [])).id;
+      const r = await criarGrupo(cliente, ana, corpo({ meios: [{ cartao_conta_id: debito, valor: 60, forma_pagamento_id: pix }, { cartao_conta_id: cartao, valor: 40 }] }));
+      await editarGrupo(cliente, ana, r.grupo_id, edicao(r));
+      const formas = await mockDb.query('SELECT forma_pagamento_id FROM compras WHERE id = $1', [r.partes[0].id]);
+      expect(formas.rows[0].forma_pagamento_id).toBe(pix);
+    });
+
     it('um meio sem id é parte nova, e a que não vem na lista é cancelada', async () => {
       const r = await criarGrupo(cliente, ana, corpo());
       const outra = (await um(

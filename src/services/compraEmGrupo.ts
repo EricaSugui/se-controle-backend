@@ -179,7 +179,8 @@ export async function editarGrupo(client: PoolClient, pessoaId: number, grupoId:
       anteriores.set(id, rows[0]);
     }
     for (const { meio } of plano) {
-      contas.push(await contaDoMeio(client, pessoaId, comum.casa_id, meio, meio.id != null ? anteriores.get(meio.id) : undefined));
+      const anterior = meio.id != null ? anteriores.get(meio.id) : undefined;
+      contas.push(await contaDoMeio(client, pessoaId, comum.casa_id, anterior && meio.forma_pagamento_id === undefined ? { ...meio, forma_pagamento_id: anterior.forma_pagamento_id } : meio, anterior));
     }
     if (new Set(contas.map(String)).size !== contas.length) throw new ErroGrupo(400, 'Cada meio precisa ser uma conta ou cartão diferente');
 
@@ -192,11 +193,12 @@ export async function editarGrupo(client: PoolClient, pessoaId: number, grupoId:
       if (meio.id != null) {
         ({ rows: [compra] } = await client.query(
           `UPDATE compras
-              SET pessoa_id = $1, categoria_id = $2, descricao = $3, cartao_conta_id = $4, forma_pagamento_id = $5,
+              SET pessoa_id = $1, categoria_id = $2, descricao = $3, cartao_conta_id = $4,
+                  forma_pagamento_id = CASE WHEN $11::boolean THEN $5 ELSE forma_pagamento_id END,
                   data = $6, competencia = $7, total_parcelas = $8, acerto_eixo = $9
             WHERE id = $10 RETURNING *`,
           [comum.pessoa_id, comum.categoria_id, comum.descricao, contas[i], meio.forma_pagamento_id ?? null,
-            comum.data, comum.competencia, parcelas, comum.acerto_eixo, meio.id]
+            comum.data, comum.competencia, parcelas, comum.acerto_eixo, meio.id, meio.forma_pagamento_id !== undefined]
         ));
         await client.query('DELETE FROM parcelas WHERE compra_id = $1', [meio.id]);
       } else {
