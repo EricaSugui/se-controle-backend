@@ -3,6 +3,7 @@ import pool from '../db';
 import { autenticar } from '../middleware/auth';
 import { calcularAcerto } from '../services/acertoContas';
 import { ehNumeroValido } from '../utils/numero';
+import { ErroIdempotencia, executarIdempotente, lerChave } from '../services/idempotencia';
 
 const router = Router({ mergeParams: true });
 
@@ -42,6 +43,7 @@ router.post('/pagamentos', autenticar, async (req, res, next) => {
       return res.status(403).json({ erro: 'Você não participa desta casa' });
     }
 
+    lerChave(req);
     const { de_pessoa_id, para_pessoa_id, valor, data, observacao } = req.body;
 
     if (!de_pessoa_id || !para_pessoa_id || valor === undefined || !data) {
@@ -65,13 +67,17 @@ router.post('/pagamentos', autenticar, async (req, res, next) => {
       return res.status(400).json({ erro: 'de_pessoa_id e para_pessoa_id devem participar da casa' });
     }
 
-    const { rows } = await pool.query(
-      `INSERT INTO acerto_pagamentos (casa_id, de_pessoa_id, para_pessoa_id, valor, data, observacao, lancado_por_id)
-       VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
-      [casaId, de_pessoa_id, para_pessoa_id, valor, data, observacao ?? null, pessoaId]
-    );
-    res.status(201).json(rows[0]);
+    const r = await executarIdempotente(pool as any, req, pessoaId, async (client) => {
+      const { rows } = await client.query(
+        `INSERT INTO acerto_pagamentos (casa_id, de_pessoa_id, para_pessoa_id, valor, data, observacao, lancado_por_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *`,
+        [casaId, de_pessoa_id, para_pessoa_id, valor, data, observacao ?? null, pessoaId]
+      );
+      return { status: 201, corpo: rows[0] };
+    });
+    res.status(r.status).json(r.corpo);
   } catch (err) {
+    if (err instanceof ErroIdempotencia) return res.status(err.status).json({ erro: err.message });
     next(err);
   }
 });
