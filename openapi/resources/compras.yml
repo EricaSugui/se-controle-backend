@@ -452,6 +452,49 @@ paths:
           $ref: "../components/responses.yml#/responses/NaoAutenticado"
         "404":
           $ref: "../components/responses.yml#/responses/NaoEncontrado"
+    put:
+      tags: [Compras]
+      summary: Edita o conjunto de uma compra paga por mais de um meio
+      description: >
+        Os campos comuns valem para todas as partes; cada meio traz o `id` da despesa dele (meio sem `id` é
+        parte nova; parte que não vem na lista é cancelada). Valem as regras da criação (de 2 a 3 meios, contas
+        diferentes, soma fechando com o total). Uma parte já acertada, com estorno ou com parcelas canceladas
+        impede o conjunto inteiro (409, dizendo qual).
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: grupoId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: "#/schemas/CompraEmGrupoInput"
+                - type: object
+                  properties:
+                    meios:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          id: { type: integer, description: A despesa deste meio; omitido = parte nova }
+      responses:
+        "200":
+          description: O conjunto como ficou
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "409":
+          description: Uma parte já foi acertada, tem estorno ou parcelas canceladas
     delete:
       tags: [Compras]
       summary: Exclui todas as partes do conjunto
@@ -477,6 +520,39 @@ paths:
           $ref: "../components/responses.yml#/responses/NaoEncontrado"
         "409":
           description: Uma parte tem estorno ativo (exclua o estorno antes) ou já está cancelada
+
+  compras-grupos-id-fiscal:
+    put:
+      tags: [Compras]
+      summary: Decisão de dedutível para todas as partes do conjunto
+      description: Igual a PUT /compras/{compraId}/fiscal, aplicada a cada parte ativa, numa transação.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: grupoId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fiscal_status]
+              properties:
+                fiscal_status: { type: string, enum: [dedutivel, nao_dedutivel], nullable: true }
+                natureza_fiscal_id: { type: integer, nullable: true }
+                beneficiario_id: { type: integer, nullable: true }
+      responses:
+        "200":
+          description: Decisão gravada em todas as partes
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
 
   compras-id-substituir:
     post:

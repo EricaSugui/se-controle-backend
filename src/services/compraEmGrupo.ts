@@ -5,7 +5,8 @@ import { contaDaDespesa, ErroCarteira } from './carteira';
 import { criarParcelas, ErroValidacaoCompra, validarFormaPagamento } from './gravarCompra';
 import { erroContaDeOutraMoeda } from './moedaDaConta';
 import { cancelarCompra } from './relatorioAcerto';
-import { erroNosPagadores, gravarPagadores, lerPagadores } from './rateioDaCompra';
+import { descartarPagadoresDeFora, erroNosPagadores, gravarPagadores, lerPagadores } from './rateioDaCompra';
+import { temEstornoAtivo } from './estorno';
 import { ehCompetenciaValida } from '../utils/competencia';
 import { ehNumeroValido } from '../utils/numero';
 
@@ -38,8 +39,11 @@ type Meio = {
   parcelas?: number[];
 };
 
-export async function criarGrupo(client: PoolClient, pessoaId: number, corpo: any) {
-  const { casa_id, pessoa_id, categoria_id, descricao, data, competencia, acerto_eixo, total, meios } = corpo ?? {};
+type Plano = { meio: Meio & { id?: number }; parcelas: number; valores: number[] };
+
+/** Confere o corpo (campos comuns, total, meios e parcelas) e monta o plano de cada meio. */
+async function lerPlano(client: PoolClient, pessoaId: number, corpo: any) {
+  const { casa_id, pessoa_id, categoria_id, data, competencia, acerto_eixo, total, meios } = corpo ?? {};
   if (!casa_id || !pessoa_id || !categoria_id || !data || !competencia) {
     throw new ErroGrupo(400, 'casa_id, pessoa_id, categoria_id, data e competencia são obrigatórios');
   }
@@ -65,7 +69,7 @@ export async function criarGrupo(client: PoolClient, pessoaId: number, corpo: an
 
   // valores: cada meio fecha em centavos e a soma dos meios fecha com o total
   let somaDosMeios = 0;
-  const plano = (meios as Meio[]).map((meio, i) => {
+  const plano: Plano[] = (meios as Meio[]).map((meio, i) => {
     if (!ehNumeroValido(meio?.valor) || Number(meio.valor) <= 0) throw new ErroGrupo(400, `Meio ${i + 1}: valor deve ser maior que zero`);
     const parcelas = meio.total_parcelas ?? 1;
     if (!Number.isInteger(parcelas) || parcelas < 1) throw new ErroGrupo(400, `Meio ${i + 1}: total_parcelas inválido`);
@@ -88,44 +92,140 @@ export async function criarGrupo(client: PoolClient, pessoaId: number, corpo: an
   if (somaDosMeios !== emCentavos(Number(total))) {
     throw new ErroGrupo(400, 'A soma dos meios não fecha com o total da compra');
   }
+  return { comum: { casa_id, pessoa_id, categoria_id, descricao: corpo.descricao ?? null, data, competencia, acerto_eixo: acerto_eixo ?? null }, pagadores, plano, total: Number(total) };
+}
 
+/** A conta efetiva de um meio, com as mesmas validações de uma despesa. */
+async function contaDoMeio(client: PoolClient, pessoaId: number, casaId: number, meio: Meio, anterior?: { cartao_conta_id: number | null; forma_pagamento_id: number | null; lancado_por_id: number | null }) {
+  const contaPedida = meio.cartao_conta_id ?? null;
+  const erroAcesso = await erroSemAcessoAConta(client, pessoaId, contaPedida, [anterior?.cartao_conta_id]);
+  if (erroAcesso) throw new ErroValidacaoCompra(erroAcesso);
+  const conta = await contaDaDespesa(client, {
+    casaId: Number(casaId), formaPagamentoId: meio.forma_pagamento_id, contaId: contaPedida,
+    lancadorId: pessoaId, dinheiroDePessoaId: meio.dinheiro_de_pessoa_id, anterior,
+  });
+  await validarFormaPagamento(meio.forma_pagamento_id, conta);
+  const erroMoeda = await erroContaDeOutraMoeda(client, conta, casaId);
+  if (erroMoeda) throw new ErroValidacaoCompra(erroMoeda);
+  return conta;
+}
+
+const comoErroDeGrupo = (e: unknown) => (e instanceof ErroValidacaoCompra || e instanceof ErroCarteira ? new ErroGrupo(400, e.message) : e);
+
+export async function criarGrupo(client: PoolClient, pessoaId: number, corpo: any) {
+  const { comum, pagadores, plano, total } = await lerPlano(client, pessoaId, corpo);
   const grupoId = randomUUID();
   const contasUsadas = new Set<string>();
   const partes: any[] = [];
   try {
     for (const { meio, parcelas, valores } of plano) {
-      const contaPedida = meio.cartao_conta_id ?? null;
-      const erroAcesso = await erroSemAcessoAConta(client, pessoaId, contaPedida, []);
-      if (erroAcesso) throw new ErroValidacaoCompra(erroAcesso);
-      const conta = await contaDaDespesa(client, {
-        casaId: Number(casa_id), formaPagamentoId: meio.forma_pagamento_id, contaId: contaPedida,
-        lancadorId: pessoaId, dinheiroDePessoaId: meio.dinheiro_de_pessoa_id,
-      });
-      await validarFormaPagamento(meio.forma_pagamento_id, conta);
-      const erroMoeda = await erroContaDeOutraMoeda(client, conta, casa_id);
-      if (erroMoeda) throw new ErroValidacaoCompra(erroMoeda);
-      const chaveDaConta = String(conta);
-      if (contasUsadas.has(chaveDaConta)) throw new ErroGrupo(400, 'Cada meio precisa ser uma conta ou cartão diferente');
-      contasUsadas.add(chaveDaConta);
+      const conta = await contaDoMeio(client, pessoaId, comum.casa_id, meio);
+      if (contasUsadas.has(String(conta))) throw new ErroGrupo(400, 'Cada meio precisa ser uma conta ou cartão diferente');
+      contasUsadas.add(String(conta));
 
       const { rows } = await client.query(
         `INSERT INTO compras
            (casa_id, pessoa_id, lancado_por_id, categoria_id, descricao, cartao_conta_id, forma_pagamento_id,
             data, competencia, total_parcelas, acerto_eixo, grupo_id)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *`,
-        [casa_id, pessoa_id, pessoaId, categoria_id, descricao ?? null, conta, meio.forma_pagamento_id ?? null,
-          data, competencia, parcelas, acerto_eixo ?? null, grupoId]
+        [comum.casa_id, comum.pessoa_id, pessoaId, comum.categoria_id, comum.descricao, conta, meio.forma_pagamento_id ?? null,
+          comum.data, comum.competencia, parcelas, comum.acerto_eixo, grupoId]
       );
       const compra = rows[0];
-      const criadas = await criarParcelas(client, compra.id, data, conta, parcelas, valores);
+      const criadas = await criarParcelas(client, compra.id, comum.data, conta, parcelas, valores);
       if (pagadores !== 'manter' && pagadores.length > 0) await gravarPagadores(client, compra.id, pagadores);
       partes.push({ ...compra, valor_parcela: valores[0], parcelas: criadas });
     }
   } catch (e) {
-    if (e instanceof ErroValidacaoCompra || e instanceof ErroCarteira) throw new ErroGrupo(400, e.message);
-    throw e;
+    throw comoErroDeGrupo(e);
   }
-  return { grupo_id: grupoId, total: Number(total), partes };
+  return { grupo_id: grupoId, total, partes };
+}
+
+/**
+ * Edita o conjunto: campos comuns em todas as partes e cada meio pelo `id` da despesa; meio sem
+ * `id` é parte nova; parte que não vem na lista é cancelada. Uma parte que já entrou num acerto, tem
+ * estorno ou parcelas canceladas impede o conjunto inteiro (a resposta diz qual).
+ */
+export async function editarGrupo(client: PoolClient, pessoaId: number, grupoId: string, corpo: any) {
+  const atual = await lerGrupo(client, pessoaId, grupoId);
+  if (!atual) throw new ErroGrupo(404, 'Compra não encontrada');
+  if (atual.partes.some((p) => !p.pode_editar)) throw new ErroGrupo(403, 'Você não tem permissão para editar esta compra');
+  await client.query('SELECT id FROM compras WHERE grupo_id = $1 FOR UPDATE', [grupoId]);
+
+  for (const p of atual.partes) {
+    const nome = p.cartao_conta_nome ?? 'sem conta';
+    if (p.em_acerto) throw new ErroGrupo(409, `A parte paga em ${nome} já entrou num acerto confirmado: exclua a compra para gerar um estorno`);
+    if (await temEstornoAtivo(client, p.id)) throw new ErroGrupo(409, `A parte paga em ${nome} tem estorno: exclua o estorno antes de editar`);
+    const { rows } = await client.query('SELECT parcelas_canceladas_detalhe FROM compras WHERE id = $1', [p.id]);
+    if (rows[0]?.parcelas_canceladas_detalhe) throw new ErroGrupo(409, `A parte paga em ${nome} tem parcelas canceladas: desfaça o cancelamento antes de editar`);
+  }
+
+  const { comum, pagadores, plano, total } = await lerPlano(client, pessoaId, corpo);
+  if (Number(comum.casa_id) !== Number(atual.casa_id)) throw new ErroGrupo(400, 'A casa do conjunto não muda');
+  const idsAtuais = new Set(atual.partes.map((p) => p.id));
+  const idsDaLista = plano.map((p) => p.meio.id).filter((id): id is number => id != null);
+  if (idsDaLista.some((id) => !idsAtuais.has(id)) || new Set(idsDaLista).size !== idsDaLista.length) {
+    throw new ErroGrupo(400, 'meios traz uma despesa que não é parte deste conjunto');
+  }
+
+  const partes: any[] = [];
+  try {
+    // a conta de cada meio, antes de mexer em qualquer coisa
+    const contas: (number | null)[] = [];
+    const anteriores = new Map<number, any>();
+    for (const id of idsDaLista) {
+      const { rows } = await client.query('SELECT cartao_conta_id, forma_pagamento_id, lancado_por_id FROM compras WHERE id = $1', [id]);
+      anteriores.set(id, rows[0]);
+    }
+    for (const { meio } of plano) {
+      contas.push(await contaDoMeio(client, pessoaId, comum.casa_id, meio, meio.id != null ? anteriores.get(meio.id) : undefined));
+    }
+    if (new Set(contas.map(String)).size !== contas.length) throw new ErroGrupo(400, 'Cada meio precisa ser uma conta ou cartão diferente');
+
+    for (const p of atual.partes) {
+      if (!idsDaLista.includes(p.id)) await cancelarCompra(p.id, pessoaId, 'Meio removido do conjunto', client);
+    }
+    for (let i = 0; i < plano.length; i++) {
+      const { meio, parcelas, valores } = plano[i];
+      let compra: any;
+      if (meio.id != null) {
+        ({ rows: [compra] } = await client.query(
+          `UPDATE compras
+              SET pessoa_id = $1, categoria_id = $2, descricao = $3, cartao_conta_id = $4, forma_pagamento_id = $5,
+                  data = $6, competencia = $7, total_parcelas = $8, acerto_eixo = $9
+            WHERE id = $10 RETURNING *`,
+          [comum.pessoa_id, comum.categoria_id, comum.descricao, contas[i], meio.forma_pagamento_id ?? null,
+            comum.data, comum.competencia, parcelas, comum.acerto_eixo, meio.id]
+        ));
+        await client.query('DELETE FROM parcelas WHERE compra_id = $1', [meio.id]);
+      } else {
+        ({ rows: [compra] } = await client.query(
+          `INSERT INTO compras
+             (casa_id, pessoa_id, lancado_por_id, categoria_id, descricao, cartao_conta_id, forma_pagamento_id,
+              data, competencia, total_parcelas, acerto_eixo, grupo_id)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING *`,
+          [comum.casa_id, comum.pessoa_id, pessoaId, comum.categoria_id, comum.descricao, contas[i], meio.forma_pagamento_id ?? null,
+            comum.data, comum.competencia, parcelas, comum.acerto_eixo, grupoId]
+        ));
+      }
+      const criadas = await criarParcelas(client, compra.id, comum.data, contas[i], parcelas, valores);
+      if (pagadores === 'manter') {
+        // parte nova herda o rateio das que ficaram, para o conjunto seguir com a mesma divisão
+        if (meio.id == null && idsDaLista.length > 0) {
+          await client.query(
+            'INSERT INTO compra_pagadores (compra_id, pessoa_id, percentual) SELECT $1, pessoa_id, percentual FROM compra_pagadores WHERE compra_id = $2',
+            [compra.id, idsDaLista[0]]
+          );
+        }
+        await descartarPagadoresDeFora(client, compra.id, comum.casa_id);
+      } else await gravarPagadores(client, compra.id, pagadores);
+      partes.push({ ...compra, valor_parcela: valores[0], parcelas: criadas });
+    }
+  } catch (e) {
+    throw comoErroDeGrupo(e);
+  }
+  return { grupo_id: grupoId, total, partes };
 }
 
 /** O conjunto (só as partes ativas), para quem é da casa. Nulo se não existe ou não é da casa. */

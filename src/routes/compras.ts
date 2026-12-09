@@ -20,7 +20,8 @@ import { descartarPagadoresDeFora, erroNosPagadores, gravarPagadores, lerPagador
 import { erroSemAcessoAConta } from '../services/acessoLancamento';
 import { contaDaDespesa, ErroCarteira } from '../services/carteira';
 import { criarParcelas, ErroValidacaoCompra, validarFormaPagamento, validarVinculoDespesaFixa } from '../services/gravarCompra';
-import { cancelarGrupo, criarGrupo, ErroGrupo, lerGrupo } from '../services/compraEmGrupo';
+import { cancelarGrupo, criarGrupo, editarGrupo, ErroGrupo, lerGrupo } from '../services/compraEmGrupo';
+import { decidir as decidirFiscal, ErroFiscal } from '../services/fiscal/servico';
 import { ErroSubstituicao, substituirCompra } from '../services/substituirCompra';
 import { ErroIdempotencia, executarIdempotente, guardarResposta, lerChave, reservar, resumoDaRequisicao } from '../services/idempotencia';
 
@@ -174,6 +175,58 @@ router.get('/grupos/:grupoId', autenticar, async (req, res, next) => {
     res.json(grupo);
   } catch (err) {
     next(err);
+  }
+});
+
+router.put('/grupos/:grupoId', autenticar, async (req, res, next) => {
+  if (!UUID.test(req.params.grupoId)) return res.status(400).json({ erro: 'grupoId inválido' });
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const r = await editarGrupo(client, (req as any).usuario.id, req.params.grupoId, req.body);
+    await client.query('COMMIT');
+    res.json(r);
+  } catch (err) {
+    await client.query('ROLLBACK');
+    if (err instanceof ErroGrupo) return res.status(err.status).json({ erro: err.message });
+    next(err);
+  } finally {
+    client.release();
+  }
+});
+
+// A decisão de dedutível vale para todas as partes do conjunto (a rota por despesa segue valendo para uma só).
+router.put('/grupos/:grupoId/fiscal', autenticar, async (req, res, next) => {
+  if (!UUID.test(req.params.grupoId)) return res.status(400).json({ erro: 'grupoId inválido' });
+  const corpo = req.body ?? {};
+  if (!('fiscal_status' in corpo)) return res.status(400).json({ erro: 'fiscal_status é obrigatório (use null para voltar a "sem revisão")' });
+  const inteiroOuNulo = (v: unknown) => v === undefined || v === null || Number.isInteger(v);
+  if (!inteiroOuNulo(corpo.natureza_fiscal_id) || !inteiroOuNulo(corpo.beneficiario_id)) {
+    return res.status(400).json({ erro: 'natureza_fiscal_id e beneficiario_id devem ser números' });
+  }
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const pessoaId = (req as any).usuario.id;
+    const grupo = await lerGrupo(client, pessoaId, req.params.grupoId);
+    if (!grupo) {
+      await client.query('ROLLBACK');
+      return res.status(404).json({ erro: 'Compra não encontrada' });
+    }
+    const salvas = [];
+    for (const parte of grupo.partes) {
+      salvas.push(await decidirFiscal(client, pessoaId, parte.id, {
+        fiscal_status: corpo.fiscal_status, natureza_fiscal_id: corpo.natureza_fiscal_id, beneficiario_id: corpo.beneficiario_id,
+      }));
+    }
+    await client.query('COMMIT');
+    res.json({ grupo_id: req.params.grupoId, partes: salvas });
+  } catch (err) {
+    await client.query('ROLLBACK');
+    if (err instanceof ErroFiscal) return res.status(err.status).json({ erro: err.message });
+    next(err);
+  } finally {
+    client.release();
   }
 });
 

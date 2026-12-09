@@ -550,6 +550,11 @@ schemas:
             type: integer
             nullable: true
             description: Nulo = caixa de entrada.
+          de_outra_parte:
+            type: boolean
+            description: >
+              Só em GET /comprovantes?compra_id=: o arquivo está ligado a outra parte da mesma compra paga por mais
+              de um meio (aparece em todas as partes, mas o vínculo é um só).
           nome_original:
             type: string
             nullable: true

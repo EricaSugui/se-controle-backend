@@ -15,7 +15,8 @@ jest.mock('../db', () => {
   return { __esModule: true, default: { query, connect: async () => ({ query, release: () => undefined }) } };
 });
 
-import { cancelarGrupo, criarGrupo, dividirEmParcelas, ErroGrupo, lerGrupo } from './compraEmGrupo';
+import { cancelarGrupo, criarGrupo, dividirEmParcelas, editarGrupo, ErroGrupo, lerGrupo } from './compraEmGrupo';
+import { listar } from './comprovantes/servico';
 import { confirmarAcerto } from './relatorioAcerto';
 
 describe('dividirEmParcelas', () => {
@@ -154,5 +155,77 @@ descrever('compra paga por mais de um meio (banco real)', () => {
   it('não exclui o conjunto de quem não pode', async () => {
     const r = await criarGrupo(cliente, ana, corpo());
     await expect(cancelarGrupo(cliente, bia, r.grupo_id)).rejects.toMatchObject({ status: 403 });
+  });
+
+  describe('editar o conjunto', () => {
+    const edicao = (r: any, extra: Record<string, unknown> = {}) => ({
+      ...corpo(), descricao: 'Mercado do mês', total: 120,
+      meios: [{ id: r.partes[0].id, cartao_conta_id: debito, valor: 70 }, { id: r.partes[1].id, cartao_conta_id: cartao, valor: 50, total_parcelas: 2 }],
+      ...extra,
+    });
+
+    it('muda os campos comuns em todas as partes e o valor e as parcelas de cada meio', async () => {
+      const r = await criarGrupo(cliente, ana, corpo());
+      const depois = await editarGrupo(cliente, ana, r.grupo_id, edicao(r));
+      expect(depois.total).toBe(120);
+      const grupo = (await lerGrupo(cliente, ana, r.grupo_id))!;
+      expect(grupo.descricao).toBe('Mercado do mês');
+      expect(grupo.partes.map((p) => p.id)).toEqual(r.partes.map((p: any) => p.id));
+      expect(grupo.partes.map((p) => p.valor)).toEqual([70, 50]);
+      expect(grupo.partes[1].parcelas.map((p) => p.valor)).toEqual([25, 25]);
+      const descricoes = await mockDb.query('SELECT DISTINCT descricao FROM compras WHERE grupo_id = $1', [r.grupo_id]);
+      expect(descricoes.rows).toEqual([{ descricao: 'Mercado do mês' }]);
+    });
+
+    it('um meio sem id é parte nova, e a que não vem na lista é cancelada', async () => {
+      const r = await criarGrupo(cliente, ana, corpo());
+      const outra = (await um(
+        "INSERT INTO cartoes_contas (nome, tipo, titular_id, saldo_base, saldo_base_data) VALUES ('Outra', 'debito', $1, 10, '2026-06-30') RETURNING id", [ana]
+      )).id;
+      await editarGrupo(cliente, ana, r.grupo_id, edicao(r, {
+        total: 100,
+        meios: [{ id: r.partes[0].id, cartao_conta_id: debito, valor: 50 }, { cartao_conta_id: outra, valor: 50 }],
+      }));
+      const grupo = (await lerGrupo(cliente, ana, r.grupo_id))!;
+      expect(grupo.partes).toHaveLength(2);
+      expect(grupo.partes.map((p) => p.id)).not.toContain(r.partes[1].id);
+      expect(grupo.partes.map((p) => p.cartao_conta_id)).toEqual([debito, outra]);
+    });
+
+    it('uma parte já acertada impede o conjunto inteiro, e diz qual', async () => {
+      const r = await criarGrupo(cliente, ana, corpo());
+      await confirmarAcerto(casaId, ana, `teste-edicao-${Date.now()}`);
+      await expect(editarGrupo(cliente, ana, r.grupo_id, edicao(r))).rejects.toMatchObject({ status: 409, message: expect.stringContaining('já entrou num acerto') });
+    });
+
+    it('recusa soma errada, mesma conta, despesa de fora e quem não pode', async () => {
+      const r = await criarGrupo(cliente, ana, corpo());
+      await expect(editarGrupo(cliente, ana, r.grupo_id, edicao(r, { total: 999 }))).rejects.toMatchObject({ status: 400 });
+      await expect(editarGrupo(cliente, ana, r.grupo_id, edicao(r, {
+        meios: [{ id: r.partes[0].id, cartao_conta_id: debito, valor: 70 }, { id: r.partes[1].id, cartao_conta_id: debito, valor: 50 }],
+      }))).rejects.toMatchObject({ status: 400 });
+      await expect(editarGrupo(cliente, ana, r.grupo_id, edicao(r, {
+        meios: [{ id: 999999999, cartao_conta_id: debito, valor: 70 }, { id: r.partes[1].id, cartao_conta_id: cartao, valor: 50 }],
+      }))).rejects.toMatchObject({ status: 400 });
+      await expect(editarGrupo(cliente, bia, r.grupo_id, edicao(r))).rejects.toMatchObject({ status: 403 });
+    });
+  });
+
+  it('o comprovante ligado a uma parte aparece em todas, marcado como de outra parte', async () => {
+    const r = await criarGrupo(cliente, ana, corpo());
+    const [a, b] = r.partes;
+    await mockDb.query(
+      `INSERT INTO comprovantes (casa_id, compra_id, enviado_por_id, chave_arquivo, tipo_conteudo, tamanho_bytes, sha256)
+       VALUES ($1, $2, $3, 'teste/grupo', 'image/jpeg', 10, $4)`,
+      [casaId, a.id, ana, 'f'.repeat(64)]
+    );
+    const naA = await listar(cliente, ana, { casaId, compraId: a.id });
+    const naB = await listar(cliente, ana, { casaId, compraId: b.id });
+    expect(naA).toHaveLength(1);
+    expect((naA[0] as any).de_outra_parte).toBe(false);
+    expect(naB).toHaveLength(1);
+    expect((naB[0] as any).de_outra_parte).toBe(true);
+    // a lista de todos os comprovantes da casa conta o arquivo uma vez
+    expect(await listar(cliente, ana, { casaId })).toHaveLength(1);
   });
 });

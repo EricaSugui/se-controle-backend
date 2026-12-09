@@ -116,4 +116,24 @@ descrever('compra paga por dois meios, pelas rotas (banco real)', () => {
   it('id que não é UUID é 400', async () => {
     expect((await chamar('GET', '/compras/grupos/abc')).status).toBe(400);
   });
+
+  it('edita o conjunto pela rota e aplica a decisão fiscal a todas as partes', async () => {
+    const criada = await chamar('POST', '/compras/grupos', corpo, KEY(4));
+    const [a, b] = criada.corpo.partes;
+    const meios = corpo.meios as { cartao_conta_id: number }[];
+    const depois = await chamar('PUT', `/compras/grupos/${criada.corpo.grupo_id}`, {
+      ...corpo, descricao: 'Feira', total: 130,
+      meios: [{ id: a.id, cartao_conta_id: meios[0].cartao_conta_id, valor: 80 }, { id: b.id, cartao_conta_id: meios[1].cartao_conta_id, valor: 50, total_parcelas: 2 }],
+    });
+    expect(depois.status).toBe(200);
+    const lido = await chamar('GET', `/compras/grupos/${criada.corpo.grupo_id}`);
+    expect(lido.corpo).toMatchObject({ descricao: 'Feira', total: 130 });
+
+    const fiscal = await chamar('PUT', `/compras/grupos/${criada.corpo.grupo_id}/fiscal`, { fiscal_status: 'nao_dedutivel' });
+    expect(fiscal.status).toBe(200);
+    const marcas = await db.query('SELECT fiscal_status FROM compras WHERE grupo_id = $1', [criada.corpo.grupo_id]);
+    expect(marcas.rows.map((r) => r.fiscal_status)).toEqual(['nao_dedutivel', 'nao_dedutivel']);
+    expect((await chamar('PUT', `/compras/grupos/${criada.corpo.grupo_id}/fiscal`, {})).status).toBe(400);
+    expect((await chamar('PUT', '/compras/grupos/20000000-0000-4000-8000-0000000000ff', { ...corpo })).status).toBe(404);
+  });
 });
