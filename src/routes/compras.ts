@@ -19,7 +19,7 @@ import { comprasParaIdentificar, ErroDecisao } from '../services/extrato/revisao
 import { descartarPagadoresDeFora, erroNosPagadores, gravarPagadores, lerPagadores, pagadoresDaCompra } from '../services/rateioDaCompra';
 import { erroSemAcessoAConta } from '../services/acessoLancamento';
 import { contaDaDespesa, ErroCarteira } from '../services/carteira';
-import { ErroIdempotencia, guardarResposta, lerChave, reservar, resumoDaRequisicao } from '../services/idempotencia';
+import { ErroIdempotencia, executarIdempotente, guardarResposta, lerChave, reservar, resumoDaRequisicao } from '../services/idempotencia';
 
 const router = Router();
 function orNull<T>(value: T | undefined): T | null {
@@ -622,27 +622,19 @@ router.post('/:id/estornos', autenticar, async (req, res, next) => {
     return res.status(400).json({ erro: 'cartao_conta_id inválido' });
   }
   try {
-    const client = await pool.connect();
-    try {
-      await client.query('BEGIN');
+    lerChave(req);
+    const r = await executarIdempotente(pool as any, req, pessoaId, async (client) => {
       const { rows: original } = await client.query('SELECT cartao_conta_id FROM compras WHERE id = $1', [compraId]);
       const erroAcesso = await erroSemAcessoAConta(client, pessoaId, cartao_conta_id, [original[0]?.cartao_conta_id]);
-      if (erroAcesso) {
-        await client.query('ROLLBACK');
-        return res.status(400).json({ erro: erroAcesso });
-      }
+      if (erroAcesso) throw new ErroEstorno(400, erroAcesso);
       const estorno = await registrarEstorno(client, pessoaId, {
         compraId, centavos: Math.round(valor * 100), data, cartaoContaId: cartao_conta_id,
       });
-      await client.query('COMMIT');
-      res.status(201).json(estorno);
-    } catch (err) {
-      await client.query('ROLLBACK');
-      throw err;
-    } finally {
-      client.release();
-    }
+      return { status: 201, corpo: estorno };
+    });
+    res.status(r.status).json(r.corpo);
   } catch (err) {
+    if (err instanceof ErroIdempotencia) return res.status(err.status).json({ erro: err.message });
     if (err instanceof ErroEstorno) return res.status(err.status).json({ erro: err.message });
     next(err);
   }

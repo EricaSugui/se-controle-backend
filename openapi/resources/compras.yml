@@ -209,11 +209,14 @@ paths:
         `cartao_conta_id` é onde o dinheiro voltou; omitido, o da compra. Só
         quem lançou a compra ou administra a casa. A compra com estorno não pode
         ser editada nem excluída enquanto o estorno existir; o estorno não se
-        edita, exclui-se (DELETE /compras/{id}).
+        edita, exclui-se (DELETE /compras/{id}). Aceita o cabeçalho opcional
+        `Idempotency-Key` (reenvio devolve a mesma resposta; sem ele, dois
+        estornos parciais iguais são aceitos).
       security:
         - bearerAuth: []
       parameters:
         - $ref: "../components/parameters.yml#/parameters/Id"
+        - $ref: "../components/parameters.yml#/parameters/IdempotencyKeyOpcional"
       requestBody:
         required: true
         content:
@@ -248,6 +251,8 @@ paths:
           $ref: "../components/responses.yml#/responses/NaoEncontrado"
         "409":
           description: Passa do que resta da compra, ou a compra está cancelada
+        "422":
+          description: A Idempotency-Key já foi usada com outro conteúdo
 
   compras-id-cancelar-parcelas:
     post:

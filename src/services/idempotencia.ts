@@ -80,3 +80,38 @@ export async function guardarResposta(client: PoolClient, pessoaId: number, rese
     [pessoaId, reserva.chave, status, JSON.stringify(resposta)]
   );
 }
+
+export type Resultado = { status: number; corpo: unknown };
+
+/**
+ * Roda `fazer` numa transação e, se a requisição trouxe `Idempotency-Key`, grava
+ * a chave e a resposta na mesma transação; o reenvio devolve a resposta guardada
+ * sem executar de novo. Quem chama trata os erros do lançamento; aqui só
+ * `ErroIdempotencia` (400 chave inválida, 422 conteúdo diferente) nasce do auxiliar.
+ */
+export async function executarIdempotente(
+  pool: { connect: () => Promise<PoolClient> },
+  req: Pick<Request, 'header' | 'method' | 'baseUrl' | 'path' | 'body'>,
+  pessoaId: number,
+  fazer: (client: PoolClient) => Promise<Resultado>
+): Promise<Resultado> {
+  const chave = lerChave(req);
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const reserva = await reservar(client, pessoaId, chave, resumoDaRequisicao(req));
+    if (reserva.tipo === 'repetida') {
+      await client.query('ROLLBACK');
+      return { status: reserva.status, corpo: reserva.resposta };
+    }
+    const resultado = await fazer(client);
+    await guardarResposta(client, pessoaId, reserva, resultado.status, resultado.corpo);
+    await client.query('COMMIT');
+    return resultado;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}

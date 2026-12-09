@@ -155,4 +155,55 @@ descrever('idempotência dos lançamentos (banco real)', () => {
     await pedir('/compras', despesa(), KEY(8));
     expect((await pedir('/receitas', receita(), KEY(8))).status).toBe(422);
   });
+
+  // ── entrega 3: pagamento de acerto, saque/depósito e estorno ─────────────
+  const pagamento = (extra: Record<string, unknown> = {}) => ({ de_pessoa_id: bia, para_pessoa_id: ana, valor: 50, data: '2026-11-10', ...extra });
+  const contarPagamentos = async () => (await um('SELECT count(*)::int AS n FROM acerto_pagamentos WHERE casa_id = $1', [casa])).n;
+
+  it('pagamento de acerto: o reenvio devolve o mesmo e grava um só; outro valor é 422', async () => {
+    const caminho = `/casas/${casa}/acerto/pagamentos`;
+    const primeira = await pedir(caminho, pagamento(), KEY(10));
+    const segunda = await pedir(caminho, pagamento(), KEY(10));
+    expect(primeira.status).toBe(201);
+    expect(segunda.corpo).toEqual(primeira.corpo);
+    expect((await pedir(caminho, pagamento({ valor: 51 }), KEY(10))).status).toBe(422);
+    expect(await contarPagamentos()).toBe(1);
+    await pedir(caminho, pagamento());
+    await pedir(caminho, pagamento());
+    expect(await contarPagamentos()).toBe(3);
+  });
+
+  it('pagamento de acerto: pedido recusado não consome a chave', async () => {
+    const caminho = `/casas/${casa}/acerto/pagamentos`;
+    expect((await pedir(caminho, pagamento({ valor: -1 }), KEY(11))).status).toBe(400);
+    expect((await pedir(caminho, pagamento(), KEY(11))).status).toBe(201);
+    expect(await contarPagamentos()).toBe(1);
+  });
+
+  it('saque: o reenvio não registra duas vezes', async () => {
+    const { port } = servidor.address() as AddressInfo;
+    await fetch(`http://127.0.0.1:${port}/auth/me`); // cria a carteira
+    const carteira = (await um(`SELECT id FROM cartoes_contas WHERE titular_id = $1 AND tipo = 'dinheiro' AND moeda = 'BRL'`, [ana])).id;
+    const saque = { conta_origem_id: banco, conta_destino_id: carteira, valor: 30, data: '2026-11-10' };
+    const primeira = await pedir('/transferencias', saque, KEY(12));
+    const segunda = await pedir('/transferencias', saque, KEY(12));
+    expect(primeira.status).toBe(201);
+    expect(segunda.corpo).toEqual(primeira.corpo);
+    expect((await um('SELECT count(*)::int AS n FROM transferencias WHERE criada_por_id = $1', [ana])).n).toBe(1);
+    expect((await pedir('/transferencias', { ...saque, valor: 31 }, KEY(12))).status).toBe(422);
+  });
+
+  it('estorno: o reenvio não registra o valor duas vezes; sem chave, dois parciais iguais passam', async () => {
+    const compra = (await pedir('/compras', despesa({ total_parcelas: 1, valor_parcela: 100 }))).corpo;
+    const estorno = { valor: 5, data: '2026-11-12' };
+    const primeira = await pedir(`/compras/${compra.id}/estornos`, estorno, KEY(13));
+    const segunda = await pedir(`/compras/${compra.id}/estornos`, estorno, KEY(13));
+    expect(primeira.status).toBe(201);
+    expect(segunda.corpo).toEqual(primeira.corpo);
+    const estornos = async () => (await um('SELECT count(*)::int AS n FROM compras WHERE estorno_de_id = $1', [compra.id])).n;
+    expect(await estornos()).toBe(1);
+    await pedir(`/compras/${compra.id}/estornos`, estorno);
+    expect(await estornos()).toBe(2);
+  });
+
 });
