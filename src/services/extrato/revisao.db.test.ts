@@ -268,4 +268,80 @@ descrever('revisão do extrato (banco real)', () => {
       expect(sugeriu).toBe(false);
     });
   });
+
+  describe('parcela de dívida (entrega 2c)', () => {
+    const PARCELA = '2026-08-12;Débito;BANCO EMPRESTIMO;PARCELA EMPRESTIMO;CONTA_CORRENTE;-100,00;';
+    const PARCELA2 = '2026-08-20;Débito;BANCO EMPRESTIMO;PARCELA EMPRESTIMO 2;CONTA_CORRENTE;-100,00;';
+    const emprestimo = async (extra: { tipo?: string; conta?: number | null } = {}) => {
+      const tipo = extra.tipo ?? 'banco';
+      const conta = extra.conta === undefined ? contaId : extra.conta;
+      const id = (
+        await db.query(
+          `INSERT INTO dividas (pessoa_id, tipo, descricao, principal, parcelas, valor_parcela, primeiro_vencimento, cartao_conta_id)
+           VALUES ($1, $2, 'Empréstimo', 1000, 12, 100, '2999-01-05', $3) RETURNING id`,
+          [pessoaId, tipo, tipo === 'banco' ? conta : null]
+        )
+      ).rows[0].id as number;
+      for (let n = 1; n <= 12; n++) {
+        await db.query(`INSERT INTO divida_parcelas (divida_id, numero, vencimento, valor, principal, juros) VALUES ($1, $2, '2999-01-05', 100, 90, 10)`, [id, n]);
+      }
+      return id;
+    };
+    const estadoDaParcela = async (divida: number, n: number) =>
+      (await db.query('SELECT paga_manual FROM divida_parcelas WHERE divida_id = $1 AND numero = $2', [divida, n])).rows[0].paga_manual;
+
+    it('a saída vira a parcela da dívida: resolve a linha e marca a parcela como paga', async () => {
+      const lote = await importar([PARCELA]);
+      const divida = await emprestimo();
+      const l = await linha(lote, 'PARCELA EMPRESTIMO');
+      await registrarDecisao(db, pessoaId, l.id, { motivo: 'divida', divida_id: divida, parcela: 3 });
+      expect((await linha(lote, 'PARCELA EMPRESTIMO')).decisao).toMatchObject({ tipo: 'sem_lancamento', motivo: 'divida', divida_id: divida, divida_parcela: 3 });
+      expect(await estadoDaParcela(divida, 3)).toBe(true);
+      // o juro dela vira despesa, mesmo com o vencimento no futuro
+      expect((await db.query(`SELECT 1 FROM divida_parcelas WHERE divida_id = $1 AND numero = 3 AND juros_compra_id IS NOT NULL`, [divida])).rows).toHaveLength(1);
+    });
+
+    it('desfazer solta a parcela e a despesa de juros dela', async () => {
+      const lote = await importar([PARCELA]);
+      const divida = await emprestimo();
+      const l = await linha(lote, 'PARCELA EMPRESTIMO');
+      await registrarDecisao(db, pessoaId, l.id, { motivo: 'divida', divida_id: divida, parcela: 3 });
+      await desfazerDecisao(db, pessoaId, l.id);
+      expect(await estadoDaParcela(divida, 3)).toBeNull();
+      expect((await db.query('SELECT 1 FROM divida_parcelas WHERE divida_id = $1 AND juros_compra_id IS NOT NULL', [divida])).rows).toHaveLength(0);
+      expect((await linha(lote, 'PARCELA EMPRESTIMO')).status).toBe('pendente');
+    });
+
+    it('trocar a parcela solta a anterior; a mesma parcela não vai para duas linhas', async () => {
+      const lote = await importar([PARCELA, PARCELA2]);
+      const divida = await emprestimo();
+      const a = await linha(lote, 'PARCELA EMPRESTIMO');
+      const b = await linha(lote, 'PARCELA EMPRESTIMO 2');
+      await registrarDecisao(db, pessoaId, a.id, { motivo: 'divida', divida_id: divida, parcela: 1 });
+      await registrarDecisao(db, pessoaId, a.id, { motivo: 'divida', divida_id: divida, parcela: 2 });
+      expect(await estadoDaParcela(divida, 1)).toBeNull();
+      expect(await estadoDaParcela(divida, 2)).toBe(true);
+      await db.query('SAVEPOINT s');
+      await expect(registrarDecisao(db, pessoaId, b.id, { motivo: 'divida', divida_id: divida, parcela: 2 })).rejects.toMatchObject({ status: 409 });
+      await db.query('ROLLBACK TO SAVEPOINT s');
+    });
+
+    it('avisa se o valor é diferente e recusa consignado, outra conta e parcela inexistente', async () => {
+      const lote = await importar([PARCELA]);
+      const l = await linha(lote, 'PARCELA EMPRESTIMO');
+      const banco = await emprestimo();
+      await db.query('UPDATE divida_parcelas SET valor = 150 WHERE divida_id = $1 AND numero = 1', [banco]);
+      const r = await registrarDecisao(db, pessoaId, l.id, { motivo: 'divida', divida_id: banco, parcela: 1 });
+      expect(r.avisos.join(' ')).toMatch(/diferente do valor da parcela/);
+      await desfazerDecisao(db, pessoaId, l.id);
+
+      const folha = await emprestimo({ tipo: 'consignado' });
+      await expect(registrarDecisao(db, pessoaId, l.id, { motivo: 'divida', divida_id: folha, parcela: 1 })).rejects.toMatchObject({ status: 400 });
+      const outraConta = (await db.query(`INSERT INTO cartoes_contas (nome, tipo, titular_id) VALUES ('Outra', 'debito', $1) RETURNING id`, [pessoaId])).rows[0].id;
+      const deOutra = await emprestimo({ conta: outraConta });
+      await expect(registrarDecisao(db, pessoaId, l.id, { motivo: 'divida', divida_id: deOutra, parcela: 1 })).rejects.toMatchObject({ status: 400 });
+      await expect(registrarDecisao(db, pessoaId, l.id, { motivo: 'divida', divida_id: banco, parcela: 99 })).rejects.toMatchObject({ status: 404 });
+      await expect(registrarDecisao(db, pessoaId, l.id, { motivo: 'divida', divida_id: banco })).rejects.toMatchObject({ status: 400 });
+    });
+  });
 });

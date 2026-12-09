@@ -53,7 +53,7 @@ router.put('/:id/decisao', autenticar, async (req, res, next) => {
         : informados[0] === 'receita_id'
           ? { receita_id: corpo.receita_id }
           : corpo.motivo === 'divida'
-            ? { motivo: 'divida' as const, divida_id: corpo.divida_id, nota: corpo.nota }
+            ? { motivo: 'divida' as const, divida_id: corpo.divida_id, parcela: corpo.parcela ?? null, nota: corpo.nota }
             : { motivo: corpo.motivo, nota: corpo.nota };
 
     // transação: o vínculo e a confirmação do valor (compra em outra moeda)
