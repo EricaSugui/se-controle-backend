@@ -383,6 +383,51 @@ paths:
         "409":
           description: Passa do que resta da compra, ou o estorno não pode mudar de casa
 
+  compras-id-substituir:
+    post:
+      tags: [Compras]
+      summary: Substitui uma despesa já acertada por outra com o valor corrigido
+      description: >
+        Cancela a despesa antiga (o estorno entra no próximo acerto) e cria a nova
+        com os mesmos dados, mudando só o valor da parcela. O comprovante e as
+        etiquetas passam para a nova, que guarda `substitui_compra_id`. Só vale
+        para despesa já acertada (as demais se editam direto), em reais, e uma
+        despesa só é substituída uma vez. Aceita `Idempotency-Key`.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/Id"
+        - $ref: "../components/parameters.yml#/parameters/IdempotencyKeyOpcional"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [valor_parcela]
+              properties:
+                valor_parcela: { type: number, description: Novo valor de cada parcela }
+                motivo: { type: string }
+      responses:
+        "201":
+          description: Despesa nova
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/Compra"
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "409":
+          description: Ainda não acertada, já substituída, cancelada, com estorno, ou requisição igual em andamento
+        "422":
+          description: A Idempotency-Key já foi usada com outro conteúdo
+
   compras-id-parcelas:
     get:
       tags: [Compras]

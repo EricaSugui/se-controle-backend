@@ -351,11 +351,13 @@ export async function confirmarAcerto(
 export async function cancelarCompra(
     compraId: number,
     pessoaId: number,
-    motivo?: string
+    motivo?: string,
+    // transação de quem chama (Substituir): não abre, não fecha e não desfaz
+    clienteDeFora?: PoolClient
   ): Promise<{ estornada: boolean }> {
-    const client = await pool.connect();
+    const client = clienteDeFora ?? await pool.connect();
     try {
-      await client.query('BEGIN');
+      if (!clienteDeFora) await client.query('BEGIN');
       const { rows } = await client.query(
         `SELECT c.id, c.casa_id, c.status, c.data::text AS data, c.competencia,
                 COALESCE(SUM(parcela.valor), 0) AS valor,
@@ -381,7 +383,7 @@ export async function cancelarCompra(
 
       if (!compra.participou) {
         await client.query('DELETE FROM compras WHERE id = $1', [compraId]);
-        await client.query('COMMIT');
+        if (!clienteDeFora) await client.query('COMMIT');
         return { estornada: false };
       }
       if (!compra.desembolsado_por_id) {
@@ -472,13 +474,13 @@ export async function cancelarCompra(
             ajuste.para_nome_snapshot, ajuste.valor, ajuste.moeda, ajuste.data, ajuste.descricao]
         );
       }
-      await client.query('COMMIT');
+      if (!clienteDeFora) await client.query('COMMIT');
       return { estornada: true };
     } catch (error) {
-      await client.query('ROLLBACK');
+      if (!clienteDeFora) await client.query('ROLLBACK');
       throw error;
     } finally {
-      client.release();
+      if (!clienteDeFora) client.release();
     }
 }
 
