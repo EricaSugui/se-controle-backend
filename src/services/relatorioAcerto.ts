@@ -1,6 +1,6 @@
 import { PoolClient } from 'pg';
 import pool from '../db';
-import { calcularAcerto, AcertoContas } from './acertoContas';
+import { calcularAcerto, AcertoContas, idsForaDaConta } from './acertoContas';
 import { temEstornoAtivo } from './estorno';
 import { montarPeriodo, type Periodo } from './relatorioAcertoPeriodo';
 export { gerarCsvRelatorio, gerarPdfRelatorio } from './relatorioAcertoArquivo';
@@ -242,10 +242,11 @@ async function inserirSnapshot(
      JOIN pessoas pessoa ON pessoa.id = c.pessoa_id
      LEFT JOIN categorias categoria ON categoria.id = c.categoria_id
      LEFT JOIN parcelas p ON p.compra_id = c.id
-     WHERE c.casa_id = $1 AND c.status = 'ativa'
+     WHERE c.casa_id = $1 AND c.status = 'ativa' AND NOT (c.id = ANY($2::int[]))
      GROUP BY c.id, pessoa.nome, categoria.nome, casa.acerto_eixo
      ORDER BY c.data, c.id`,
-    [casaId]
+    // a despesa que ficou fora da conta não é gravada: segue editável e entra como nova quando corrigida
+    [casaId, idsForaDaConta(acerto)]
   );
   for (const despesa of despesas) {
     await client.query(
@@ -343,7 +344,7 @@ export async function cancelarCompra(
                 COALESCE(SUM(parcela.valor), 0) AS valor,
                 cc.titular_id AS desembolsado_por_id,
                 titular.nome AS desembolsado_por_nome,
-                EXISTS (SELECT 1 FROM acerto_despesas ad WHERE ad.origem_id = c.id) AS participou
+                EXISTS (SELECT 1 FROM acerto_despesas ad WHERE ad.origem_id = c.id AND ad.contada) AS participou
          FROM compras c
          LEFT JOIN parcelas parcela ON parcela.compra_id = c.id
          LEFT JOIN cartoes_contas cc ON cc.id = c.cartao_conta_id
@@ -558,7 +559,7 @@ async function acertoAnterior(casaId: number, acertoId: number) {
                   WHERE este.id = $2 AND a.casa_id = $1 AND (a.confirmado_em, a.id) < (este.confirmado_em, este.id)`;
   const [ultimo, despesas, pagamentos] = await Promise.all([
     pool.query(`${antes} ORDER BY a.confirmado_em DESC, a.id DESC LIMIT 1`, [casaId, acertoId]),
-    pool.query(`SELECT DISTINCT d.origem_id AS id FROM acerto_despesas d JOIN (${antes}) x ON x.id = d.acerto_id`, [casaId, acertoId]),
+    pool.query(`SELECT DISTINCT d.origem_id AS id FROM acerto_despesas d JOIN (${antes}) x ON x.id = d.acerto_id WHERE d.contada`, [casaId, acertoId]),
     pool.query(`SELECT DISTINCT t.origem_pagamento_id AS id FROM acerto_transferencias t JOIN (${antes}) x ON x.id = t.acerto_id`, [casaId, acertoId]),
   ]);
   const linha = ultimo.rows[0];

@@ -286,7 +286,7 @@ router.get('/:id', autenticar, async (req, res, next) => {
     const { rows } = await pool.query(
       `SELECT c.*, p.nome AS pessoa_nome, cat.nome AS categoria_nome, CASE WHEN cc.tipo = 'dinheiro' AND cc.titular_id <> $2 THEN 'Carteira de ' || (SELECT dono.nome FROM pessoas dono WHERE dono.id = cc.titular_id) ELSE cc.nome END AS cartao_conta_nome,
               ${VALOR_PARCELA_EXPR}, ${ESTORNADO_EXPR} AS estornado, ${PARCELAS_CANCELADAS_EXPR} AS parcelas_canceladas,
-              EXISTS (SELECT 1 FROM acerto_despesas a WHERE a.origem_id = c.id) AS em_acerto, ${podeEditarExpr(2)}
+              EXISTS (SELECT 1 FROM acerto_despesas a WHERE a.origem_id = c.id AND a.contada) AS em_acerto, ${podeEditarExpr(2)}
        ${FROM_BASE}
        WHERE c.id = $1
          AND c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $2)`,
@@ -460,7 +460,7 @@ router.put('/:id', autenticar, async (req, res, next) => {
     if (autorizacao === 'nao_encontrado') return res.status(404).json({ erro: 'Compra não encontrada' });
     if (autorizacao === 'sem_permissao') return res.status(403).json({ erro: 'Você não tem permissão para editar esta compra' });
     const { rows: acertoRows } = await pool.query(
-      'SELECT 1 FROM acerto_despesas WHERE origem_id = $1 LIMIT 1',
+      'SELECT 1 FROM acerto_despesas WHERE origem_id = $1 AND contada LIMIT 1',
       [req.params.id]
     );
     if (acertoRows.length > 0) {
