@@ -2,14 +2,14 @@
 // traz a conta corrente inteira, como estava na confirmação.
 
 import PDFDocument from 'pdfkit';
-import type { Periodo } from './relatorioAcertoPeriodo';
+import type { ParteDaDespesa, Periodo } from './relatorioAcertoPeriodo';
 
 export type ExportacaoRelatorio = {
   nome_casa: string;
   moeda: string;
   confirmado_em: Date | string;
   participantes: Array<{ nome: string; devido: number; desembolsado: number; saldo: number }>;
-  despesas: Array<{ descricao: string; valor: number; nome_pessoa: string; data?: string }>;
+  despesas: Array<{ descricao: string; valor: number; nome_pessoa: string; data?: string; pagou_nome?: string | null; partes?: ParteDaDespesa[] }>;
   transferencias: Array<{ de_nome?: string; para_nome?: string; valor: number; data?: string }>;
   /** Presente: o arquivo sai só com o período. */
   periodo?: Periodo;
@@ -30,9 +30,23 @@ export const tituloDoPeriodo = (p: Periodo) =>
 
 type Secao = { titulo: string; linhas: string[] };
 
+const percentual = (n: number) => `${String(n).replace('.', ',')}%`;
+
+/** "Ana 50% R$ 50,00; Bia 50% R$ 50,00" (vazio nos acertos antigos, sem partes). */
+export function textoDasPartes(partes: ParteDaDespesa[] | undefined, moeda: string): string {
+  return (partes ?? []).map((x) => `${x.nome} ${percentual(x.percentual)} ${dinheiro(x.valor, moeda)}`).join('; ');
+}
+
 function secoes(r: ExportacaoRelatorio): Secao[] {
   const v = (n: number) => dinheiro(n, r.moeda);
-  const despesa = (d: ExportacaoRelatorio['despesas'][number]) => [diaDe(d.data), d.descricao, d.nome_pessoa, v(d.valor)].filter(Boolean).join(' · ');
+  // sem quem pagou nem partes (acerto antigo), a linha é a de sempre; com eles, uma segunda linha
+  const despesa = (d: ExportacaoRelatorio['despesas'][number]) => {
+    if (!d.pagou_nome && !(d.partes?.length)) return [diaDe(d.data), d.descricao, d.nome_pessoa, v(d.valor)].filter(Boolean).join(' · ');
+    const detalhe = [`Lançada por ${d.nome_pessoa}`, d.pagou_nome ? `Pagou ${d.pagou_nome}` : null, d.partes?.length ? `Partes: ${textoDasPartes(d.partes, r.moeda)}` : null]
+      .filter(Boolean).join(' · ');
+    return `${[diaDe(d.data), d.descricao, v(d.valor)].filter(Boolean).join(' · ')}
+    ${detalhe}`;
+  };
   const pagamento = (t: ExportacaoRelatorio['transferencias'][number]) =>
     [diaDe(t.data), `${t.de_nome ?? ''} para ${t.para_nome ?? ''}`, v(t.valor)].filter(Boolean).join(' · ');
   const p = r.periodo;
@@ -71,13 +85,20 @@ function csvCampo(valor: unknown): string {
   return `"${texto.replace(/"/g, '""')}"`;
 }
 
+/** "Ana 50% 50.00; Bia 50% 50.00": valor com ponto e duas casas, como a coluna `valor`. */
+function textoDasPartesCsv(partes: ParteDaDespesa[] | undefined): string {
+  return (partes ?? []).map((x) => `${x.nome} ${x.percentual}% ${x.valor.toFixed(2)}`).join('; ');
+}
+
 export function gerarCsvRelatorio(r: ExportacaoRelatorio): string {
-  const linha = (tipo: string, c: { data?: string; pessoa?: string; descricao?: string; origem?: string; destino?: string; valor?: number }) => [
+  const linha = (tipo: string, c: { data?: string; pessoa?: string; descricao?: string; origem?: string; destino?: string; valor?: number; pagou?: string | null; partes?: ParteDaDespesa[] }) => [
     tipo, r.nome_casa, c.data ?? '', '', c.pessoa ?? '', c.descricao ?? '', c.origem ?? '', c.destino ?? '', r.moeda,
     c.valor === undefined ? '' : c.valor.toFixed(2), 'confirmado',
+    // despesa: quem lançou, quem pagou e a parte de cada um (valor e percentual)
+    c.pessoa !== undefined && tipo.startsWith('despesa') ? c.pessoa : '', c.pagou ?? '', textoDasPartesCsv(c.partes),
   ];
   const despesa = (tipo: string) => (d: ExportacaoRelatorio['despesas'][number]) =>
-    linha(tipo, { data: d.data, pessoa: d.nome_pessoa, descricao: d.descricao, valor: d.valor });
+    linha(tipo, { data: d.data, pessoa: d.nome_pessoa, descricao: d.descricao, valor: d.valor, pagou: d.pagou_nome, partes: d.partes });
   const transferencia = (tipo: string) => (t: ExportacaoRelatorio['transferencias'][number]) =>
     linha(tipo, { data: t.data, origem: t.de_nome, destino: t.para_nome, valor: t.valor });
   const p = r.periodo;
@@ -100,7 +121,7 @@ export function gerarCsvRelatorio(r: ExportacaoRelatorio): string {
         ...r.transferencias.map(transferencia('transferencia')),
       ];
   const linhas = [
-    ['tipo', 'casa', 'data', 'mes', 'pessoa', 'descricao', 'origem', 'destino', 'moeda', 'valor', 'status'],
+    ['tipo', 'casa', 'data', 'mes', 'pessoa', 'descricao', 'origem', 'destino', 'moeda', 'valor', 'status', 'lancada_por', 'pagou', 'partes'],
     linha('resumo', { data: new Date(r.confirmado_em).toISOString(), descricao: p ? tituloDoPeriodo(p) : 'Conta completa' }),
     ...corpo,
   ];

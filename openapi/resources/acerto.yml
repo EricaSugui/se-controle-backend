@@ -380,6 +380,29 @@ schemas:
       modo_acerto:
         type: string
         enum: [competencia, caixa]
+      pagou_pessoa_id:
+        type: integer
+        nullable: true
+        description: >
+          Quem pagou: o titular do cartão ou da conta na hora da confirmação.
+          Nulo nos acertos confirmados antes de 09/12/2026. `nome_pessoa` é
+          quem lançou a despesa.
+      pagou_nome:
+        type: string
+        nullable: true
+      partes:
+        type: array
+        description: >
+          A parte de cada pessoa na despesa (percentual já normalizado e valor,
+          sobre o valor total da despesa; a soma das partes é `valor`). Vazio
+          nos acertos confirmados antes de 09/12/2026.
+        items:
+          type: object
+          properties:
+            pessoa_id: { type: integer }
+            nome: { type: string }
+            percentual: { type: number }
+            valor: { type: number }
 
   AcertoRelatorioTransferencia:
     type: object

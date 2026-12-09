@@ -1,6 +1,6 @@
 import { PoolClient } from 'pg';
 import pool from '../db';
-import { calcularAcerto, AcertoContas, idsForaDaConta } from './acertoContas';
+import { calcularAcertoComDetalhes, AcertoContas, DetalheDaDespesa, idsForaDaConta } from './acertoContas';
 import { temEstornoAtivo } from './estorno';
 import { montarPeriodo, type Periodo } from './relatorioAcertoPeriodo';
 export { gerarCsvRelatorio, gerarPdfRelatorio } from './relatorioAcertoArquivo';
@@ -164,6 +164,11 @@ export type AcertoRelatorio = AcertoRelatorioResumo & {
     nome_pessoa: string;
     categoria_nome: string | null;
     modo_acerto: 'competencia' | 'caixa';
+    /** Quem pagou (titular do cartão ou da conta na confirmação); nulo nos acertos anteriores a 09/12/2026. */
+    pagou_pessoa_id?: number | null;
+    pagou_nome?: string | null;
+    /** A parte de cada pessoa; vazio nos acertos anteriores a 09/12/2026. */
+    partes?: Array<{ pessoa_id: number; nome: string; percentual: number; valor: number }>;
   }>;
   transferencias: Array<{
     de_pessoa_id: number;
@@ -193,6 +198,7 @@ async function inserirSnapshot(
   pessoaId: number,
   idempotencyKey: string,
   acerto: AcertoContas,
+  detalhes: Map<number, DetalheDaDespesa>,
   casa: { nome: string },
   confirmadoEm: Date
 ): Promise<number> {
@@ -249,14 +255,24 @@ async function inserirSnapshot(
     [casaId, idsForaDaConta(acerto)]
   );
   for (const despesa of despesas) {
-    await client.query(
+    const detalhe = detalhes.get(despesa.origem_id);
+    const { rows: gravada } = await client.query(
       `INSERT INTO acerto_despesas
         (acerto_id, origem_id, descricao_snapshot, data, competencia, valor,
-         pessoa_id, nome_pessoa_snapshot, categoria_nome_snapshot, modo_acerto)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+         pessoa_id, nome_pessoa_snapshot, categoria_nome_snapshot, modo_acerto,
+         pagou_pessoa_id, pagou_nome_snapshot)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
       [acertoId, despesa.origem_id, despesa.descricao, despesa.data, despesa.competencia,
-        despesa.valor, despesa.pessoa_id, despesa.nome_pessoa, despesa.categoria_nome, despesa.modo_acerto]
+        despesa.valor, despesa.pessoa_id, despesa.nome_pessoa, despesa.categoria_nome, despesa.modo_acerto,
+        detalhe?.pagou_pessoa_id ?? null, detalhe?.pagou_nome ?? null]
     );
+    for (const parte of detalhe?.partes ?? []) {
+      await client.query(
+        `INSERT INTO acerto_despesa_partes (acerto_despesa_id, pessoa_id, nome_snapshot, percentual, valor)
+         VALUES ($1, $2, $3, $4, $5)`,
+        [gravada[0].id, parte.pessoa_id, parte.nome, parte.percentual, parte.valor]
+      );
+    }
   }
 
   for (const pagamento of acerto.pagamentos) {
@@ -300,8 +316,9 @@ export async function confirmarAcerto(
   );
   if (existing.rows.length > 0) return obterAcerto(casaId, existing.rows[0].id);
 
-  const acerto = await calcularAcerto(casaId);
-  if (acerto === null) throw Object.assign(new Error('Casa não encontrada'), { status: 404 });
+  const calculado = await calcularAcertoComDetalhes(casaId);
+  if (calculado === null) throw Object.assign(new Error('Casa não encontrada'), { status: 404 });
+  const { acerto, detalhes } = calculado;
 
   const confirmadoEm = new Date();
   const client = await pool.connect();
@@ -310,7 +327,7 @@ export async function confirmarAcerto(
     await client.query('SAVEPOINT acerto_insert');
     let acertoId: number;
     try {
-      acertoId = await inserirSnapshot(client, casaId, pessoaId, idempotencyKey, acerto, casaRows[0], confirmadoEm);
+      acertoId = await inserirSnapshot(client, casaId, pessoaId, idempotencyKey, acerto, detalhes, casaRows[0], confirmadoEm);
     } catch (error) {
       if ((error as { code?: string }).code !== '23505') throw error;
       await client.query('ROLLBACK TO SAVEPOINT acerto_insert');
@@ -531,9 +548,10 @@ async function lerFotografia(acertoId: number) {
       [acertoId]
     ),
     pool.query(
-      `SELECT origem_id, descricao_snapshot AS descricao, data::text AS data, competencia,
+      `SELECT id, origem_id, descricao_snapshot AS descricao, data::text AS data, competencia,
               valor, pessoa_id, nome_pessoa_snapshot AS nome_pessoa,
-              categoria_nome_snapshot AS categoria_nome, modo_acerto
+              categoria_nome_snapshot AS categoria_nome, modo_acerto,
+              pagou_pessoa_id, pagou_nome_snapshot AS pagou_nome
        FROM acerto_despesas WHERE acerto_id = $1 ORDER BY data, id`,
       [acertoId]
     ),
@@ -544,11 +562,22 @@ async function lerFotografia(acertoId: number) {
       [acertoId]
     ),
   ]);
+  const { rows: partesRows } = await pool.query(
+    `SELECT p.acerto_despesa_id, p.pessoa_id, p.nome_snapshot AS nome, p.percentual, p.valor
+       FROM acerto_despesa_partes p JOIN acerto_despesas d ON d.id = p.acerto_despesa_id
+      WHERE d.acerto_id = $1 ORDER BY p.id`,
+    [acertoId]
+  );
+  const partesDa = new Map<number, Array<{ pessoa_id: number; nome: string; percentual: number; valor: number }>>();
+  for (const r of partesRows) {
+    if (!partesDa.has(r.acerto_despesa_id)) partesDa.set(r.acerto_despesa_id, []);
+    partesDa.get(r.acerto_despesa_id)!.push({ pessoa_id: r.pessoa_id, nome: r.nome, percentual: Number(r.percentual), valor: Number(r.valor) });
+  }
   const numeros = (row: any, campos: string[]) => ({ ...row, ...Object.fromEntries(campos.map((c) => [c, Number(row[c])])) });
   return {
     participantes: participantes.rows.map((r) => numeros(r, ['devido', 'desembolsado', 'pagamentos_enviados', 'pagamentos_recebidos', 'saldo'])),
     meses: meses.rows.map((r) => numeros(r, ['devido', 'desembolsado', 'acerto'])),
-    despesas: despesas.rows.map((r) => numeros(r, ['valor'])),
+    despesas: despesas.rows.map(({ id, ...r }) => ({ ...numeros(r, ['valor']), partes: partesDa.get(id) ?? [] })),
     transferencias: transferencias.rows.map((r) => numeros(r, ['valor'])),
   };
 }

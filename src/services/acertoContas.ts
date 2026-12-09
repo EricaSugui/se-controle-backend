@@ -159,7 +159,24 @@ function centavosParaReais(cents: number): number {
   return Math.round(cents) / 100;
 }
 
+/** Quem pagou uma despesa contada e quanto coube a cada pessoa (sobre o valor total da despesa). */
+export interface DetalheDaDespesa {
+  compra_id: number;
+  pagou_pessoa_id: number;
+  pagou_nome: string;
+  partes: Array<{ pessoa_id: number; nome: string; percentual: number; valor: number }>;
+}
+
 export async function calcularAcerto(casaId: number): Promise<AcertoContas | null> {
+  return (await calcularAcertoComDetalhes(casaId))?.acerto ?? null;
+}
+
+/**
+ * O acerto e, por despesa contada, quem pagou e a parte de cada pessoa. A parte
+ * é sobre o valor TOTAL da despesa (no eixo caixa o saldo é por parcela, mas o
+ * relatório mostra a despesa inteira); a soma das partes é o valor da despesa.
+ */
+export async function calcularAcertoComDetalhes(casaId: number): Promise<{ acerto: AcertoContas; detalhes: Map<number, DetalheDaDespesa> } | null> {
   const { rows: casaRows } = await pool.query('SELECT id, acerto_eixo, usa_custeio FROM casas WHERE id = $1', [casaId]);
   if (casaRows.length === 0) return null;
   const eixoCasa: EixoAcerto = casaRows[0].acerto_eixo;
@@ -268,6 +285,7 @@ export async function calcularAcerto(casaId: number): Promise<AcertoContas | nul
   const despesasDoAviso = (compra: any, motivo: MotivoDespesaDoAviso): DespesaDoAviso => ({
     compra_id: compra.id, data: compra.data, descricao: compra.descricao, valor: Number(compra.valor_total), motivo,
   });
+  const brutosPorCompra = new Map<number, { pagouId: number; shares: Share[]; totalCents: number }>();
   const listaSemMeio: DespesaDoAviso[] = [];
   const listaSemCombinado: DespesaDoAviso[] = [];
   const listaRateio: DespesaDoAviso[] = [];
@@ -303,6 +321,7 @@ export async function calcularAcerto(casaId: number): Promise<AcertoContas | nul
       } else combinadoNaoSoma100.add(compra.competencia);
     }
 
+    brutosPorCompra.set(compra.id, { pagouId: compra.titular_id, shares: resolvido.shares, totalCents: Math.round(Number(compra.valor_total) * 100) });
     const eixoEfetivo: EixoAcerto = compra.acerto_eixo ?? eixoCasa;
     const porcoes: { mes: string; valorCents: number }[] = eixoEfetivo === 'caixa'
       ? (parcelasPorCompra.get(compra.id) ?? []).map((p) => ({
@@ -421,7 +440,24 @@ export async function calcularAcerto(casaId: number): Promise<AcertoContas | nul
     });
   }
 
-  return {
+  const detalhes = new Map<number, DetalheDaDespesa>();
+  for (const [compraId, b] of brutosPorCompra) {
+    const percentuais = new Map<number, number>();
+    for (const sh of b.shares) percentuais.set(sh.pessoaId, (percentuais.get(sh.pessoaId) ?? 0) + sh.percentual);
+    detalhes.set(compraId, {
+      compra_id: compraId,
+      pagou_pessoa_id: b.pagouId,
+      pagou_nome: nomes.get(b.pagouId) ?? `Pessoa ${b.pagouId}`,
+      partes: [...ratear(b.totalCents, b.shares)].map(([pessoaId, cents]) => ({
+        pessoa_id: pessoaId,
+        nome: nomes.get(pessoaId) ?? `Pessoa ${pessoaId}`,
+        percentual: Math.round((percentuais.get(pessoaId) ?? 0) * 10000) / 10000,
+        valor: centavosParaReais(cents),
+      })),
+    });
+  }
+
+  const acerto: AcertoContas = {
     casa_id: casaId,
     acerto_eixo: eixoCasa,
     saldos,
@@ -434,4 +470,5 @@ export async function calcularAcerto(casaId: number): Promise<AcertoContas | nul
     despesas_canceladas: canceladas.map((c: any) => ({ ...c, valor: Number(c.valor) })),
     avisos,
   };
+  return { acerto, detalhes };
 }
