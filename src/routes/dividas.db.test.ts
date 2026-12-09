@@ -394,6 +394,15 @@ descrever('dívidas (banco real)', () => {
       expect(r.corpo).toMatchObject({ fatura_id: f, fatura_mes_referencia: 'NOV-26' });
     });
 
+    it('guarda a entrada e a data dela; recusa entrada sem data, zerada ou fora do parcelamento de fatura', async () => {
+      const c = await cartao(ana);
+      const r = await pedir('POST', '/dividas', parcelamento({ cartao_conta_id: c, entrada: 129.54, entrada_data: '2020-01-02' }));
+      expect(r.corpo).toMatchObject({ entrada: 129.54, entrada_data: '2020-01-02' });
+      expect((await pedir('POST', '/dividas', parcelamento({ cartao_conta_id: c, entrada: 100 }))).status).toBe(400);
+      expect((await pedir('POST', '/dividas', parcelamento({ cartao_conta_id: c, entrada: 0, entrada_data: '2020-01-02' }))).status).toBe(400);
+      expect((await pedir('POST', '/dividas', consignado({ entrada: 100, entrada_data: '2020-01-02' }))).status).toBe(400);
+    });
+
     it('recusa conta de débito, cartão de outra pessoa, cartão sem fechamento, fatura de outro cartão e casa', async () => {
       const debito = (await db.query(`INSERT INTO cartoes_contas (nome, tipo, titular_id) VALUES ('Conta', 'debito', $1) RETURNING id`, [ana])).rows[0].id;
       const deBia = await cartao(bia);

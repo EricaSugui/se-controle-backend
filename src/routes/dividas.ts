@@ -16,10 +16,15 @@ const router = Router();
 const DATA = /^\d{4}-\d{2}-\d{2}$/;
 
 function lerEntrada(corpo: any) {
-  const { descricao, tipo, principal, parcelas, valor_parcela, primeiro_vencimento, cartao_conta_id, casa_id, fatura_id } = corpo ?? {};
+  const { descricao, tipo, principal, parcelas, valor_parcela, primeiro_vencimento, cartao_conta_id, casa_id, fatura_id, entrada, entrada_data } = corpo ?? {};
   if (!ehNumeroValido(principal) || !ehNumeroValido(valor_parcela)) throw new ErroDivida('principal e valor_parcela devem ser números');
   if (typeof primeiro_vencimento !== 'string' || !DATA.test(primeiro_vencimento)) throw new ErroDivida('primeiro_vencimento deve ser YYYY-MM-DD');
+  const temEntrada = entrada !== undefined && entrada !== null;
+  if (temEntrada && (!ehNumeroValido(entrada) || entrada <= 0)) throw new ErroDivida('entrada deve ser um número maior que zero');
+  if (temEntrada && (typeof entrada_data !== 'string' || !DATA.test(entrada_data))) throw new ErroDivida('Informe entrada_data (YYYY-MM-DD) com a entrada');
   return {
+    entrada: temEntrada ? (entrada as number) : null,
+    entrada_data: temEntrada ? (entrada_data as string) : null,
     descricao: typeof descricao === 'string' ? descricao.trim() : '',
     tipo: tipo ?? 'consignado',
     principal,
@@ -95,6 +100,8 @@ function resumir(d: any, ps: any[], ants: any[], faturaMes: string | null = null
     casa_id: d.casa_id ?? null,
     fatura_id: d.fatura_id ?? null,
     fatura_mes_referencia: faturaMes,
+    entrada: d.entrada === null || d.entrada === undefined ? null : nota(d.entrada),
+    entrada_data: d.entrada_data ? (typeof d.entrada_data === 'string' ? d.entrada_data : d.entrada_data.toISOString().slice(0, 10)) : null,
     principal: nota(d.principal),
     quantidade_parcelas: d.parcelas,
     valor_parcela: nota(d.valor_parcela),
@@ -207,6 +214,7 @@ router.post('/', autenticar, async (req, res, next) => {
       }
       if (e.casa_id !== null) return res.status(400).json({ erro: 'Só o empréstimo do banco pode ter os juros numa casa' });
     } else {
+      if (e.entrada !== null) return res.status(400).json({ erro: 'Só o parcelamento de fatura tem entrada' });
       e.cartao_conta_id = null;
       if (e.casa_id !== null) return res.status(400).json({ erro: 'Só o empréstimo do banco pode ter os juros numa casa' });
     }
@@ -214,9 +222,9 @@ router.post('/', autenticar, async (req, res, next) => {
 
     const r = await executarIdempotente(pool as any, req, usuario.id, async (client) => {
       const { rows } = await client.query(
-        `INSERT INTO dividas (pessoa_id, tipo, descricao, principal, parcelas, valor_parcela, primeiro_vencimento, cartao_conta_id, casa_id, fatura_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
-        [usuario.id, e.tipo, e.descricao, e.principal, e.parcelas, e.valor_parcela, e.primeiro_vencimento, e.cartao_conta_id, e.casa_id, e.tipo === 'fatura' ? e.fatura_id : null]
+        `INSERT INTO dividas (pessoa_id, tipo, descricao, principal, parcelas, valor_parcela, primeiro_vencimento, cartao_conta_id, casa_id, fatura_id, entrada, entrada_data)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id`,
+        [usuario.id, e.tipo, e.descricao, e.principal, e.parcelas, e.valor_parcela, e.primeiro_vencimento, e.cartao_conta_id, e.casa_id, e.tipo === 'fatura' ? e.fatura_id : null, e.entrada, e.entrada_data]
       );
       for (const p of ps) {
         await client.query(

@@ -12,6 +12,7 @@ paths:
         com conta destino; parcelas de débito direto da conta; faturas a
         vencer de cartões cuja fatura desagua na conta (conta_debito_id);
         despesas fixas esperadas cujo meio padrão resolve para a conta.
+        Parcelamento de fatura: a fatura parcelada sai pelo que não foi parcelado, e as parcelas e a entrada (eventos parcela_divida) entram nas faturas do cartão.
         Dinheiro físico fica fora por construção (sem conta). Conta sem
         saldo_base entra com flag sem_saldo_base e projeta só os fluxos.
         "Hoje" e o default de `ate` usam o fuso horário do usuário.

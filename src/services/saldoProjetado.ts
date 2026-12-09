@@ -2,6 +2,7 @@ import pool from '../db';
 import { podeConta } from './extrato/transferencia';
 import { adicionarMesesCompetencia, competenciaParaData, dataParaCompetencia, mesesEntre } from '../utils/competencia';
 import { hojeNoFuso } from '../utils/fuso';
+import { calcularDatasFatura, calcularMesReferenciaFatura } from '../utils/fatura';
 
 export type TipoEvento = 'receita' | 'receita_esperada' | 'parcela_debito' | 'fatura' | 'despesa_esperada' | 'pagamento_acerto' | 'transferencia' | 'repasse' | 'parcela_divida' | 'quitacao_divida';
 
@@ -157,6 +158,34 @@ export async function calcularSaldoProjetado(
       adicionarEvento(q.cartao_conta_id, { data: q.data, tipo: 'quitacao_divida', descricao: `Quitação do empréstimo ${q.descricao}`, valor: -Number(q.valor) });
     }
 
+    // - parcelamento de fatura: as parcelas (e a entrada) entram nas faturas do cartão e saem da conta no vencimento delas.
+    //   O juro, quando já virou despesa no cartão, já está na fatura: aqui vai só o principal. A fatura parcelada, se foi
+    //   escolhida, sai pelo valor parcelado (mais a entrada) na leitura das faturas abaixo.
+    const { rows: parcelasDeFatura } = await pool.query(
+      `SELECT cc.conta_debito_id AS conta_id, cc.dia_fechamento, cc.dia_vencimento, d.descricao, to_char(p.vencimento, 'YYYY-MM-DD') AS data,
+              CASE WHEN p.juros_compra_id IS NOT NULL THEN p.principal ELSE p.valor END AS valor
+         FROM divida_parcelas p JOIN dividas d ON d.id = p.divida_id JOIN cartoes_contas cc ON cc.id = d.cartao_conta_id
+        WHERE d.tipo = 'fatura' AND cc.conta_debito_id = ANY($1) AND p.encerrada_por_id IS NULL`,
+      [contaIds]
+    );
+    const entradasDeFatura = await pool.query(
+      `SELECT cc.conta_debito_id AS conta_id, cc.dia_fechamento, cc.dia_vencimento, d.descricao,
+              to_char(COALESCE(mb.data_lancamento, d.entrada_data), 'YYYY-MM-DD') AS data, COALESCE(d.entrada, abs(mb.valor)) AS valor
+         FROM dividas d JOIN cartoes_contas cc ON cc.id = d.cartao_conta_id
+         LEFT JOIN movimentos_bancarios mb ON mb.divida_id = d.id AND mb.divida_entrada
+        WHERE d.tipo = 'fatura' AND cc.conta_debito_id = ANY($1) AND COALESCE(d.entrada, abs(mb.valor)) IS NOT NULL`,
+      [contaIds]
+    );
+    function adicionarNaFatura(f: { conta_id: number; dia_fechamento: number; dia_vencimento: number; data: string }, descricao: string, valor: number) {
+      try {
+        const mes = calcularMesReferenciaFatura(f.data, f.dia_fechamento, f.dia_vencimento);
+        const { data_vencimento } = calcularDatasFatura(mes, f.dia_fechamento, f.dia_vencimento);
+        adicionarEvento(f.conta_id, { data: data_vencimento, tipo: 'parcela_divida', descricao, valor: -valor });
+      } catch { /* cartão com datas inválidas: fora da projeção */ }
+    }
+    for (const p of parcelasDeFatura) adicionarNaFatura(p, `Parcelamento de fatura ${p.descricao}`, Number(p.valor));
+    for (const e of entradasDeFatura.rows) adicionarNaFatura(e, `Entrada do parcelamento ${e.descricao}`, Number(e.valor));
+
     // ± pagamentos de acerto vistos no extrato (valor e data da linha da conta)
     const { rows: acertos } = await pool.query(
       `SELECT cartao_conta_id, data_lancamento::text AS data, valor
@@ -199,7 +228,8 @@ export async function calcularSaldoProjetado(
     // - faturas a vencer de cartões cuja fatura desagua na conta
     const { rows: faturas } = await pool.query(
       `SELECT cc.conta_debito_id AS conta_id, f.data_vencimento::text AS data,
-              cc.nome AS cartao_nome, f.mes_referencia, COALESCE(SUM(p.valor), 0) AS valor
+              cc.nome AS cartao_nome, f.mes_referencia, COALESCE(SUM(p.valor), 0) AS valor,
+              COALESCE((SELECT SUM(d.principal + COALESCE(d.entrada, 0)) FROM dividas d WHERE d.fatura_id = f.id AND d.tipo = 'fatura'), 0) AS parcelado
        FROM faturas f
        JOIN cartoes_contas cc ON cc.id = f.cartao_conta_id
        LEFT JOIN parcelas_com_caixa p ON p.fatura_id = f.id
@@ -208,9 +238,11 @@ export async function calcularSaldoProjetado(
       [contaIds, ate]
     );
     for (const f of faturas) {
-      if (f.valor === 0) continue;
+      // a fatura parcelada sai só pelo que não foi parcelado
+      const valor = Math.max(0, Math.round((Number(f.valor) - Number(f.parcelado)) * 100) / 100);
+      if (valor === 0) continue;
       adicionarEvento(f.conta_id, {
-        data: f.data, tipo: 'fatura', descricao: `Fatura ${f.cartao_nome} (${f.mes_referencia})`, valor: -f.valor,
+        data: f.data, tipo: 'fatura', descricao: `Fatura ${f.cartao_nome} (${f.mes_referencia})`, valor: -valor,
       });
     }
 

@@ -98,4 +98,69 @@ descrever('projeção com empréstimo do banco (banco real)', () => {
     expect(c.eventos.filter((e) => e.tipo === 'parcela_divida').map((e) => e.data)).toEqual(['2999-02-05']);
     expect(c.eventos.find((e) => e.tipo === 'quitacao_divida')).toMatchObject({ data: '2999-02-20', valor: -800 });
   });
+  describe('parcelamento de fatura', () => {
+    // cartão que fecha no dia 20 e vence no 28 do mesmo mês, pago pela conta
+    beforeEach(() => db.query("UPDATE cartoes_contas SET saldo_base_data = '2049-12-01' WHERE id = $1", [conta]));
+    const cartaoComFatura = async () => {
+      const cartao = (
+        await db.query(
+          `INSERT INTO cartoes_contas (nome, tipo, titular_id, dia_fechamento, dia_vencimento, conta_debito_id) VALUES ('Cartão Ana', 'credito', $1, 20, 28, $2) RETURNING id`,
+          [ana, conta]
+        )
+      ).rows[0].id as number;
+      const fatura = (
+        await db.query(
+          `INSERT INTO faturas (cartao_conta_id, mes_referencia, data_fechamento, data_vencimento) VALUES ($1, 'JAN-50', '2050-01-20', '2050-01-28') RETURNING id`,
+          [cartao]
+        )
+      ).rows[0].id as number;
+      const casa = (await db.query(`INSERT INTO casas (nome, moeda) VALUES ('Casa Ana', 'BRL') RETURNING id`)).rows[0].id;
+      const compra = (
+        await db.query(
+          `INSERT INTO compras (casa_id, pessoa_id, lancado_por_id, categoria_id, data, competencia, total_parcelas, cartao_conta_id, descricao)
+           VALUES ($1, $2, $2, (SELECT id FROM categorias LIMIT 1), '2050-01-10', 'JAN-50', 1, $3, 'Compras') RETURNING id`,
+          [casa, ana, cartao]
+        )
+      ).rows[0].id;
+      await db.query(`INSERT INTO parcelas (compra_id, numero_parcela, valor, fatura_id) VALUES ($1, 1, 1000, $2)`, [compra, fatura]);
+      return { cartao, fatura };
+    };
+
+    it('as parcelas entram na fatura do mês, a entrada na fatura a vencer e a fatura parcelada sai pelo que não foi parcelado', async () => {
+      const { cartao, fatura } = await cartaoComFatura();
+      const id = (
+        await db.query(
+          `INSERT INTO dividas (pessoa_id, tipo, descricao, principal, parcelas, valor_parcela, primeiro_vencimento, cartao_conta_id, fatura_id, entrada, entrada_data)
+           VALUES ($1, 'fatura', 'Parcelamento', 900, 2, 480, '2050-02-05', $2, $3, 100, '2050-01-10') RETURNING id`,
+          [ana, cartao, fatura]
+        )
+      ).rows[0].id as number;
+      for (let n = 1; n <= 2; n++) {
+        await db.query(
+          `INSERT INTO divida_parcelas (divida_id, numero, vencimento, valor, principal, juros) VALUES ($1, $2, ($3::date + ($2 - 1) * interval '1 month')::date, 480, 450, 30)`,
+          [id, n, '2050-02-05']
+        );
+      }
+      const c = await eventos('2050-03-31');
+      // a fatura de janeiro (1000) foi toda parcelada (900 + entrada 100): não sai da conta
+      expect(c.eventos.find((e) => e.tipo === 'fatura')).toBeUndefined();
+      const porData = c.eventos.filter((e) => e.tipo === 'parcela_divida').map((e) => [e.data, e.valor]);
+      expect(porData).toEqual([['2050-01-28', -100], ['2050-02-28', -480], ['2050-03-28', -480]]);
+    });
+
+    it('sem a fatura escolhida, nada é abatido', async () => {
+      const { cartao } = await cartaoComFatura();
+      const id = (
+        await db.query(
+          `INSERT INTO dividas (pessoa_id, tipo, descricao, principal, parcelas, valor_parcela, primeiro_vencimento, cartao_conta_id)
+           VALUES ($1, 'fatura', 'Parcelamento', 900, 1, 950, '2050-02-05', $2) RETURNING id`,
+          [ana, cartao]
+        )
+      ).rows[0].id as number;
+      await db.query(`INSERT INTO divida_parcelas (divida_id, numero, vencimento, valor, principal, juros) VALUES ($1, 1, '2050-02-05', 950, 900, 50)`, [id]);
+      const c = await eventos('2050-03-31');
+      expect(c.eventos.find((e) => e.tipo === 'fatura')).toMatchObject({ valor: -1000 });
+    });
+  });
 });
+
