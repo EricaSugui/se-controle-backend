@@ -69,4 +69,24 @@ describe('período do acerto', () => {
     expect(csv).toContain('"despesa_excluida"');
     expect((await gerarPdfRelatorio(relatorio)).subarray(0, 4).toString()).toBe('%PDF');
   });
+
+  it('despesa substituída vira uma mudança "era X, agora Y", não uma saída e uma nova', () => {
+    const depois: Fotografia = { ...segundo, despesas: [despesa(11, 'Feira', 40), { ...despesa(13, 'Mercado', 55), substitui_origem_id: 10 }] };
+    const p = montarPeriodo(depois, anterior, ja);
+    expect(p.mudancas).toEqual([{ descricao: 'Mercado', data: '2026-08-10', nome_pessoa: 'Ana', valor_anterior: 60, valor: 55 }]);
+    expect(p.despesas).toHaveLength(0);
+  });
+
+  it('a substituída com o mesmo valor não aparece em lugar nenhum', () => {
+    const depois: Fotografia = { ...segundo, despesas: [despesa(11, 'Feira', 40), { ...despesa(13, 'Mercado', 60), substitui_origem_id: 10 }] };
+    const p = montarPeriodo(depois, anterior, ja);
+    expect(p.mudancas).toEqual([]);
+    expect(p.despesas).toHaveLength(0);
+  });
+
+  it('a nova que substitui uma despesa que não saiu do acerto anterior segue como nova', () => {
+    const depois: Fotografia = { ...segundo, despesas: [despesa(11, 'Feira', 40), despesa(10, 'Mercado', 60), { ...despesa(13, 'Outra', 5), substitui_origem_id: 99 }] };
+    const p = montarPeriodo(depois, anterior, ja);
+    expect(p.despesas.map((d) => d.origem_id)).toEqual([13]);
+  });
 });

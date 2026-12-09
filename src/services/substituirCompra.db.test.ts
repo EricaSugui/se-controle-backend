@@ -15,7 +15,7 @@ jest.mock('../db', () => {
   return { __esModule: true, default: { query, connect: async () => ({ query, release: () => undefined }) } };
 });
 
-import { confirmarAcerto } from './relatorioAcerto';
+import { confirmarAcerto, obterAcerto } from './relatorioAcerto';
 import { ErroSubstituicao, substituirCompra } from './substituirCompra';
 
 descrever('substituir despesa acertada (banco real)', () => {
@@ -76,6 +76,17 @@ descrever('substituir despesa acertada (banco real)', () => {
     expect(comp.etiquetas).toEqual(['saude']);
     const ajustes = await um('SELECT count(*)::int AS n FROM acerto_ajustes WHERE origem_id = $1', [compraId]);
     expect(ajustes.n).toBeGreaterThan(0);
+  });
+
+  it('o acerto seguinte mostra o par como uma despesa que mudou de valor', async () => {
+    const nova = await substituirCompra(cliente, ana, compraId, 80);
+    await mockDb.query("UPDATE compras SET status = 'cancelada' WHERE id = $1", [semAcertoId]);
+    const seguinte = await confirmarAcerto(casaId, ana, `teste-seguinte-${Date.now()}`);
+    const { periodo } = await obterAcerto(casaId, seguinte.id);
+    expect(periodo.mudancas).toEqual([
+      expect.objectContaining({ descricao: 'Loja', valor_anterior: 100, valor: 80 }),
+    ]);
+    expect(periodo.despesas.map((d: { origem_id: number | null }) => d.origem_id)).not.toContain(nova.id);
   });
 
   it('não substitui duas vezes a mesma despesa', async () => {

@@ -553,7 +553,8 @@ async function lerFotografia(acertoId: number) {
       `SELECT id, origem_id, descricao_snapshot AS descricao, data::text AS data, competencia,
               valor, pessoa_id, nome_pessoa_snapshot AS nome_pessoa,
               categoria_nome_snapshot AS categoria_nome, modo_acerto,
-              pagou_pessoa_id, pagou_nome_snapshot AS pagou_nome
+              pagou_pessoa_id, pagou_nome_snapshot AS pagou_nome,
+              (SELECT c.substitui_compra_id FROM compras c WHERE c.id = acerto_despesas.origem_id) AS substitui_origem_id
        FROM acerto_despesas WHERE acerto_id = $1 ORDER BY data, id`,
       [acertoId]
     ),
