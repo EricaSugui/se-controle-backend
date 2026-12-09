@@ -126,7 +126,7 @@ async function travarCompra(db: Db, pessoaId: number, compraId: number) {
             c.lancado_por_id, c.estorno_de_id, c.estorno_a_identificar, c.estorno_de_parcelas,
             c.parcelas_canceladas_detalhe, ${ehEstornoSql()} AS eh_estorno,
             ca.usa_custeio, ca.moeda AS casa_moeda, cp.papel,
-            EXISTS (SELECT 1 FROM acerto_despesas a WHERE a.origem_id = c.id) AS em_acerto
+            EXISTS (SELECT 1 FROM acerto_despesas a WHERE a.origem_id = c.id AND a.contada) AS em_acerto
        FROM compras c
        JOIN casas ca ON ca.id = c.casa_id
        JOIN casa_pessoas cp ON cp.casa_id = c.casa_id AND cp.pessoa_id = $2

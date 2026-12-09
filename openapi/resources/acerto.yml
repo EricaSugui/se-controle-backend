@@ -607,3 +607,21 @@ schemas:
       quantidade:
         type: integer
         example: 1
+      despesas:
+        type: array
+        description: >
+          As despesas de que o aviso fala (ausente em `combinado_nao_soma_100`,
+          que é do mês). `sem_conta`, `mes_sem_combinado` e `divisao_invalida`
+          deixam a despesa FORA DA CONTA: ela não entra no snapshot da
+          confirmação, segue editável e entra como nova no acerto seguinte,
+          depois de corrigida. `rateio_nao_soma_100` só normaliza os percentuais.
+        items:
+          type: object
+          properties:
+            compra_id: { type: integer }
+            data: { type: string, format: date }
+            descricao: { type: string }
+            valor: { type: number }
+            motivo:
+              type: string
+              enum: [sem_conta, mes_sem_combinado, divisao_invalida, rateio_nao_soma_100]

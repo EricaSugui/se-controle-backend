@@ -1180,7 +1180,7 @@ async function confirmarConversao(
   c: { compraId: number; valorBanco: number; valorCompra: number },
   fonte: 'fatura' | 'extrato'
 ): Promise<string[]> {
-  const { rows: acerto } = await db.query('SELECT 1 FROM acerto_despesas WHERE origem_id = $1 LIMIT 1', [c.compraId]);
+  const { rows: acerto } = await db.query('SELECT 1 FROM acerto_despesas WHERE origem_id = $1 AND contada LIMIT 1', [c.compraId]);
   if (acerto.length > 0) {
     return ['A despesa já está num acerto confirmado; o valor estimado não foi alterado.'];
   }
