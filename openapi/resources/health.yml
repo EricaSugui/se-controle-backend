@@ -49,3 +49,27 @@ paths:
                   banco:
                     type: string
                     example: indisponivel
+  health-manutencao:
+    get:
+      tags: [Saúde]
+      summary: Se as gravações estão paradas (manutenção parcial)
+      description: >
+        Desde 3.61.0. Público e sem dados. Durante a manutenção parcial, ligada por SQL
+        na tabela manutencao (por exemplo, durante uma migration), toda gravação (POST,
+        PUT, PATCH e DELETE, fora os endpoints de saúde) responde 503 com
+        codigo "manutencao" e a leitura continua. O app consulta aqui para mostrar a
+        faixa. O estado vale em até 10 segundos depois de mudado.
+      responses:
+        "200":
+          description: O estado da manutenção
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ativa: { type: boolean }
+                  mensagem:
+                    type: string
+                    nullable: true
+                    description: O texto para a pessoa, só com a manutenção ativa (o mesmo do erro 503).
+                  desde: { type: string, format: date-time, nullable: true }

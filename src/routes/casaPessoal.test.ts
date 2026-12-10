@@ -7,6 +7,7 @@ jest.mock('../middleware/auth', () => ({
   autenticar: (_req: unknown, _res: unknown, next: () => void) => next(),
 }));
 
+jest.mock('../services/manutencao', () => ({ emManutencao: async () => false }));
 jest.mock('../config/supabase', () => ({
   getSupabaseUser: jest.fn(),
   inviteSupabaseUser: jest.fn(),
