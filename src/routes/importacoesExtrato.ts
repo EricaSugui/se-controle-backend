@@ -16,6 +16,7 @@ import { conferirSaldo } from '../services/conferenciaSaldo';
 import { hojeNoFuso } from '../utils/fuso';
 import { clienteSuporta } from '../services/moedaDaCasa';
 import { semDespesaSql } from '../services/extrato/vinculos';
+import { ErroExclusao, excluirImportacao, previaDaExclusao } from '../services/extrato/excluirImportacao';
 
 const router = Router();
 
@@ -30,7 +31,7 @@ function decodificarBase64(valor: string): Buffer | null {
 router.post('/', autenticar, async (req, res, next) => {
   try {
     const pessoaId = (req as any).usuario.id;
-    // senha: só para abrir PDF protegido, em memória; nunca gravada nem logada
+    // senha: só para abrir arquivo protegido (PDF ou .xlsx), em memória; nunca gravada nem logada
     // nome_arquivo ainda pode vir (app antigo), mas não é lido nem gravado
     const { cartao_conta_id, nome_arquivo, conteudo_base64, senha, confirmar_titular } = req.body ?? {};
     if (senha !== undefined && senha !== null && (typeof senha !== 'string' || senha.length > 200)) {
@@ -79,7 +80,7 @@ router.post('/', autenticar, async (req, res, next) => {
       return res.status(400).json({ erro: 'Este arquivo é um extrato de conta. Escolha a conta corrente correspondente.', codigo: 'conta_incompativel' });
     }
 
-    // arquivo trocado? pergunta antes de gravar (hoje não dá para excluir uma importação)
+    // arquivo trocado? pergunta antes de gravar
     if (lido.titular && confirmar_titular !== true && acesso.conta.titular_id) {
       const { rows } = await pool.query('SELECT nome FROM pessoas WHERE id = $1', [acesso.conta.titular_id]);
       const nome: string = rows[0]?.nome ?? '';
@@ -195,6 +196,59 @@ router.get('/:id/conferencia-saldo', autenticar, async (req, res, next) => {
     const [primeiro, ultimo] = [rows[0], rows[rows.length - 1]].map((s) => ({ data: s.data as string, centavos: Number(s.centavos) }));
     const conferencia = await conferirSaldo(pool, lote.cartao_conta_id, ultimo, hojeNoFuso(usuario.fuso_horario), primeiro);
     res.json({ cartao_conta_id: lote.cartao_conta_id, conferencia, motivo: null });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// O que a exclusão do lote faria: linhas que saem e que ficam, e os lançamentos
+// ligados às que saem, com os sugeridos para excluir junto.
+router.get('/:id/exclusao', autenticar, async (req, res, next) => {
+  try {
+    const pessoaId = (req as any).usuario.id;
+    const importacaoId = Number(req.params.id);
+    if (!Number.isInteger(importacaoId)) return res.status(400).json({ erro: 'id inválido' });
+    const previa = await previaDaExclusao(pool, pessoaId, importacaoId);
+    if (!previa) return res.status(404).json({ erro: 'Importação não encontrada' });
+    res.json(previa);
+  } catch (err) {
+    next(err);
+  }
+});
+
+function listaDeIds(valor: unknown): number[] | null {
+  if (valor === undefined || valor === null) return [];
+  if (!Array.isArray(valor) || !valor.every((id) => Number.isInteger(id) && id > 0)) return null;
+  return [...new Set(valor as number[])];
+}
+
+// Exclui o lote (importação na conta errada), com os lançamentos escolhidos.
+router.delete('/:id', autenticar, async (req, res, next) => {
+  try {
+    const pessoaId = (req as any).usuario.id;
+    const importacaoId = Number(req.params.id);
+    if (!Number.isInteger(importacaoId)) return res.status(400).json({ erro: 'id inválido' });
+    const compras = listaDeIds(req.body?.compras);
+    const receitas = listaDeIds(req.body?.receitas);
+    if (!compras || !receitas) return res.status(400).json({ erro: 'compras e receitas devem ser listas de ids' });
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const resultado = await excluirImportacao(client, pessoaId, importacaoId, { compras, receitas });
+      if (!resultado) {
+        await client.query('ROLLBACK');
+        return res.status(404).json({ erro: 'Importação não encontrada' });
+      }
+      await client.query('COMMIT');
+      res.json(resultado);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      if (err instanceof ErroExclusao) return res.status(err.status).json({ erro: err.message });
+      throw err;
+    } finally {
+      client.release();
+    }
   } catch (err) {
     next(err);
   }

@@ -41,9 +41,11 @@ paths:
           description: >
             Dados inválidos, conta incompatível (`codigo: conta_incompativel`)
             ou desativada, formato não reconhecido (`codigo:
-            formato_nao_reconhecido`, também para planilha com senha), PDF que
-            pede senha (`codigo: pdf_com_senha`) ou senha que não abriu o PDF
-            (`codigo: senha_incorreta`).
+            formato_nao_reconhecido`, também para planilha protegida num
+            formato que não se abre: .xls antigo ou .ods), arquivo que pede
+            senha (`codigo: pdf_com_senha`; desde 3.60.0 vale também para o
+            .xlsx protegido, como a fatura do BTG) ou senha que não abriu o
+            arquivo (`codigo: senha_incorreta`).
           content:
             application/json:
               schema:
@@ -177,6 +179,92 @@ paths:
                     allOf: [{ $ref: "#/schemas/ConferenciaSaldo" }]
                     nullable: true
                   motivo: { type: string, enum: [fatura, arquivo_sem_saldo], nullable: true }
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          description: Importação não encontrada ou sem acesso
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
+
+  importacoes-extrato-id:
+    delete:
+      tags: [Importação de Extrato]
+      summary: Excluir uma importação (feita na conta errada)
+      description: >
+        Desde 3.60.0. Numa transação: as linhas que vieram só nesta importação têm a
+        decisão desfeita (transferência desfeita; pagamento de acerto e dívida só
+        soltos) e saem da conta; as que vieram também em outra importação ficam, com a
+        decisão (a outra importação passa a contá-las como novas). Os lançamentos indicados em compras e receitas, que precisam estar
+        ligados às linhas que saem e poder ser excluídos (ver a prévia), saem junto;
+        despesa já num acerto confirmado vira estorno. Os demais ficam, só soltos. Só
+        o titular da conta ou quem a gerencia.
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/schemas/ExclusaoImportacaoInput"
+      responses:
+        "200":
+          description: O que foi excluído
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/ExclusaoImportacao"
+        "400":
+          description: Ids inválidos ou lançamento que não está ligado a esta importação
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          description: A transferência de uma linha só pode ser desfeita por quem é titular das contas
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
+        "404":
+          description: Importação não encontrada ou sem acesso
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
+        "409":
+          description: Um lançamento indicado não pode ser excluído (sem permissão, com estorno ou já cancelado)
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
+
+  importacoes-extrato-id-exclusao:
+    get:
+      tags: [Importação de Extrato]
+      summary: O que a exclusão de uma importação faria
+      description: >
+        Desde 3.60.0. Só leitura, para a confirmação: quantas linhas saem e quantas
+        ficam, quantas transferências seriam desfeitas e os lançamentos ligados às
+        linhas que saem, com os sugeridos para excluir junto (os que estão na conta
+        da importação e não explicam outra linha). Só o titular da conta ou quem a
+        gerencia.
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200":
+          description: A prévia
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/PreviaExclusaoImportacao"
         "401":
           $ref: "../components/responses.yml#/responses/NaoAutenticado"
         "404":
@@ -1257,8 +1345,9 @@ schemas:
         nullable: true
         maxLength: 200
         description: >
-          Só para PDF protegido (fatura do Mercado Pago). Usada para abrir o
-          arquivo em memória; nunca é gravada nem registrada.
+          Para arquivo protegido: PDF (fatura do Mercado Pago) e, desde
+          3.60.0, planilha .xlsx (fatura do BTG). Usada para abrir o arquivo
+          em memória; nunca é gravada nem registrada.
       confirmar_titular:
         type: boolean
         description: Importa mesmo com o nome do arquivo diferente do titular da conta.
@@ -1347,3 +1436,64 @@ schemas:
         description: "Orientações que não bloqueiam (por exemplo, arquivo que parece ser de outra conta)."
         items:
           type: string
+  LancamentoDaImportacao:
+    type: object
+    description: Despesa ou receita ligada a uma linha que sai na exclusão da importação.
+    properties:
+      tipo: { type: string, enum: [compra, receita] }
+      id: { type: integer }
+      descricao: { type: string, nullable: true }
+      data: { type: string, format: date }
+      valor: { type: number, description: "Despesa: soma das parcelas. Receita: valor líquido." }
+      casa_nome: { type: string }
+      conta_id: { type: integer, nullable: true }
+      conta_nome: { type: string, nullable: true }
+      na_conta_da_importacao: { type: boolean, description: "Está na conta da importação: provavelmente nasceu dela." }
+      em_acerto: { type: boolean, description: "Despesa já num acerto confirmado: excluir vira estorno." }
+      ligada_a_outras_linhas: { type: boolean, description: "Também explica uma linha que fica." }
+      pode_excluir: { type: boolean }
+      motivo: { type: string, nullable: true, description: "Por que não pode ser excluída." }
+      sugerida: { type: boolean, description: "Vem marcada para excluir junto." }
+  PreviaExclusaoImportacao:
+    type: object
+    properties:
+      importacao:
+        type: object
+        properties:
+          id: { type: integer }
+          cartao_conta_id: { type: integer }
+          conta_nome: { type: string }
+          conta_tipo: { type: string }
+          formato: { type: string }
+          periodo_inicio: { type: string, format: date, nullable: true }
+          periodo_fim: { type: string, format: date, nullable: true }
+          fatura_vencimento: { type: string, format: date, nullable: true }
+      linhas_que_saem: { type: integer, description: "Vieram só nesta importação." }
+      linhas_que_ficam: { type: integer, description: "Vieram também em outra importação da conta." }
+      transferencias: { type: integer, description: "Transferências que seriam desfeitas." }
+      pagamentos_de_acerto: { type: integer, description: "Linhas ligadas a pagamento de acerto (o pagamento continua)." }
+      dividas: { type: integer, description: "Linhas ligadas a dívida (a dívida continua)." }
+      lancamentos:
+        type: array
+        items:
+          $ref: "#/schemas/LancamentoDaImportacao"
+  ExclusaoImportacaoInput:
+    type: object
+    properties:
+      compras:
+        type: array
+        description: Despesas da prévia a excluir junto.
+        items: { type: integer }
+      receitas:
+        type: array
+        description: Receitas da prévia a excluir junto.
+        items: { type: integer }
+  ExclusaoImportacao:
+    type: object
+    properties:
+      linhas_excluidas: { type: integer }
+      linhas_mantidas: { type: integer }
+      transferencias_desfeitas: { type: integer }
+      compras_excluidas: { type: integer }
+      compras_estornadas: { type: integer }
+      receitas_excluidas: { type: integer }
