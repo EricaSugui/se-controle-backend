@@ -8,12 +8,15 @@
 
 export type ItemPdf = { pagina: number; x: number; y: number; texto: string };
 
+// Vale também para a planilha protegida: o código continua "pdf_com_senha"
+// para o app que já está publicado pedir a senha sem atualização.
 export class PdfComSenha extends Error {
-  constructor(public codigo: 'pdf_com_senha' | 'senha_incorreta') {
+  constructor(public codigo: 'pdf_com_senha' | 'senha_incorreta', arquivo: 'pdf' | 'planilha' = 'pdf') {
+    const nome = arquivo === 'pdf' ? 'PDF' : 'arquivo';
     super(
       codigo === 'pdf_com_senha'
-        ? 'Este PDF está protegido por senha. Digite a senha do arquivo para importar.'
-        : 'A senha não abriu o PDF. Confira e tente de novo.'
+        ? `Este ${nome} está protegido por senha. Digite a senha do arquivo para importar.`
+        : `A senha não abriu o ${nome}. Confira e tente de novo.`
     );
     this.name = 'PdfComSenha';
   }

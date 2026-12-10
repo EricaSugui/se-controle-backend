@@ -8,6 +8,7 @@ import pool from '../db';
 import { dataParaCompetencia } from '../utils/competencia';
 import { hojeNoFuso } from '../utils/fuso';
 import { garantirCasaPessoal } from './casaPessoal';
+import { emManutencao } from './manutencao';
 import { criarParcelas } from './gravarCompra';
 
 type Db = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
@@ -100,5 +101,9 @@ export async function sincronizarJurosAgora(pessoaId: number, fuso?: string | nu
 export function jurosEmDia(req: Request, _res: Response, next: NextFunction) {
   const usuario = (req as any).usuario;
   if (req.method !== 'GET' || !usuario) return next();
-  sincronizarJurosAgora(usuario.id, usuario.fuso_horario).finally(() => next());
+  // durante a manutenção, os juros esperam: a leitura não grava
+  emManutencao()
+    .then((parada) => (parada ? undefined : sincronizarJurosAgora(usuario.id, usuario.fuso_horario)))
+    .catch(() => undefined)
+    .finally(() => next());
 }

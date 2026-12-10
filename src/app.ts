@@ -23,6 +23,7 @@ import metasRouter from './routes/metas';
 import dividasRouter from './routes/dividas';
 import { autenticar } from './middleware/auth';
 import { jurosEmDia } from './services/jurosDeDivida';
+import { bloquearGravacaoEmManutencao } from './services/manutencao';
 import despesasFixasRouter from './routes/despesasFixas';
 import receitasFixasRouter from './routes/receitasFixas';
 import saldoProjetadoRouter from './routes/saldoProjetado';
@@ -51,6 +52,8 @@ app.use('/comprovantes', express.json({ limit: LIMITE_COMPROVANTES }));
 app.use(express.json());
 
 app.use('/health', healthRouter);
+// manutenção parcial: as gravações esperam (docs/planos/manutencao-parcial.md, no workspace)
+app.use(bloquearGravacaoEmManutencao);
 
 app.use('/pessoas', pessoasRouter);
 app.use('/casas', casasRouter);

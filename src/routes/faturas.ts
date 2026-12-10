@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import pool from '../db';
 import { autenticar } from '../middleware/auth';
+import { pagamentosParaLigar, resumirFaturas } from '../services/pagamentoDeFatura';
 
 const router = Router();
 function orNull<T>(value: T | undefined): T | null {
@@ -60,7 +61,22 @@ router.get('/:id', autenticar, async (req, res, next) => {
       [req.params.id]
     );
 
-    res.json({ ...faturaRows[0], parcelas: parcelaRows });
+    // pagamento de fatura unido: o que foi pago, o que falta e a situação
+    const pagamento = (await resumirFaturas(pool, [Number(req.params.id)])).get(Number(req.params.id)) ?? null;
+    res.json({ ...faturaRows[0], parcelas: parcelaRows, pagamento });
+  } catch (err) {
+    next(err);
+  }
+});
+
+// Saídas marcadas como pagamento de fatura, ainda sem fatura, perto do vencimento desta
+router.get('/:id/pagamentos-para-ligar', autenticar, async (req, res, next) => {
+  try {
+    const pessoaId = (req as any).usuario.id;
+    const autorizacao = await autorizarTitular(pessoaId, req.params.id);
+    if (autorizacao === 'nao_encontrado') return res.status(404).json({ erro: 'Fatura não encontrada' });
+    if (autorizacao === 'sem_permissao') return res.status(403).json({ erro: 'Você não tem permissão para ver esta fatura' });
+    res.json(await pagamentosParaLigar(pool, Number(req.params.id)));
   } catch (err) {
     next(err);
   }

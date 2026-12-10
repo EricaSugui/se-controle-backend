@@ -34,11 +34,18 @@ paths:
         - $ref: "../components/parameters.yml#/parameters/Id"
       responses:
         "200":
-          description: Fatura encontrada, com as parcelas embutidas
+          description: >
+            Fatura encontrada, com as parcelas embutidas e, desde 3.62.0, `pagamento`
+            (ResumoPagamentoFatura): o que foi pago, o que falta e a situação.
           content:
             application/json:
               schema:
-                $ref: "#/schemas/Fatura"
+                allOf:
+                  - $ref: "#/schemas/Fatura"
+                  - type: object
+                    properties:
+                      pagamento:
+                        $ref: "#/schemas/ResumoPagamentoFatura"
         "401":
           $ref: "../components/responses.yml#/responses/NaoAutenticado"
         "403":
@@ -80,7 +87,76 @@ paths:
         "404":
           $ref: "../components/responses.yml#/responses/NaoEncontrado"
 
+  faturas-id-pagamentos-para-ligar:
+    get:
+      tags: [Faturas]
+      summary: Pagamentos de fatura que podem ser ligados a esta fatura
+      description: >
+        Desde 3.62.0. Saídas das contas da titular marcadas como pagamento de fatura e ainda sem fatura, de 40
+        dias antes a 10 dias depois do vencimento; primeiro as que nomeiam o cartão, depois a de valor igual ao
+        que falta, depois a data mais perto do vencimento. Liga-se com PUT /movimentos-bancarios/{id}/fatura.
+        Requer ser titular do cartão.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/Id"
+      responses:
+        "200":
+          description: Lista de saídas
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    movimento_id: { type: integer }
+                    data: { type: string, format: date }
+                    valor: { type: number, description: Positivo. }
+                    descricao: { type: string }
+                    conta_id: { type: integer }
+                    conta_nome: { type: string }
+                    pelo_nome: { type: boolean }
+                    valor_igual: { type: boolean }
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          $ref: "../components/responses.yml#/responses/SemPermissao"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+
 schemas:
+  ResumoPagamentoFatura:
+    type: object
+    description: >
+      total = soma das parcelas da fatura; pago = saídas ligadas como pagamento; entrada = a saída da entrada do
+      parcelamento ligada à dívida da fatura ou, enquanto não chega, a entrada prevista; financiado = valor
+      financiado do parcelamento. Situação: aberta (nada pago), paga_em_parte, paga, parcelada (pagos + entrada
+      + financiado cobrem o total) ou paga_a_mais; diferença de até R$ 0,10 não muda a situação. O crédito de
+      pagamento no cartão não soma (é a outra ponta do mesmo dinheiro).
+    properties:
+      fatura_id: { type: integer }
+      total: { type: number }
+      pago: { type: number }
+      entrada: { type: number }
+      financiado: { type: number }
+      falta: { type: number }
+      sobra: { type: number }
+      situacao:
+        type: string
+        enum: [aberta, paga_em_parte, paga, parcelada, paga_a_mais]
+      pagamentos:
+        type: array
+        items:
+          type: object
+          properties:
+            movimento_id: { type: integer }
+            data: { type: string, format: date }
+            conta_id: { type: integer }
+            conta_nome: { type: string }
+            valor: { type: number, description: Positivo. }
+            tipo: { type: string, enum: [pagamento, entrada] }
+
   FaturaInput:
     type: object
     required: [data_fechamento, data_vencimento]

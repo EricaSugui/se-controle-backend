@@ -5,6 +5,7 @@ import { autenticar } from '../middleware/auth';
 import { garantirCasaPessoal } from '../services/casaPessoal';
 import { garantirCarteira } from '../services/carteira';
 import { definirPaisDeResidencia } from '../services/paisDeResidencia';
+import { emManutencao } from '../services/manutencao';
 import { ErroPaisDeResidencia } from '../services/moedaDoPais';
 
 const router = Router();
@@ -13,9 +14,12 @@ router.get('/me', autenticar, async (req, res, next) => {
   try {
     // Rede de segurança: quem tem login e ainda não tem espaço pessoal ganha
     // o seu aqui (o app chama /auth/me ao abrir). Idempotente.
-    await garantirCasaPessoal(pool, (req as any).usuario.id);
-    // a carteira nasce depois que a pessoa diz onde mora (a moeda dela)
-    await garantirCarteira(pool, (req as any).usuario.id);
+    // Durante a manutenção, espera: a leitura não grava.
+    if (!(await emManutencao())) {
+      await garantirCasaPessoal(pool, (req as any).usuario.id);
+      // a carteira nasce depois que a pessoa diz onde mora (a moeda dela)
+      await garantirCarteira(pool, (req as any).usuario.id);
+    }
     res.json((req as any).usuario);
   } catch (err) {
     next(err);

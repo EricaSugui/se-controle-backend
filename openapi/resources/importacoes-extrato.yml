@@ -41,9 +41,11 @@ paths:
           description: >
             Dados inválidos, conta incompatível (`codigo: conta_incompativel`)
             ou desativada, formato não reconhecido (`codigo:
-            formato_nao_reconhecido`, também para planilha com senha), PDF que
-            pede senha (`codigo: pdf_com_senha`) ou senha que não abriu o PDF
-            (`codigo: senha_incorreta`).
+            formato_nao_reconhecido`, também para planilha protegida num
+            formato que não se abre: .xls antigo ou .ods), arquivo que pede
+            senha (`codigo: pdf_com_senha`; desde 3.60.0 vale também para o
+            .xlsx protegido, como a fatura do BTG) ou senha que não abriu o
+            arquivo (`codigo: senha_incorreta`).
           content:
             application/json:
               schema:
@@ -177,6 +179,92 @@ paths:
                     allOf: [{ $ref: "#/schemas/ConferenciaSaldo" }]
                     nullable: true
                   motivo: { type: string, enum: [fatura, arquivo_sem_saldo], nullable: true }
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          description: Importação não encontrada ou sem acesso
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
+
+  importacoes-extrato-id:
+    delete:
+      tags: [Importação de Extrato]
+      summary: Excluir uma importação (feita na conta errada)
+      description: >
+        Desde 3.60.0. Numa transação: as linhas que vieram só nesta importação têm a
+        decisão desfeita (transferência desfeita; pagamento de acerto e dívida só
+        soltos) e saem da conta; as que vieram também em outra importação ficam, com a
+        decisão (a outra importação passa a contá-las como novas). Os lançamentos indicados em compras e receitas, que precisam estar
+        ligados às linhas que saem e poder ser excluídos (ver a prévia), saem junto;
+        despesa já num acerto confirmado vira estorno. Os demais ficam, só soltos. Só
+        o titular da conta ou quem a gerencia.
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/schemas/ExclusaoImportacaoInput"
+      responses:
+        "200":
+          description: O que foi excluído
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/ExclusaoImportacao"
+        "400":
+          description: Ids inválidos ou lançamento que não está ligado a esta importação
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "403":
+          description: A transferência de uma linha só pode ser desfeita por quem é titular das contas
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
+        "404":
+          description: Importação não encontrada ou sem acesso
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
+        "409":
+          description: Um lançamento indicado não pode ser excluído (sem permissão, com estorno ou já cancelado)
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
+
+  importacoes-extrato-id-exclusao:
+    get:
+      tags: [Importação de Extrato]
+      summary: O que a exclusão de uma importação faria
+      description: >
+        Desde 3.60.0. Só leitura, para a confirmação: quantas linhas saem e quantas
+        ficam, quantas transferências seriam desfeitas e os lançamentos ligados às
+        linhas que saem, com os sugeridos para excluir junto (os que estão na conta
+        da importação e não explicam outra linha). Só o titular da conta ou quem a
+        gerencia.
+      security:
+        - bearerAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: integer } }
+      responses:
+        "200":
+          description: A prévia
+          content:
+            application/json:
+              schema:
+                $ref: "#/schemas/PreviaExclusaoImportacao"
         "401":
           $ref: "../components/responses.yml#/responses/NaoAutenticado"
         "404":
@@ -544,6 +632,97 @@ paths:
           $ref: "../components/responses.yml#/responses/NaoAutenticado"
         "404":
           $ref: "../components/responses.yml#/responses/NaoEncontrado"
+
+  movimentos-bancarios-id-faturas-candidatas:
+    get:
+      tags: [Importação de Extrato]
+      summary: As faturas que uma saída pode ter pago
+      description: >
+        Desde 3.62.0. Para escolher à mão a fatura de um pagamento de fatura (pendente ou já marcado): saída de
+        conta ou crédito de pagamento no cartão (400 no resto). No cartão, e na saída que faz par com um crédito,
+        só as faturas do cartão do crédito. Titular da conta ou quem a gerencia.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: "`candidatas` (FaturaCandidata, na ordem de preferência) e `sugerida` (fatura_id ou null)."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  candidatas:
+                    type: array
+                    items:
+                      $ref: "#/schemas/FaturaCandidata"
+                  sugerida:
+                    type: integer
+                    nullable: true
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+
+  movimentos-bancarios-id-fatura:
+    put:
+      tags: [Importação de Extrato]
+      summary: Liga ou solta a fatura de um pagamento de fatura
+      description: >
+        Desde 3.62.0. A linha precisa estar marcada como pagamento de fatura (409 se não); o resto da decisão
+        não muda. fatura_id null solta. Mesmas regras de fatura_id da decisão; com par, vale para as duas pontas. Também é o caminho da tela da
+        fatura (GET /faturas/{id}/pagamentos-para-ligar).
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fatura_id]
+              properties:
+                fatura_id:
+                  type: integer
+                  nullable: true
+      responses:
+        "200":
+          description: Ligada (ou solta)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: integer }
+                  fatura_id: { type: integer, nullable: true }
+                  avisos:
+                    type: array
+                    items: { type: string }
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "409":
+          description: A linha não está marcada como pagamento de fatura
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
 
   movimentos-bancarios-id-transferencia:
     delete:
@@ -978,6 +1157,25 @@ schemas:
         type: string
         nullable: true
         description: Só com motivo.
+      fatura_id:
+        type: integer
+        nullable: true
+        description: >
+          Desde 3.62.0, só com motivo fatura numa saída de conta (não de cartão): a fatura do Tenência que a saída
+          pagou, de um cartão de crédito da titular da conta (404 se não for). null deixa sem fatura; sem o campo,
+          a linha que já era pagamento de fatura mantém a fatura ligada. Com outro motivo, 400. Se a fatura passar
+          do total, vem um aviso em avisos. No crédito de pagamento na fatura do cartão, a fatura é do próprio cartão;
+          com par, a do cartão do crédito (400 se não for).
+      par_movimento_id:
+        type: integer
+        nullable: true
+        description: >
+          Desde 3.62.0, só com motivo fatura: a outra ponta do mesmo pagamento (saída na conta ↔ crédito
+          "PAGAMENTO" na fatura do cartão), uma das de pares_de_fatura (409 se deixaram de formar par). A outra
+          ponta vira pagamento de fatura também (aviso em avisos, se estava pendente) e as duas ficam com a mesma
+          fatura: a informada, a que uma delas já tinha ou a mais provável do cartão. null solta o par; sem o
+          campo, o par que existia continua. Trocar a decisão de uma ponta para outra coisa solta o par; desfazer
+          uma ponta volta as duas para revisão.
 
   MovimentoRevisao:
     type: object
@@ -1048,7 +1246,7 @@ schemas:
           outra_conta_tipo, outra_titular_nome, repasse, falta_outro_lado e
           valor_outra_linha — com sinal, nulo se só esta está ligada —,
           pendente_de_confirmacao, contestado, contestacao e quita_casa_nome) ou sem_lancamento (motivo e
-          nota; com motivo divida, também divida_id, divida_descricao e, na saída, divida_parcela e divida_entrada). Sem `pagamento-de-acerto` ou `transferencia-entre-contas` em
+          nota; com motivo divida, também divida_id, divida_descricao e, na saída, divida_parcela e divida_entrada; com motivo fatura, desde 3.62.0, fatura_paga: a fatura ligada, como FaturaResumida, ou null, e par_fatura: a outra ponta ligada, com movimento_id, conta_nome, no_cartao, data e valor com sinal, ou null). Sem `pagamento-de-acerto` ou `transferencia-entre-contas` em
           X-App-Suporta, o acerto ou a transferência vem como sem_lancamento
           com motivo transferencia.
       transferencias_registradas:
@@ -1120,7 +1318,47 @@ schemas:
             ou transferencia), com preenchimento, motivo, o candidato (e a
             parcela, na fatura) ou a outra conta (conta_id; nulo quando parece
             transferência e falta escolher). Na fatura, a parcela de compra já
-            lançada vem antes da memória.
+            lançada vem antes da memória. Desde 3.62.0, a sugestão de
+            pagamento de fatura (sem_lancamento, motivo fatura) numa saída de
+            conta traz fatura_id e fatura (FaturaResumida) quando a escolha é
+            clara: o nome de um só cartão na descrição, ou, sem nome, uma só
+            fatura em que o que falta é igual ao valor. Com um par `unico` em
+            pares_de_fatura, a sugestão vem primeiro como origem candidato,
+            sem_lancamento, motivo fatura e par_movimento_id (e a fatura do
+            cartão do crédito, quando dá para saber), no lugar da sugestão
+            solta de pagamento de fatura.
+      pares_de_fatura:
+        type: array
+        description: >
+          Desde 3.62.0. Linha pendente, ou marcada como pagamento de fatura sem
+          par: a outra ponta possível do mesmo pagamento, com o mesmo valor,
+          sentido contrário, até 5 dias e a mesma titular. Na conta, os créditos
+          "PAGAMENTO" das faturas dos cartões (o crédito do parcelamento não
+          entra); no cartão, as saídas das contas. Ausente quando não há.
+        items:
+          type: object
+          properties:
+            movimento_id: { type: integer }
+            conta_id: { type: integer }
+            conta_nome: { type: string }
+            no_cartao: { type: boolean, description: A outra ponta é crédito no cartão. }
+            data: { type: string, format: date }
+            valor: { type: number, description: "Com sinal, como na outra linha." }
+            descricao: { type: string }
+            ja_marcada: { type: boolean, description: A outra ponta já está marcada como pagamento de fatura. }
+            fatura_paga_id: { type: integer, nullable: true }
+            dias_de_diferenca: { type: integer }
+            unico: { type: boolean, description: Cada uma das duas linhas só tem a outra como par. }
+      faturas_candidatas:
+        type: array
+        description: >
+          Desde 3.62.0. Saída de conta sugerida ou marcada como pagamento de
+          fatura: as faturas dos cartões de crédito da titular que vencem de 10
+          dias antes a 40 dias depois da linha, na ordem de preferência (o
+          cartão nomeado na descrição, o valor igual ao que falta, a fatura
+          ainda não quitada, o vencimento mais perto). Ausente nas outras linhas.
+        items:
+          $ref: "#/schemas/FaturaCandidata"
       candidatos:
         type: array
         items:
@@ -1163,6 +1401,28 @@ schemas:
             conversao:
               type: string
               enum: [estimada, confirmada]
+
+  FaturaResumida:
+    type: object
+    properties:
+      fatura_id: { type: integer }
+      cartao_nome: { type: string }
+      mes_referencia: { type: string, example: NOV-26 }
+      data_vencimento: { type: string, format: date }
+
+  FaturaCandidata:
+    allOf:
+      - $ref: "#/schemas/FaturaResumida"
+      - type: object
+        properties:
+          cartao_conta_id: { type: integer }
+          total: { type: number }
+          falta: { type: number, description: O que falta pagar sem contar a própria linha. }
+          situacao:
+            type: string
+            enum: [aberta, paga_em_parte, paga, parcelada, paga_a_mais]
+          pelo_nome: { type: boolean, description: O nome do cartão aparece na descrição da linha. }
+          valor_igual: { type: boolean, description: O valor da linha é exatamente o que falta. }
 
   RevisaoImportacao:
     type: object
@@ -1257,8 +1517,9 @@ schemas:
         nullable: true
         maxLength: 200
         description: >
-          Só para PDF protegido (fatura do Mercado Pago). Usada para abrir o
-          arquivo em memória; nunca é gravada nem registrada.
+          Para arquivo protegido: PDF (fatura do Mercado Pago) e, desde
+          3.60.0, planilha .xlsx (fatura do BTG). Usada para abrir o arquivo
+          em memória; nunca é gravada nem registrada.
       confirmar_titular:
         type: boolean
         description: Importa mesmo com o nome do arquivo diferente do titular da conta.
@@ -1347,3 +1608,64 @@ schemas:
         description: "Orientações que não bloqueiam (por exemplo, arquivo que parece ser de outra conta)."
         items:
           type: string
+  LancamentoDaImportacao:
+    type: object
+    description: Despesa ou receita ligada a uma linha que sai na exclusão da importação.
+    properties:
+      tipo: { type: string, enum: [compra, receita] }
+      id: { type: integer }
+      descricao: { type: string, nullable: true }
+      data: { type: string, format: date }
+      valor: { type: number, description: "Despesa: soma das parcelas. Receita: valor líquido." }
+      casa_nome: { type: string }
+      conta_id: { type: integer, nullable: true }
+      conta_nome: { type: string, nullable: true }
+      na_conta_da_importacao: { type: boolean, description: "Está na conta da importação: provavelmente nasceu dela." }
+      em_acerto: { type: boolean, description: "Despesa já num acerto confirmado: excluir vira estorno." }
+      ligada_a_outras_linhas: { type: boolean, description: "Também explica uma linha que fica." }
+      pode_excluir: { type: boolean }
+      motivo: { type: string, nullable: true, description: "Por que não pode ser excluída." }
+      sugerida: { type: boolean, description: "Vem marcada para excluir junto." }
+  PreviaExclusaoImportacao:
+    type: object
+    properties:
+      importacao:
+        type: object
+        properties:
+          id: { type: integer }
+          cartao_conta_id: { type: integer }
+          conta_nome: { type: string }
+          conta_tipo: { type: string }
+          formato: { type: string }
+          periodo_inicio: { type: string, format: date, nullable: true }
+          periodo_fim: { type: string, format: date, nullable: true }
+          fatura_vencimento: { type: string, format: date, nullable: true }
+      linhas_que_saem: { type: integer, description: "Vieram só nesta importação." }
+      linhas_que_ficam: { type: integer, description: "Vieram também em outra importação da conta." }
+      transferencias: { type: integer, description: "Transferências que seriam desfeitas." }
+      pagamentos_de_acerto: { type: integer, description: "Linhas ligadas a pagamento de acerto (o pagamento continua)." }
+      dividas: { type: integer, description: "Linhas ligadas a dívida (a dívida continua)." }
+      lancamentos:
+        type: array
+        items:
+          $ref: "#/schemas/LancamentoDaImportacao"
+  ExclusaoImportacaoInput:
+    type: object
+    properties:
+      compras:
+        type: array
+        description: Despesas da prévia a excluir junto.
+        items: { type: integer }
+      receitas:
+        type: array
+        description: Receitas da prévia a excluir junto.
+        items: { type: integer }
+  ExclusaoImportacao:
+    type: object
+    properties:
+      linhas_excluidas: { type: integer }
+      linhas_mantidas: { type: integer }
+      transferencias_desfeitas: { type: integer }
+      compras_excluidas: { type: integer }
+      compras_estornadas: { type: integer }
+      receitas_excluidas: { type: integer }

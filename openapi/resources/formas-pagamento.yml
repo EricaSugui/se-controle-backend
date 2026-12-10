@@ -161,6 +161,15 @@ schemas:
           (ver `CompraInput.cartao_conta_id`). No PUT, omitido mantém o valor
           atual.
         example: false
+      aceita_carteira:
+        type: boolean
+        default: false
+        description: >
+          Quando true, a carteira pode ser escolhida na despesa com esta forma
+          (conta carteira ou dinheiro_de_pessoa_id), como o boleto pago em
+          dinheiro na lotérica. Sem conta, a despesa fica sem conta (diferente
+          de usa_carteira). Verdadeiro para Dinheiro e Boleto.
+        example: false
 
   FormaPagamento:
     allOf:
