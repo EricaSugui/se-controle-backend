@@ -152,6 +152,44 @@ paths:
         "404":
           $ref: "../components/responses.yml#/responses/NaoEncontrado"
 
+  cartoes-contas-id-ajustes-da-carteira:
+    get:
+      tags: [Cartões e Contas]
+      summary: Histórico das correções do valor na mão da carteira
+      description: >
+        As últimas 50 correções do valor na mão (PUT com saldo_base na carteira), da mais
+        nova para a mais antiga. Só o dono da carteira e quem lança por ele. `esperado` é o
+        que o Tenência calculava na mão naquela hora; `diferenca` = valor_novo - esperado
+        (positivo sobrou, negativo faltou). Nulos na primeira vez que o valor foi informado.
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "../components/parameters.yml#/parameters/Id"
+      responses:
+        "200":
+          description: Correções do valor na mão
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [id, valor_anterior, valor_novo, esperado, diferenca, feito_por_nome, criado_em]
+                  properties:
+                    id: { type: integer }
+                    valor_anterior: { type: number, nullable: true }
+                    valor_novo: { type: number }
+                    esperado: { type: number, nullable: true }
+                    diferenca: { type: number, nullable: true }
+                    feito_por_nome: { type: string, nullable: true }
+                    criado_em: { type: string, format: date-time }
+        "400":
+          description: A conta não é carteira
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+
   cartoes-contas-cartaoId-visibilidade:
     get:
       tags: [Cartões e Contas]

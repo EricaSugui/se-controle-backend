@@ -1,6 +1,8 @@
 import { Router } from 'express';
 import { autenticar } from '../middleware/auth';
 import { calcularSaldoProjetado } from '../services/saldoProjetado';
+import { clienteSuporta } from '../services/moedaDaCasa';
+import { CAPACIDADE_CARTEIRA } from '../services/carteira';
 
 const router = Router();
 
@@ -20,6 +22,7 @@ router.get('/', autenticar, async (req, res, next) => {
     const projecao = await calcularSaldoProjetado(pessoaId, {
       ate: ate as string | undefined,
       fusoHorario: (req as any).usuario.fuso_horario,
+      comCarteira: clienteSuporta(req as any, CAPACIDADE_CARTEIRA),
     });
     res.json(projecao);
   } catch (err) {

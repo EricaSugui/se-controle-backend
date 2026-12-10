@@ -119,7 +119,9 @@ paths:
         própria titular ou vinda de investimento, candidato único, e juros e
         IOF em "Impostos e taxas". Nada é decidido sem a pessoa. Nas entradas, os
         estornos já registrados só vêm em `candidatos` para o app que envia
-        `estorno` no cabeçalho `X-App-Suporta`.
+        `estorno` no cabeçalho `X-App-Suporta`. Para o app que envia `carteira`,
+        a linha de saque (ou de depósito em dinheiro) sugere a transferência para a
+        carteira da titular da conta, se a memória não sugerir outra.
       security:
         - bearerAuth: []
       parameters:

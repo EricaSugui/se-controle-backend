@@ -66,16 +66,21 @@ export const podeConta = (conta: string, pessoa: string) =>
  * não sejam cartão, e que quem consulta também importa. Primeiro as da mesma
  * pessoa titular; as de outra são repasse.
  */
-export async function contasParaTransferencia(db: Consulta, pessoaId: number, contaId: number): Promise<ContaDeTransferencia[]> {
+/**
+ * comCarteira: a carteira de dinheiro vivo da própria titular da conta também serve de destino (saque) ou origem
+ * (depósito); ela não tem extrato do outro lado.
+ */
+export async function contasParaTransferencia(db: Consulta, pessoaId: number, contaId: number, comCarteira = true): Promise<ContaDeTransferencia[]> {
   const { rows } = await db.query(
     `SELECT outra.id, outra.nome, outra.tipo, outra.titular_id, p.nome AS titular_nome, outra.titular_id <> cc.titular_id AS repasse
        FROM cartoes_contas cc
        JOIN cartoes_contas outra ON outra.id <> cc.id
        JOIN pessoas p ON p.id = outra.titular_id
-      WHERE cc.id = $2 AND cc.tipo <> 'credito' AND outra.tipo NOT IN ('credito', 'dinheiro') AND outra.ativo AND outra.moeda = cc.moeda
+      WHERE cc.id = $2 AND cc.tipo <> 'credito' AND (outra.tipo NOT IN ('credito', 'dinheiro') OR ($3::boolean AND outra.tipo = 'dinheiro' AND outra.titular_id = cc.titular_id))
+        AND outra.ativo AND outra.moeda = cc.moeda
         AND ${podeConta('cc', '$1')} AND ${podeConta('outra', '$1')}
       ORDER BY repasse, p.nome, outra.nome, outra.id`,
-    [pessoaId, contaId]
+    [pessoaId, contaId, comCarteira]
   );
   return rows;
 }

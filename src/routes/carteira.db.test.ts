@@ -143,6 +143,32 @@ descrever('carteira de dinheiro vivo (banco real)', () => {
     expect((await pedir('PUT', `/cartoes-contas/${daBia}`, { gestores_ids: [] })).status).toBe(403);
   });
 
+  it('cada correção do valor na mão fica no histórico, com o esperado e quem corrigiu', async () => {
+    await autorizar(bia, [ana]);
+    const daBia = await carteiraDe(bia);
+    const hoje = new Date().toLocaleDateString('en-CA', { timeZone: 'America/Sao_Paulo' });
+    quemChama = bia;
+    await pedir('PUT', `/cartoes-contas/${daBia}`, { saldo_base: 100, saldo_base_data: hoje });
+    quemChama = ana;
+    const gasto = (await pedir('POST', '/compras', despesa({ dinheiro_de_pessoa_id: bia, data: hoje, valor_parcela: 30 }))).corpo.id;
+    await db.query(`UPDATE compras SET created_at = now() + interval '1 minute' WHERE id = $1`, [gasto]);
+    await pedir('PUT', `/cartoes-contas/${daBia}`, { saldo_base: 65, saldo_base_data: hoje });
+    await pedir('PUT', `/cartoes-contas/${daBia}`, { gestores_ids: [] }); // não é correção de valor (e é recusado)
+
+    const historico = await pedir('GET', `/cartoes-contas/${daBia}/ajustes-da-carteira`);
+    expect(historico.status).toBe(200);
+    expect(historico.corpo).toHaveLength(2);
+    expect(historico.corpo[0]).toMatchObject({ valor_anterior: 100, valor_novo: 65, esperado: 70, diferenca: -5 });
+    expect(historico.corpo[0].feito_por_nome).toMatch(/^Ana/);
+    expect(historico.corpo[1]).toMatchObject({ valor_novo: 100, esperado: null, diferenca: null });
+    expect(historico.corpo[1].feito_por_nome).toMatch(/^Bia/);
+
+    quemChama = semLogin;
+    expect((await pedir('GET', `/cartoes-contas/${daBia}/ajustes-da-carteira`)).status).toBe(404);
+    quemChama = ana;
+    expect((await pedir('GET', `/cartoes-contas/${banco}/ajustes-da-carteira`)).status).toBe(400);
+  });
+
   it('o gasto lançado depois de informar o valor desconta na hora, mesmo com a data do dia', async () => {
     await pedir('GET', '/auth/me');
     const carteira = await carteiraDe(ana);

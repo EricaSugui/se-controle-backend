@@ -3,6 +3,7 @@ import { podeConta } from './extrato/transferencia';
 import { adicionarMesesCompetencia, competenciaParaData, dataParaCompetencia, mesesEntre } from '../utils/competencia';
 import { hojeNoFuso } from '../utils/fuso';
 import { calcularDatasFatura, calcularMesReferenciaFatura } from '../utils/fatura';
+import { saldoPeloLancado } from './conferenciaSaldo';
 
 export type TipoEvento = 'receita' | 'receita_esperada' | 'parcela_debito' | 'fatura' | 'despesa_esperada' | 'pagamento_acerto' | 'transferencia' | 'repasse' | 'parcela_divida' | 'quitacao_divida';
 
@@ -71,7 +72,8 @@ function competenciasEsperadas(vigenteDesde: string, vigenteAte: string | null, 
 
 export async function calcularSaldoProjetado(
   pessoaId: number,
-  opcoes: { ate?: string; fusoHorario?: string } = {}
+  // comCarteira: app que sabe mostrar a carteira de dinheiro vivo (só a própria, em reais)
+  opcoes: { ate?: string; fusoHorario?: string; comCarteira?: boolean } = {}
 ): Promise<SaldoProjetado> {
   const hoje = hojeNoFuso(opcoes.fusoHorario);
   const ate = opcoes.ate ?? ultimoDiaMesSeguinte(hoje);
@@ -82,15 +84,23 @@ export async function calcularSaldoProjetado(
             cc.saldo_base, cc.saldo_base_data::text AS saldo_base_data
      FROM cartoes_contas cc
      JOIN pessoas p ON p.id = cc.titular_id
-     WHERE cc.tipo IN ('debito', 'aplicacao') AND cc.ativo = true AND cc.moeda = 'BRL'
+     WHERE cc.tipo IN ('debito', 'aplicacao', 'dinheiro') AND cc.ativo = true AND cc.moeda = 'BRL'
+       AND (cc.tipo <> 'dinheiro' OR ($2::boolean AND cc.titular_id = $1))
        AND (cc.titular_id = $1 OR EXISTS (
          SELECT 1 FROM cartao_casa_visibilidade v
          WHERE v.cartao_id = cc.id AND v.compartilhado = true AND v.compartilha_saldo = true
            AND v.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1)
        ))
      ORDER BY cc.nome, cc.id`,
-    [pessoaId]
+    [pessoaId, opcoes.comCarteira === true]
   );
+  // a carteira vale na hora em que o valor foi informado: o que já aconteceu até hoje entra no saldo de hoje
+  for (const conta of contas) {
+    if (conta.tipo === 'dinheiro' && conta.saldo_base !== null) {
+      conta.saldo_base = await saldoPeloLancado(pool as any, conta.id, { saldo: Number(conta.saldo_base), data: conta.saldo_base_data }, hoje);
+      conta.saldo_base_data = hoje;
+    }
+  }
 
   const eventosPorConta = new Map<number, EventoProjecao[]>();
   // saldo_base vale no FIM do dia saldo_base_data: eventos contam se
