@@ -6,7 +6,7 @@ import { Router } from 'express';
 import pool from '../db';
 import { autenticar } from '../middleware/auth';
 import {
-  comprasParaEstorno, desfazerDecisao, despesasParaVincular, ErroDecisao, ligarDespesaALinha, opcoesDeTransferencia, registrarDecisao,
+  comprasParaEstorno, desfazerDecisao, despesasParaVincular, ErroDecisao, faturasParaLinha, ligarDespesaALinha, ligarFaturaPaga, opcoesDeTransferencia, registrarDecisao,
   soltarDaTransferencia, soltarDespesaDaLinha, sugerirPorSoma,
 } from '../services/extrato/revisao';
 
@@ -54,7 +54,7 @@ router.put('/:id/decisao', autenticar, async (req, res, next) => {
           ? { receita_id: corpo.receita_id }
           : corpo.motivo === 'divida'
             ? { motivo: 'divida' as const, divida_id: corpo.divida_id, parcela: corpo.parcela ?? null, antecipacao_id: corpo.antecipacao_id ?? null, entrada: corpo.entrada === true, nota: corpo.nota }
-            : { motivo: corpo.motivo, nota: corpo.nota };
+            : { motivo: corpo.motivo, nota: corpo.nota, ...(corpo.fatura_id !== undefined ? { fatura_id: corpo.fatura_id } : {}) };
 
     // transação: o vínculo e a confirmação do valor (compra em outra moeda)
     // entram juntos ou nenhum
@@ -178,6 +178,45 @@ router.get('/:id/opcoes-de-transferencia', autenticar, async (req, res, next) =>
     const id = lerId(req.params.id);
     if (!id) return res.status(400).json({ erro: 'id inválido' });
     res.json(await opcoesDeTransferencia(pool, pessoaId, id));
+  } catch (err) {
+    if (err instanceof ErroDecisao) return res.status(err.status).json({ erro: err.message });
+    next(err);
+  }
+});
+
+// Pagamento de fatura: as faturas que a saída pode ter pago (para escolher à mão)
+router.get('/:id/faturas-candidatas', autenticar, async (req, res, next) => {
+  try {
+    const pessoaId = (req as any).usuario.id;
+    const id = lerId(req.params.id);
+    if (!id) return res.status(400).json({ erro: 'id inválido' });
+    res.json(await faturasParaLinha(pool, pessoaId, id));
+  } catch (err) {
+    if (err instanceof ErroDecisao) return res.status(err.status).json({ erro: err.message });
+    next(err);
+  }
+});
+
+// liga (ou, com fatura_id null, solta) a fatura de uma saída já marcada como pagamento de fatura
+router.put('/:id/fatura', autenticar, async (req, res, next) => {
+  try {
+    const pessoaId = (req as any).usuario.id;
+    const id = lerId(req.params.id);
+    if (!id) return res.status(400).json({ erro: 'id inválido' });
+    const faturaId = req.body?.fatura_id;
+    if (faturaId === undefined) return res.status(400).json({ erro: 'Informe fatura_id (ou null para soltar)' });
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+      const { avisos } = await ligarFaturaPaga(client, pessoaId, id, faturaId);
+      await client.query('COMMIT');
+      res.json({ id, fatura_id: faturaId, avisos });
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
   } catch (err) {
     if (err instanceof ErroDecisao) return res.status(err.status).json({ erro: err.message });
     next(err);
