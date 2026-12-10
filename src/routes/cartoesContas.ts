@@ -5,7 +5,15 @@ import pool from '../db';
 import { autenticar } from '../middleware/auth';
 import { ehNumeroValido } from '../utils/numero';
 import { hojeNoFuso } from '../utils/fuso';
-import { conferirSaldo, corrigirSaldoBase, desfazerCorrecao, ErroAjuste, saldoPeloLancado } from '../services/conferenciaSaldo';
+import {
+  ajustesDaCarteira,
+  conferirSaldo,
+  corrigirSaldoBase,
+  desfazerCorrecao,
+  ErroAjuste,
+  registrarAjusteDaCarteira,
+  saldoPeloLancado,
+} from '../services/conferenciaSaldo';
 import { acessoConta } from '../services/extrato/acessoConta';
 import { valorEmCentavos } from '../services/extrato/normalizar';
 import { CAPACIDADE_CARTEIRA, ERRO_CARTEIRA_FIXA, TIPO_CARTEIRA } from '../services/carteira';
@@ -284,6 +292,10 @@ async function atualizarCarteira(req: any, res: any, acesso: { papel: 'titular' 
   try {
     await client.query('BEGIN');
     if (gestores !== null) await gravarGestores(client, Number(req.params.id), gestores, pessoaId);
+    if (mudaSaldo) {
+      const hoje = hojeNoFuso(req.usuario.fuso_horario);
+      await registrarAjusteDaCarteira(client, pessoaId, Number(req.params.id), { saldo: Number(saldo), data: desde }, hoje);
+    }
     const { rows } = await client.query(
       `UPDATE cartoes_contas
           SET saldo_base = COALESCE($1, saldo_base), saldo_base_data = COALESCE($2, saldo_base_data),
@@ -422,6 +434,20 @@ async function setAtivo(req: any, res: any, next: any, ativo: boolean) {
 
 router.patch('/:id/ativar', autenticar, (req, res, next) => setAtivo(req, res, next, true));
 router.patch('/:id/desativar', autenticar, (req, res, next) => setAtivo(req, res, next, false));
+
+// Histórico das correções do valor na mão da carteira. Só o dono e quem lança por ele.
+router.get('/:id/ajustes-da-carteira', autenticar, async (req, res, next) => {
+  try {
+    const pessoaId = (req as any).usuario.id;
+    if (!Number.isInteger(Number(req.params.id))) return res.status(400).json({ erro: 'id inválido' });
+    const acesso = await papelNaConta(pessoaId, req.params.id);
+    if (acesso === 'nao_encontrado' || acesso.papel === null) return res.status(404).json({ erro: 'Carteira não encontrada' });
+    if (!acesso.carteira) return res.status(400).json({ erro: 'Só a carteira tem esse histórico.' });
+    res.json(await ajustesDaCarteira(pool, Number(req.params.id)));
+  } catch (err) {
+    next(err);
+  }
+});
 
 // Conferência com o saldo do banco, digitado pela pessoa. Só o titular e quem
 // gerencia a conta, mesmo que o saldo seja compartilhado com a casa.

@@ -259,7 +259,7 @@ async function ultimoAjuste(db: Consulta, contaId: number): Promise<Ajuste | nul
        FROM ajustes_saldo_base a
        JOIN cartoes_contas cc ON cc.id = a.cartao_conta_id
        LEFT JOIN pessoas p ON p.id = a.feito_por_id
-      WHERE a.cartao_conta_id = $1 AND a.desfeito_em IS NULL
+      WHERE a.cartao_conta_id = $1 AND a.desfeito_em IS NULL AND a.opcao <> 'carteira'
       ORDER BY a.id DESC LIMIT 1`,
     [contaId]
   );
@@ -471,6 +471,72 @@ export async function corrigirSaldoBase(
     [contaId, novo.opcao, antes.saldo_base, antes.saldo_base_data, reais(novo.centavos), novo.data, calculado === null ? null : reais(calculado), pessoaId]
   );
   await db.query('UPDATE cartoes_contas SET saldo_base = $2, saldo_base_data = $3 WHERE id = $1', [contaId, reais(novo.centavos), novo.data]);
+}
+
+export type AjusteDaCarteira = {
+  id: number;
+  valor_anterior: number | null;
+  valor_novo: number;
+  /** O que o Tenência esperava na mão naquela hora (nulo se não havia valor informado). */
+  esperado: number | null;
+  /** valor_novo - esperado: positivo sobrou, negativo faltou. */
+  diferenca: number | null;
+  feito_por_nome: string | null;
+  criado_em: string;
+};
+
+/**
+ * Registra a correção do valor na mão da carteira, antes de gravar o novo valor.
+ * Chame com a linha da carteira travada (FOR UPDATE), na mesma transação do UPDATE.
+ */
+export async function registrarAjusteDaCarteira(
+  db: Consulta,
+  pessoaId: number,
+  contaId: number,
+  novo: { saldo: number; data: string },
+  hoje: string
+): Promise<void> {
+  const { rows } = await db.query(
+    'SELECT saldo_base, saldo_base_data::text AS saldo_base_data FROM cartoes_contas WHERE id = $1 FOR UPDATE',
+    [contaId]
+  );
+  const antes = rows[0];
+  if (!antes) return;
+  const tinha = antes.saldo_base !== null && antes.saldo_base_data !== null;
+  const esperado = tinha
+    ? await saldoPeloLancado(db, contaId, { saldo: Number(antes.saldo_base), data: antes.saldo_base_data }, hoje)
+    : null;
+  await db.query(
+    `INSERT INTO ajustes_saldo_base
+       (cartao_conta_id, opcao, saldo_anterior, data_anterior, saldo_novo, data_nova, saldo_calculado, feito_por_id)
+     VALUES ($1, 'carteira', $2, $3, $4, $5, $6, $7)`,
+    [contaId, antes.saldo_base, antes.saldo_base_data, novo.saldo, novo.data, esperado, pessoaId]
+  );
+}
+
+/** As últimas correções do valor na mão, da mais nova para a mais antiga. */
+export async function ajustesDaCarteira(db: Consulta, contaId: number, limite = 50): Promise<AjusteDaCarteira[]> {
+  const { rows } = await db.query(
+    `SELECT a.id, a.saldo_anterior, a.saldo_novo, a.saldo_calculado, p.nome AS feito_por_nome, a.created_at
+       FROM ajustes_saldo_base a
+       LEFT JOIN pessoas p ON p.id = a.feito_por_id
+      WHERE a.cartao_conta_id = $1 AND a.opcao = 'carteira'
+      ORDER BY a.id DESC LIMIT $2`,
+    [contaId, limite]
+  );
+  return rows.map((a) => {
+    const esperado = a.saldo_calculado === null ? null : Number(a.saldo_calculado);
+    const novo = Number(a.saldo_novo);
+    return {
+      id: a.id,
+      valor_anterior: a.saldo_anterior === null ? null : Number(a.saldo_anterior),
+      valor_novo: novo,
+      esperado,
+      diferenca: esperado === null ? null : reais(centavos(novo) - centavos(esperado)),
+      feito_por_nome: a.feito_por_nome,
+      criado_em: new Date(a.created_at).toISOString(),
+    };
+  });
 }
 
 /** Volta ao saldo de partida anterior à última correção ainda vigente. */
