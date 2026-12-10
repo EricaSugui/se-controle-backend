@@ -73,6 +73,16 @@ export function ehPagamentoDeFatura(m: { acao: string | null; descricao: string 
   return /PAGAMENTO DE FATURA/.test(semAcento(m.acao)) || /^FATURA PAGA/.test(semAcento(m.descricao));
 }
 
+/** Saque (saída) ou depósito em dinheiro (entrada) na conta: o dinheiro muda de lugar, para a carteira ou vindo dela. */
+export function ehSaqueOuDeposito(m: { acao: string | null; descricao: string; valor: number | string }): boolean {
+  const acao = semAcento(m.acao);
+  const descricao = semAcento(m.descricao);
+  if (/FGTS|ANIVERSARIO/.test(`${acao} ${descricao}`)) return false;
+  return Number(m.valor) < 0
+    ? /\bSAQUE\b/.test(acao) || /^SAQUE\b/.test(descricao)
+    : /DEPOSITO EM DINHEIRO/.test(`${acao} ${descricao}`);
+}
+
 /**
  * Juros, IOF, tarifas, encargos e impostos cobrados na conta: rótulos do BTG
  * ("IOF limite da conta", categoria "Impostos e Tributos") e do Itaú
@@ -138,7 +148,8 @@ export async function listarMovimentos(
     comPagamentoDeAcerto = true,
     comTransferencia = true,
     comConciliacaoMultipla = false,
-  }: { estornoNasEntradas?: boolean; comPagamentoDeAcerto?: boolean; comTransferencia?: boolean; comConciliacaoMultipla?: boolean } = {}
+    comCarteira = false,
+  }: { estornoNasEntradas?: boolean; comPagamentoDeAcerto?: boolean; comTransferencia?: boolean; comConciliacaoMultipla?: boolean; comCarteira?: boolean } = {}
 ) {
   const lote = await lerLote(db, pessoaId, importacaoId);
   if (!lote) return null;
@@ -243,7 +254,7 @@ export async function listarMovimentos(
   const casasDoAcerto = comPagamentoDeAcerto && !ehCartao ? await casasParaAcerto(db, pessoaId, importacao.cartao_conta_id) : [];
 
   const comContas = comTransferencia && !ehCartao;
-  const contasDaTransferencia = comContas ? await contasParaTransferencia(db, pessoaId, importacao.cartao_conta_id) : [];
+  const contasDaTransferencia = comContas ? await contasParaTransferencia(db, pessoaId, importacao.cartao_conta_id, comCarteira) : [];
   const contasComQuitacao = [];
   for (const c of contasDaTransferencia) {
     contasComQuitacao.push({ ...c, casas_para_quitar: c.repasse ? await casasParaQuitar(db, importacao.titular_id, c.titular_id) : [] });
@@ -267,7 +278,7 @@ export async function listarMovimentos(
   };
   const ultimaUsada = comContas ? await ultimaContaUsada(db, importacao.cartao_conta_id) : null;
   // o que parece transferência é para a própria titular: repasse não se propõe sozinho
-  const proprias = contasDaTransferencia.filter((c) => !c.repasse);
+  const proprias = contasDaTransferencia.filter((c) => !c.repasse && c.tipo !== 'dinheiro');
   const contaProposta = proprias.find((c) => c.id === ultimaUsada)?.id ?? (proprias.length === 1 ? proprias[0].id : null);
   const comOutraConta = (m: any, sugestoes: Sugestao[]): Sugestao[] => {
     const informada = contaInformada(m);
@@ -281,6 +292,11 @@ export async function listarMovimentos(
     const validas = sugestoes.filter(
       (s) => s.decisao !== 'transferencia' || (comContas && contasDaTransferencia.some((c) => 'conta_id' in s && c.id === s.conta_id))
     );
+    // saque (ou depósito em dinheiro): a carteira da titular é o outro lado; a memória, se houver, vale mais
+    const carteira = contasDaTransferencia.find((c) => c.tipo === 'dinheiro');
+    if (carteira && ehSaqueOuDeposito(m) && !validas.some((s) => s.decisao === 'transferencia')) {
+      return [{ origem: 'transferencia', decisao: 'transferencia', conta_id: carteira.id }, ...validas];
+    }
     if (contasDaTransferencia.length === 0 || validas.some((s) => s.decisao === 'transferencia')) return validas;
     // o que parece (ou já foi marcado como) transferência passa a propor a outra conta
     const i = validas.findIndex((s) => s.decisao === 'sem_lancamento' && s.motivo === 'transferencia');

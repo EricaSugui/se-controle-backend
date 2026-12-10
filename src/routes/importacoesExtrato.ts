@@ -161,6 +161,7 @@ router.get('/:id/movimentos', autenticar, async (req, res, next) => {
       comPagamentoDeAcerto: clienteSuporta(req, 'pagamento-de-acerto'),
       comTransferencia: clienteSuporta(req, 'transferencia-entre-contas'),
       comConciliacaoMultipla: clienteSuporta(req, 'conciliacao-multipla'),
+      comCarteira: clienteSuporta(req, 'carteira'),
     });
     if (!revisao) return res.status(404).json({ erro: 'Importação não encontrada' });
     res.json(revisao);

@@ -24,6 +24,7 @@ const FATURA = '2026-08-10;Pagamento de fatura;Fatura Paga Itau;FATURA PAGA ITAU
 const PARA_MIM = '2026-08-11;Pix enviado;FULANA BELTRANA DE TAL;PIX TRANSF FULANA 11/08;PIX;-100,00;';
 const SALARIO = '2026-08-05;Entrada;PAGTO SALARIO;PAGTO SALARIO;CONTA_CORRENTE;3.000,00;';
 const ENTRADA = '2026-08-09;Entrada de parcelamento;Cartao;ENTRADA PARCELAMENTO CARTAO;CONTA_CORRENTE;-86,64;';
+const SAQUE = '2026-08-12;Saque;Caixa 24h;SAQUE CAIXA 24H;CONTA_CORRENTE;-200,00;';
 const IOF = '2026-08-03;IOF limite da conta;BANCO;IOF LIMITE DA CONTA;CONTA_CORRENTE;-0,29;';
 
 descrever('revisão do extrato (banco real)', () => {
@@ -143,6 +144,22 @@ descrever('revisão do extrato (banco real)', () => {
     expect((await linha(lote, 'ENTRADA PARCELAMENTO CARTAO')).sugestoes).toEqual([
       { origem: 'fatura', decisao: 'sem_lancamento', motivo: 'fatura', nota: 'Entrada do parcelamento da fatura' },
     ]);
+  });
+
+  it('o saque propõe a carteira da titular como a outra conta, e só para app que conhece a carteira', async () => {
+    const carteira = (await db.query(`INSERT INTO cartoes_contas (nome, tipo, titular_id) VALUES ('Carteira', 'dinheiro', $1) RETURNING id`, [pessoaId])).rows[0].id;
+    const lote = await importar([SAQUE, PADARIA]);
+    const com = (await listarMovimentos(db, pessoaId, lote, 'todos', { comCarteira: true }))!.movimentos;
+    expect(com.find((m) => m.descricao === 'SAQUE CAIXA 24H')!.sugestoes[0]).toMatchObject({ decisao: 'transferencia', conta_id: carteira });
+    // a padaria não é saque: nenhuma proposta de transferência
+    expect(com.find((m) => m.descricao.startsWith('PIX QRS PADARIA'))!.sugestoes.some((x) => x.decisao === 'transferencia')).toBe(false);
+    const sem = (await listarMovimentos(db, pessoaId, lote, 'todos'))!.movimentos;
+    expect(sem.find((m) => m.descricao === 'SAQUE CAIXA 24H')!.sugestoes.some((x) => 'conta_id' in x && x.conta_id === carteira)).toBe(false);
+    // decidir cria a transferência para a carteira, sem linha do outro lado
+    const l = com.find((m) => m.descricao === 'SAQUE CAIXA 24H')!;
+    await registrarDecisao(db, pessoaId, l.id, { transferencia_nova: { conta_id: carteira } });
+    expect((await linha(lote, 'SAQUE CAIXA 24H')).status).toBe('resolvido');
+    expect((await db.query('SELECT conta_origem_id, conta_destino_id FROM transferencias WHERE conta_destino_id = $1', [carteira])).rows).toHaveLength(1);
   });
 
   it('sugere despesa em "Impostos e taxas" para IOF e juros', async () => {
