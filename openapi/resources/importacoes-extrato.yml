@@ -633,6 +633,96 @@ paths:
         "404":
           $ref: "../components/responses.yml#/responses/NaoEncontrado"
 
+  movimentos-bancarios-id-faturas-candidatas:
+    get:
+      tags: [Importação de Extrato]
+      summary: As faturas que uma saída pode ter pago
+      description: >
+        Desde 3.62.0. Para escolher à mão a fatura de um pagamento de fatura (pendente ou já marcado). Só
+        saída de conta (400 em entrada ou linha de cartão). Titular da conta ou quem a gerencia.
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      responses:
+        "200":
+          description: "`candidatas` (FaturaCandidata, na ordem de preferência) e `sugerida` (fatura_id ou null)."
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  candidatas:
+                    type: array
+                    items:
+                      $ref: "#/schemas/FaturaCandidata"
+                  sugerida:
+                    type: integer
+                    nullable: true
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+
+  movimentos-bancarios-id-fatura:
+    put:
+      tags: [Importação de Extrato]
+      summary: Liga ou solta a fatura de um pagamento de fatura
+      description: >
+        Desde 3.62.0. A linha precisa estar marcada como pagamento de fatura (409 se não); o resto da decisão
+        não muda. fatura_id null solta. Mesmas regras de fatura_id da decisão. Também é o caminho da tela da
+        fatura (GET /faturas/{id}/pagamentos-para-ligar).
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: integer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [fatura_id]
+              properties:
+                fatura_id:
+                  type: integer
+                  nullable: true
+      responses:
+        "200":
+          description: Ligada (ou solta)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: integer }
+                  fatura_id: { type: integer, nullable: true }
+                  avisos:
+                    type: array
+                    items: { type: string }
+        "400":
+          $ref: "../components/responses.yml#/responses/ErroValidacao"
+        "401":
+          $ref: "../components/responses.yml#/responses/NaoAutenticado"
+        "404":
+          $ref: "../components/responses.yml#/responses/NaoEncontrado"
+        "409":
+          description: A linha não está marcada como pagamento de fatura
+          content:
+            application/json:
+              schema:
+                $ref: "../components/common-schemas.yml#/schemas/Erro"
+
   movimentos-bancarios-id-transferencia:
     delete:
       tags: [Importação de Extrato]
@@ -1066,6 +1156,14 @@ schemas:
         type: string
         nullable: true
         description: Só com motivo.
+      fatura_id:
+        type: integer
+        nullable: true
+        description: >
+          Desde 3.62.0, só com motivo fatura numa saída de conta (não de cartão): a fatura do Tenência que a saída
+          pagou, de um cartão de crédito da titular da conta (404 se não for). null deixa sem fatura; sem o campo,
+          a linha que já era pagamento de fatura mantém a fatura ligada. Com outro motivo, 400. Se a fatura passar
+          do total, vem um aviso em avisos.
 
   MovimentoRevisao:
     type: object
@@ -1136,7 +1234,7 @@ schemas:
           outra_conta_tipo, outra_titular_nome, repasse, falta_outro_lado e
           valor_outra_linha — com sinal, nulo se só esta está ligada —,
           pendente_de_confirmacao, contestado, contestacao e quita_casa_nome) ou sem_lancamento (motivo e
-          nota; com motivo divida, também divida_id, divida_descricao e, na saída, divida_parcela e divida_entrada). Sem `pagamento-de-acerto` ou `transferencia-entre-contas` em
+          nota; com motivo divida, também divida_id, divida_descricao e, na saída, divida_parcela e divida_entrada; com motivo fatura, desde 3.62.0, fatura_paga: a fatura ligada, como FaturaResumida, ou null). Sem `pagamento-de-acerto` ou `transferencia-entre-contas` em
           X-App-Suporta, o acerto ou a transferência vem como sem_lancamento
           com motivo transferencia.
       transferencias_registradas:
@@ -1208,7 +1306,21 @@ schemas:
             ou transferencia), com preenchimento, motivo, o candidato (e a
             parcela, na fatura) ou a outra conta (conta_id; nulo quando parece
             transferência e falta escolher). Na fatura, a parcela de compra já
-            lançada vem antes da memória.
+            lançada vem antes da memória. Desde 3.62.0, a sugestão de
+            pagamento de fatura (sem_lancamento, motivo fatura) numa saída de
+            conta traz fatura_id e fatura (FaturaResumida) quando a escolha é
+            clara: o nome de um só cartão na descrição, ou, sem nome, uma só
+            fatura em que o que falta é igual ao valor.
+      faturas_candidatas:
+        type: array
+        description: >
+          Desde 3.62.0. Saída de conta sugerida ou marcada como pagamento de
+          fatura: as faturas dos cartões de crédito da titular que vencem de 10
+          dias antes a 40 dias depois da linha, na ordem de preferência (o
+          cartão nomeado na descrição, o valor igual ao que falta, a fatura
+          ainda não quitada, o vencimento mais perto). Ausente nas outras linhas.
+        items:
+          $ref: "#/schemas/FaturaCandidata"
       candidatos:
         type: array
         items:
@@ -1251,6 +1363,28 @@ schemas:
             conversao:
               type: string
               enum: [estimada, confirmada]
+
+  FaturaResumida:
+    type: object
+    properties:
+      fatura_id: { type: integer }
+      cartao_nome: { type: string }
+      mes_referencia: { type: string, example: NOV-26 }
+      data_vencimento: { type: string, format: date }
+
+  FaturaCandidata:
+    allOf:
+      - $ref: "#/schemas/FaturaResumida"
+      - type: object
+        properties:
+          cartao_conta_id: { type: integer }
+          total: { type: number }
+          falta: { type: number, description: O que falta pagar sem contar a própria linha. }
+          situacao:
+            type: string
+            enum: [aberta, paga_em_parte, paga, parcelada, paga_a_mais]
+          pelo_nome: { type: boolean, description: O nome do cartão aparece na descrição da linha. }
+          valor_igual: { type: boolean, description: O valor da linha é exatamente o que falta. }
 
   RevisaoImportacao:
     type: object

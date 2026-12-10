@@ -16,6 +16,13 @@ import {
 import { ehEstornoSql, ErroEstorno, ESTORNADO_EXPR, PARCELAS_CANCELADAS_EXPR, registrarEstorno, registrarEstornoAIdentificar } from '../estorno';
 import { lerVinculos, primeiraCompraSql, primeiraParcelaSql, resumirVinculos, temDespesaSql, type Vinculo } from './vinculos';
 import { combinacoesQueSomam } from './somaDeDespesas';
+import { avisoDaFatura, ErroPagamentoDeFatura, faturasCandidatas, validarFaturaParaLinha, type FaturaCandidata } from '../pagamentoDeFatura';
+
+/** A fatura que uma saída paga, como a revisão mostra. */
+export type FaturaResumida = { fatura_id: number; cartao_nome: string; mes_referencia: string; data_vencimento: string };
+const resumida = (c: FaturaCandidata): FaturaResumida => ({
+  fatura_id: c.fatura_id, cartao_nome: c.cartao_nome, mes_referencia: c.mes_referencia, data_vencimento: c.data_vencimento,
+});
 
 export { ehParaATitular };
 
@@ -47,7 +54,8 @@ export type Candidato = {
 export type Sugestao =
   | { origem: 'memoria' | 'juros'; decisao: 'compra'; preenchimento: Record<string, unknown> }
   | { origem: 'memoria'; decisao: 'receita'; preenchimento: Record<string, unknown> }
-  | { origem: 'memoria' | 'fatura' | 'transferencia' | 'estorno'; decisao: 'sem_lancamento'; motivo: string; nota: string | null }
+  // fatura_id: a fatura que a saída paga, quando a escolha é clara (pagamento de fatura unido)
+  | { origem: 'memoria' | 'fatura' | 'transferencia' | 'estorno'; decisao: 'sem_lancamento'; motivo: string; nota: string | null; fatura_id?: number; fatura?: FaturaResumida }
   | { origem: 'candidato'; decisao: 'vinculo'; tipo: 'compra' | 'receita'; id: number; parcela?: number | null }
   | { origem: 'candidato'; decisao: 'acerto'; pagamento_id: number }
   | { origem: 'candidato'; decisao: 'transferencia'; transferencia_id: number }
@@ -126,7 +134,7 @@ const COLUNAS_MOVIMENTO = `
   mb.tipo_banco, mb.chave_memoria, ${primeiraCompraSql('mb')} AS compra_id, mb.receita_id, mb.motivo_sem_lancamento, mb.nota,
   mb.decidido_em, mb.parcela_numero, mb.parcela_total, ${primeiraParcelaSql('mb')} AS compra_parcela,
   mb.moeda_original, mb.valor_original, mb.acerto_pagamento_id, mb.transferencia_id, mb.divida_id, mb.divida_parcela_id, mb.divida_antecipacao_id, mb.divida_entrada,
-  mb.outro_banco, mb.outra_conta_final,
+  mb.outro_banco, mb.outra_conta_final, mb.fatura_paga_id,
   CASE WHEN ${temDespesaSql('mb')} OR mb.receita_id IS NOT NULL OR mb.motivo_sem_lancamento IS NOT NULL
          OR mb.acerto_pagamento_id IS NOT NULL OR mb.transferencia_id IS NOT NULL
        THEN 'resolvido' ELSE 'pendente' END AS status`;
@@ -305,7 +313,38 @@ export async function listarMovimentos(
     return [...validas.slice(0, i), proposta, ...(marca.origem === 'memoria' ? [marca] : []), ...validas.slice(i + 1)];
   };
 
+  const sugestoesDaLinha = new Map<number, Sugestao[]>(
+    pendentes.map((m) => [
+      m.id,
+      comOutraConta(m, sugerir(m, candidatos.get(m.id) ?? [], memorias.get(m.chave_memoria) ?? [], titular_nome, categoriaTaxas, ehCartao, valoresParcelados)),
+    ])
+  );
+  const ehSugestaoDeFatura = (s: Sugestao) => s.decisao === 'sem_lancamento' && s.motivo === 'fatura';
+  // saídas da conta que pagam (ou parecem pagar) fatura: as faturas que podem ter pago
+  const deFatura = ehCartao
+    ? []
+    : visiveis.filter(
+        (m) =>
+          Number(m.valor) < 0 &&
+          (m.status === 'resolvido' ? m.motivo_sem_lancamento === 'fatura' : (sugestoesDaLinha.get(m.id) ?? []).some(ehSugestaoDeFatura))
+      );
+  const faturasDaLinha = await faturasCandidatas(
+    db,
+    deFatura.map((m) => ({ ...m, titular_id: importacao.titular_id }))
+  );
+  // a fatura ligada pode estar fora da janela (ligada à mão)
+  const ligadas = [...new Set(deFatura.map((m) => m.fatura_paga_id).filter((id) => id))];
+  const { rows: faturasLigadas } = ligadas.length
+    ? await db.query(
+        `SELECT f.id AS fatura_id, cc.nome AS cartao_nome, f.mes_referencia, f.data_vencimento::text AS data_vencimento
+           FROM faturas f JOIN cartoes_contas cc ON cc.id = f.cartao_conta_id WHERE f.id = ANY($1::int[])`,
+        [ligadas]
+      )
+    : { rows: [] };
+  const faturaLigada = new Map<number, FaturaResumida>(faturasLigadas.map((f: FaturaResumida) => [f.fatura_id, f]));
+
   const movimentos = visiveis.map((m) => {
+    const daFatura = faturasDaLinha.get(m.id);
     const base = {
       id: m.id,
       data_lancamento: m.data_lancamento,
@@ -321,11 +360,13 @@ export async function listarMovimentos(
       moeda_original: m.moeda_original ?? null,
       valor_original: m.valor_original === null || m.valor_original === undefined ? null : Number(m.valor_original),
       status: m.status,
+      ...(daFatura ? { faturas_candidatas: daFatura.candidatas } : {}),
     };
     if (m.status === 'resolvido') {
+      const decisao = descreverDecisao(m, { comPagamentoDeAcerto, comTransferencia, vinculos: vinculosDasLinhas.get(m.id) });
       return {
         ...base,
-        decisao: descreverDecisao(m, { comPagamentoDeAcerto, comTransferencia, vinculos: vinculosDasLinhas.get(m.id) }),
+        decisao: m.motivo_sem_lancamento === 'fatura' ? { ...decisao, fatura_paga: faturaLigada.get(m.fatura_paga_id) ?? null } : decisao,
         sugestoes: [], candidatos: [], pagamentos_de_acerto: [],
         transferencias_registradas: transferencias.get(m.id) ?? [],
         pares_de_transferencia: pares.get(m.id) ?? [],
@@ -335,9 +376,9 @@ export async function listarMovimentos(
     const pagamentos = acertos.get(m.id) ?? [];
     const registradas = transferencias.get(m.id) ?? [];
     const meusPares = pares.get(m.id) ?? [];
-    const sugestoes = comOutraConta(
-      m,
-      sugerir(m, meus, memorias.get(m.chave_memoria) ?? [], titular_nome, categoriaTaxas, ehCartao, valoresParcelados)
+    const sugerida = daFatura?.sugerida ? daFatura.candidatas.find((c) => c.fatura_id === daFatura.sugerida) : undefined;
+    const sugestoes = (sugestoesDaLinha.get(m.id) ?? []).map((s) =>
+      sugerida && ehSugestaoDeFatura(s) ? { ...s, fatura_id: sugerida.fatura_id, fatura: resumida(sugerida) } : s
     );
     return {
       ...base,
@@ -871,7 +912,8 @@ export type EntradaDecisao =
   | { repasse_pessoa: { pessoa_id: number; quita_casa_id?: number | null } }
   | { transferencia_par: { movimento_id: number } }
   | { transferencia_manual: { movimento_id?: number; transferencia_id?: number } }
-  | { motivo: 'fatura' | 'transferencia' | 'estorno' | 'outro'; nota?: string | null }
+  // fatura_id, só com motivo 'fatura': a fatura que a saída pagou; null solta; sem o campo, mantém a que estava
+  | { motivo: 'fatura' | 'transferencia' | 'estorno' | 'outro'; nota?: string | null; fatura_id?: number | null }
   // crédito de uma dívida: o dinheiro do empréstimo que entrou na conta
   | { motivo: 'divida'; divida_id: number; parcela?: number | null; antecipacao_id?: number | null; entrada?: boolean; nota?: string | null };
 
@@ -901,7 +943,8 @@ const MOTIVOS_ACEITOS = [...MOTIVOS, 'divida'];
 /** Linha que a pessoa pode decidir: da conta em que é titular ou que gerencia. */
 async function lerMovimento(db: Consulta, pessoaId: number, movimentoId: number) {
   const { rows } = await db.query(
-    `SELECT mb.id, mb.valor, mb.cartao_conta_id, mb.transferencia_id, cc.tipo AS conta_tipo
+    `SELECT mb.id, mb.valor, mb.cartao_conta_id, mb.transferencia_id, cc.tipo AS conta_tipo, cc.titular_id,
+            mb.motivo_sem_lancamento, mb.fatura_paga_id
        FROM movimentos_bancarios mb
        JOIN cartoes_contas cc ON cc.id = mb.cartao_conta_id
       WHERE mb.id = $1
@@ -972,6 +1015,7 @@ export async function registrarDecisao(
   let dividaParcelaId: number | null = null;
   let dividaAntecipacaoId: number | null = null;
   let dividaEntrada = false;
+  let faturaPagaId: number | null = null;
 
   if ('repasse_pessoa' in entrada) {
     try {
@@ -1121,6 +1165,22 @@ export async function registrarDecisao(
     }
     motivo = entrada.motivo;
     nota = entrada.nota?.trim() || null;
+    if (motivo === 'fatura') {
+      const informada = (entrada as { fatura_id?: unknown }).fatura_id;
+      if (informada === undefined) {
+        // app que não conhece a ligação: trocar só a nota não solta a fatura
+        faturaPagaId = movimento.motivo_sem_lancamento === 'fatura' ? movimento.fatura_paga_id ?? null : null;
+      } else if (informada !== null) {
+        try {
+          faturaPagaId = await validarFaturaParaLinha(db, movimento, informada);
+        } catch (err) {
+          if (err instanceof ErroPagamentoDeFatura) throw new ErroDecisao(err.status, err.message);
+          throw err;
+        }
+      }
+    } else if ((entrada as { fatura_id?: unknown }).fatura_id !== undefined && (entrada as { fatura_id?: unknown }).fatura_id !== null) {
+      throw new ErroDecisao(400, 'fatura_id só vale com o motivo "fatura".');
+    }
   } else {
     throw new ErroDecisao(400, 'Informe compra_id, receita_id ou motivo');
   }
@@ -1132,9 +1192,10 @@ export async function registrarDecisao(
       `UPDATE movimentos_bancarios
           SET receita_id = $2, motivo_sem_lancamento = $3, nota = $4,
               decidido_por_id = $5, decidido_em = now(), acerto_pagamento_id = $6,
-              transferencia_id = $7, divida_id = $8, divida_parcela_id = $9, divida_antecipacao_id = $10, divida_entrada = $11
+              transferencia_id = $7, divida_id = $8, divida_parcela_id = $9, divida_antecipacao_id = $10, divida_entrada = $11,
+              fatura_paga_id = $12
         WHERE id = $1`,
-      [movimentoId, receitaId, motivo, nota, pessoaId, pagamentoId, transferenciaId, dividaId, dividaParcelaId, dividaAntecipacaoId, dividaEntrada]
+      [movimentoId, receitaId, motivo, nota, pessoaId, pagamentoId, transferenciaId, dividaId, dividaParcelaId, dividaAntecipacaoId, dividaEntrada, faturaPagaId]
     );
     if (dividaParcelaId !== null) {
       // a parcela passou pelo banco: vale como paga, tenha vencido ou não
@@ -1158,6 +1219,7 @@ export async function registrarDecisao(
   const fonte = movimento.conta_tipo === 'credito' ? 'fatura' : 'extrato';
   if (confirmar) avisos.push(...(await confirmarConversao(db, confirmar, fonte)));
   if (confirmarReceita) avisos.push(await confirmarConversaoReceita(db, confirmarReceita, fonte));
+  if (faturaPagaId !== null && faturaPagaId !== movimento.fatura_paga_id) avisos.push(...(await avisoDaFatura(db, faturaPagaId)));
   return { avisos };
 }
 
@@ -1206,7 +1268,7 @@ async function ligarOutraLinha(db: Consulta, pessoaId: number, movimentoId: numb
   await soltarParcelaDaLinha(db, movimentoId);
   await db.query(
     `UPDATE movimentos_bancarios
-        SET transferencia_id = $2, motivo_sem_lancamento = NULL, divida_id = NULL, divida_parcela_id = NULL, divida_antecipacao_id = NULL, divida_entrada = false, nota = NULL, decidido_por_id = $3, decidido_em = now()
+        SET transferencia_id = $2, motivo_sem_lancamento = NULL, fatura_paga_id = NULL, divida_id = NULL, divida_parcela_id = NULL, divida_antecipacao_id = NULL, divida_entrada = false, nota = NULL, decidido_por_id = $3, decidido_em = now()
       WHERE id = $1`,
     [movimentoId, transferenciaId, pessoaId]
   );
@@ -1513,7 +1575,7 @@ export async function desfazerDecisao(db: Consulta, pessoaId: number, movimentoI
   await db.query('DELETE FROM movimento_compras WHERE movimento_id = $1', [movimentoId]);
   await db.query(
     `UPDATE movimentos_bancarios
-        SET receita_id = NULL, motivo_sem_lancamento = NULL, nota = NULL, divida_id = NULL, divida_parcela_id = NULL, divida_antecipacao_id = NULL, divida_entrada = false,
+        SET receita_id = NULL, motivo_sem_lancamento = NULL, fatura_paga_id = NULL, nota = NULL, divida_id = NULL, divida_parcela_id = NULL, divida_antecipacao_id = NULL, divida_entrada = false,
             acerto_pagamento_id = NULL,
             decidido_por_id = NULL, decidido_em = NULL
       WHERE id = $1`,
@@ -1789,4 +1851,45 @@ export async function sugerirPorSoma(db: Consulta, pessoaId: number, movimentoId
     });
     return { despesas, total: falta / 100 };
   });
+}
+
+// ---------------------------------------------------------------------------
+// Pagamento de fatura ligado à fatura que pagou (entrega 1). Plano:
+// se-controle-workspace, docs/planos/pagamento-de-fatura-unido.md.
+// ---------------------------------------------------------------------------
+
+/** As faturas que a saída pode ter pago, para escolher à mão. */
+export async function faturasParaLinha(db: Consulta, pessoaId: number, movimentoId: number) {
+  const movimento = await lerMovimento(db, pessoaId, movimentoId);
+  if (!movimento) throw new ErroDecisao(404, 'Movimento não encontrado');
+  if (Number(movimento.valor) >= 0 || movimento.conta_tipo === 'credito') {
+    throw new ErroDecisao(400, 'Só a saída de uma conta pode ser ligada à fatura que pagou.');
+  }
+  const { rows } = await db.query('SELECT data_lancamento::text AS data_lancamento, descricao FROM movimentos_bancarios WHERE id = $1', [movimentoId]);
+  const linha = { ...movimento, ...rows[0] };
+  return (await faturasCandidatas(db, [linha])).get(movimentoId)!;
+}
+
+/**
+ * Liga (ou, com null, solta) a fatura de uma saída já marcada como pagamento de
+ * fatura, sem mexer no resto da decisão. Precisa de transação.
+ */
+export async function ligarFaturaPaga(db: Consulta, pessoaId: number, movimentoId: number, faturaId: unknown) {
+  const movimento = await lerMovimento(db, pessoaId, movimentoId);
+  if (!movimento) throw new ErroDecisao(404, 'Movimento não encontrado');
+  if (movimento.motivo_sem_lancamento !== 'fatura') {
+    throw new ErroDecisao(409, 'Esta linha não está marcada como pagamento de fatura.');
+  }
+  await db.query('SELECT 1 FROM movimentos_bancarios WHERE id = $1 FOR UPDATE', [movimentoId]);
+  let id: number | null = null;
+  if (faturaId !== null) {
+    try {
+      id = await validarFaturaParaLinha(db, movimento, faturaId);
+    } catch (err) {
+      if (err instanceof ErroPagamentoDeFatura) throw new ErroDecisao(err.status, err.message);
+      throw err;
+    }
+  }
+  await db.query('UPDATE movimentos_bancarios SET fatura_paga_id = $2 WHERE id = $1', [movimentoId, id]);
+  return { avisos: id !== null && id !== movimento.fatura_paga_id ? await avisoDaFatura(db, id) : [] };
 }
