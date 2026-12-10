@@ -874,8 +874,8 @@ schemas:
           **Carteira**: com forma de pagamento `usa_carteira` e sem conta, a
           despesa sai da carteira de quem lança, na moeda da casa. Na edição,
           mantém a carteira que já tinha; a despesa em dinheiro anterior à
-          carteira continua sem conta. Forma que não usa carteira tira a
-          carteira.
+          carteira continua sem conta. Forma com `aceita_carteira` (Boleto)
+          mantém a carteira informada; as demais tiram a carteira.
         example: 2
       forma_pagamento_id:
         type: integer
@@ -888,7 +888,7 @@ schemas:
         description: >
           "Dinheiro de quem": usa a carteira desta pessoa, que precisa ser da
           casa, ter login e ter autorizado quem lança (ver o PUT da carteira).
-          Só com forma `usa_carteira` (400 nas outras).
+          Só com forma `aceita_carteira` (400 nas outras).
         example: null
       data:
         type: string
@@ -1126,7 +1126,18 @@ schemas:
           em_acerto:
             type: boolean
             readOnly: true
-            description: Só em GET /compras/{id}.
+            description: Se a compra já entrou num acerto confirmado (desde 3.59.0 também na lista).
+          acerto_em:
+            type: string
+            format: date-time
+            nullable: true
+            readOnly: true
+            description: Quando foi confirmado o acerto mais recente em que a compra entrou; null fora de acerto.
+          lancado_por_nome:
+            type: string
+            nullable: true
+            readOnly: true
+            description: Nome de quem registrou a compra.
           estornos:
             type: array
             readOnly: true
@@ -1309,6 +1320,20 @@ schemas:
       pode_editar:
         type: boolean
         description: Verdadeiro se o usuário registrou a compra ou é admin na casa dela.
+      lancado_por_id:
+        type: integer
+        nullable: true
+      lancado_por_nome:
+        type: string
+        nullable: true
+      em_acerto:
+        type: boolean
+        description: Se a compra já entrou num acerto confirmado.
+      acerto_em:
+        type: string
+        format: date-time
+        nullable: true
+        description: Quando foi confirmado o acerto mais recente em que a compra entrou.
       moeda_original:
         type: string
         nullable: true

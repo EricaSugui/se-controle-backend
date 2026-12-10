@@ -265,6 +265,28 @@ descrever('carteira de dinheiro vivo (banco real)', () => {
     });
   });
 
+  it('boleto pago em dinheiro fica na carteira escolhida; sem conta, fica sem conta', async () => {
+    await pedir('GET', '/auth/me');
+    const carteira = await carteiraDe(ana);
+    const boleto = (await um(`SELECT id FROM formas_pagamento WHERE aceita_carteira AND NOT usa_carteira AND lower(nome) = 'boleto'`)).id;
+
+    const naLoterica = await pedir('POST', '/compras', despesa({ forma_pagamento_id: boleto, cartao_conta_id: carteira }));
+    expect(naLoterica.status).toBe(201);
+    expect(await contaDa(naLoterica.corpo.id)).toBe(carteira);
+
+    const semConta = await pedir('POST', '/compras', despesa({ forma_pagamento_id: boleto, cartao_conta_id: null }));
+    expect(await contaDa(semConta.corpo.id)).toBeNull();
+
+    await autorizar(bia, [ana]);
+    const daBia = await pedir('POST', '/compras', despesa({ forma_pagamento_id: boleto, dinheiro_de_pessoa_id: bia }));
+    expect(await contaDa(daBia.corpo.id)).toBe(await carteiraDe(bia));
+
+    // PIX continua sem aceitar a carteira
+    const pixNaCarteira = await pedir('POST', '/compras', despesa({ forma_pagamento_id: pix, cartao_conta_id: carteira }));
+    expect(await contaDa(pixNaCarteira.corpo.id)).toBeNull();
+    expect((await pedir('POST', '/compras', despesa({ forma_pagamento_id: pix, dinheiro_de_pessoa_id: bia }))).status).toBe(400);
+  });
+
   it('respeita a conta informada que não é carteira', async () => {
     const { corpo } = await pedir('POST', '/compras', despesa({ cartao_conta_id: banco }));
     expect(await contaDa(corpo.id)).toBe(banco);

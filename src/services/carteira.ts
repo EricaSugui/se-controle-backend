@@ -60,10 +60,16 @@ export type PedidoDeDespesa = {
   anterior?: Anterior;
 };
 
+/** usa: sem conta, sai da carteira (Dinheiro). aceita: a carteira pode ser escolhida (Dinheiro e Boleto, pago na lotérica). */
+async function carteiraNaForma(db: Consulta, formaId: unknown): Promise<{ usa: boolean; aceita: boolean }> {
+  if (formaId === undefined || formaId === null) return { usa: false, aceita: false };
+  const { rows } = await db.query('SELECT usa_carteira, aceita_carteira FROM formas_pagamento WHERE id = $1', [formaId]);
+  const usa = rows[0]?.usa_carteira === true;
+  return { usa, aceita: usa || rows[0]?.aceita_carteira === true };
+}
+
 async function formaUsaCarteira(db: Consulta, formaId: unknown): Promise<boolean> {
-  if (formaId === undefined || formaId === null) return false;
-  const { rows } = await db.query('SELECT usa_carteira FROM formas_pagamento WHERE id = $1', [formaId]);
-  return rows[0]?.usa_carteira === true;
+  return (await carteiraNaForma(db, formaId)).usa;
 }
 
 async function titularDaCarteira(db: Consulta, contaId: number | null | undefined): Promise<number | null> {
@@ -97,10 +103,20 @@ export async function contaDaDespesa(db: Consulta, pedido: PedidoDeDespesa): Pro
   const { casaId, formaPagamentoId, contaId, lancadorId, dinheiroDePessoaId, anterior } = pedido;
   const escolheuDono = dinheiroDePessoaId !== undefined && dinheiroDePessoaId !== null;
 
-  if (!(await formaUsaCarteira(db, formaPagamentoId))) {
-    if (escolheuDono) throw new ErroCarteira('"Dinheiro de quem" só vale para a forma de pagamento em dinheiro.');
-    // a forma deixou de ser dinheiro: a carteira sai
-    return (await ehCarteira(db, contaId)) ? null : contaId;
+  const forma = await carteiraNaForma(db, formaPagamentoId);
+  if (!forma.usa) {
+    const naCarteira = forma.aceita && (escolheuDono || (await ehCarteira(db, contaId)));
+    if (!naCarteira) {
+      if (escolheuDono) throw new ErroCarteira('"Dinheiro de quem" só vale para dinheiro ou boleto.');
+      // a forma não aceita a carteira: a carteira sai
+      return (await ehCarteira(db, contaId)) ? null : contaId;
+    }
+    // boleto pago em dinheiro: a carteira escolhida; sem conta, fica sem conta (nunca a carteira por padrão)
+    const dono = escolheuDono
+      ? await donoPedido(db, casaId, dinheiroDePessoaId, lancadorId, await titularDaCarteira(db, anterior?.cartao_conta_id))
+      : await titularDaCarteira(db, contaId);
+    const moeda = await moedaDaCasa(db, casaId);
+    return moeda === null || dono === null ? null : garantirCarteira(db, dono, moeda);
   }
 
   // Conta informada que não é carteira é respeitada. Exceção: na edição, quando

@@ -68,6 +68,18 @@ const VALOR_TOTAL_EXPR = `
   (SELECT sum(p3.valor) FROM parcelas p3 WHERE p3.compra_id = c.id) AS valor_total
 `;
 
+// Se a compra já entrou num acerto confirmado e quando: o app troca o Editar
+// por "Corrigir valor" (à vista) e avisa na exclusão que ela vira estorno.
+const ACERTO_EXPR = `
+  EXISTS (SELECT 1 FROM acerto_despesas ad WHERE ad.origem_id = c.id AND ad.contada) AS em_acerto,
+  (SELECT max(a.confirmado_em) FROM acerto_despesas ad JOIN acertos a ON a.id = ad.acerto_id
+    WHERE ad.origem_id = c.id AND ad.contada) AS acerto_em
+`;
+
+const LANCADO_POR_EXPR = `
+  (SELECT lp.nome FROM pessoas lp WHERE lp.id = c.lancado_por_id) AS lancado_por_nome
+`;
+
 router.get('/', autenticar, async (req, res, next) => {
   try {
     const { competencia, de, ate, despesa_fixa_id } = req.query;
@@ -76,7 +88,7 @@ router.get('/', autenticar, async (req, res, next) => {
     let query = `
       SELECT c.*, p.nome AS pessoa_nome, cat.nome AS categoria_nome, CASE WHEN cc.tipo = 'dinheiro' AND cc.titular_id <> $1 THEN 'Carteira de ' || (SELECT dono.nome FROM pessoas dono WHERE dono.id = cc.titular_id) ELSE cc.nome END AS cartao_conta_nome,
              ${VALOR_PARCELA_EXPR}, ${VALOR_TOTAL_EXPR}, ${ESTORNADO_EXPR} AS estornado, ${PARCELAS_CANCELADAS_EXPR} AS parcelas_canceladas,
-             ${GRUPO_EXPR}, ${podeEditarExpr(1)}
+             ${GRUPO_EXPR}, ${ACERTO_EXPR}, ${LANCADO_POR_EXPR}, ${podeEditarExpr(1)}
       ${FROM_BASE}
       WHERE c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $1)
         AND c.status = 'ativa'
@@ -133,7 +145,7 @@ router.get('/caixa', autenticar, async (req, res, next) => {
               c.estorno_de_id, c.estorno_a_identificar, ${ESTORNADO_EXPR} AS estornado,
               ${PARCELAS_CANCELADAS_EXPR} AS parcelas_canceladas, c.grupo_id, ${GRUPO_EXPR}, ${VALOR_TOTAL_EXPR},
               p.nome AS pessoa_nome, cat.nome AS categoria_nome, CASE WHEN cc.tipo = 'dinheiro' AND cc.titular_id <> $1 THEN 'Carteira de ' || (SELECT dono.nome FROM pessoas dono WHERE dono.id = cc.titular_id) ELSE cc.nome END AS cartao_conta_nome,
-              ${podeEditarExpr(1)}
+              c.lancado_por_id, ${ACERTO_EXPR}, ${LANCADO_POR_EXPR}, ${podeEditarExpr(1)}
        FROM parcelas_com_caixa pc
        JOIN compras c ON c.id = pc.compra_id
        LEFT JOIN pessoas p ON p.id = c.pessoa_id
@@ -281,7 +293,7 @@ router.get('/:id', autenticar, async (req, res, next) => {
     const { rows } = await pool.query(
       `SELECT c.*, p.nome AS pessoa_nome, cat.nome AS categoria_nome, CASE WHEN cc.tipo = 'dinheiro' AND cc.titular_id <> $2 THEN 'Carteira de ' || (SELECT dono.nome FROM pessoas dono WHERE dono.id = cc.titular_id) ELSE cc.nome END AS cartao_conta_nome,
               ${VALOR_PARCELA_EXPR}, ${VALOR_TOTAL_EXPR}, ${ESTORNADO_EXPR} AS estornado, ${PARCELAS_CANCELADAS_EXPR} AS parcelas_canceladas, ${GRUPO_EXPR},
-              EXISTS (SELECT 1 FROM acerto_despesas a WHERE a.origem_id = c.id AND a.contada) AS em_acerto, ${podeEditarExpr(2)}
+              ${ACERTO_EXPR}, ${LANCADO_POR_EXPR}, ${podeEditarExpr(2)}
        ${FROM_BASE}
        WHERE c.id = $1
          AND c.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $2)`,
