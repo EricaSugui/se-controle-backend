@@ -1,5 +1,5 @@
-// Lista, caixa e detalhe dizem se a despesa já entrou num acerto e quem a lançou
-// (HTTP real, banco real, sempre em ROLLBACK):
+// Lista, caixa e detalhe dizem se a despesa já entrou num acerto e quem a lançou;
+// a receita, quem lançou e a conta (HTTP real, banco real, sempre em ROLLBACK):
 //   TESTE_DB_URL=<DATABASE_URL do .env.dev> npx jest comprasAcerto
 
 import type { AddressInfo } from 'net';
@@ -115,5 +115,18 @@ descrever('despesa em acerto na lista (banco real)', () => {
     await acertar(outra, '2026-12-01 08:00', false);
     const { corpo } = await chamar(`/compras/${outra}`);
     expect(corpo).toMatchObject({ em_acerto: false, acerto_em: null });
+  });
+
+  it('a receita diz quem lançou e em que conta entrou, na lista e no detalhe', async () => {
+    const conta = (await um(`INSERT INTO cartoes_contas (nome, tipo, titular_id) VALUES ('Conta salário', 'debito', $1) RETURNING id`, [ana])).id;
+    const receita = (await um(
+      `INSERT INTO receitas (casa_id, pessoa_id, lancado_por_id, valor_liquido, data, competencia, conta_destino_id)
+       VALUES ($1, $2, $2, 3000, '2026-11-05', 'NOV-26', $3) RETURNING id`,
+      [casa, ana, conta]
+    )).id;
+    const lista = await chamar('/receitas?competencia=NOV-26');
+    expect(lista.corpo.find((r: any) => r.id === receita)).toMatchObject({ lancado_por_nome: nomeAna, conta_destino_nome: 'Conta salário' });
+    const detalhe = await chamar(`/receitas/${receita}`);
+    expect(detalhe.corpo).toMatchObject({ lancado_por_nome: nomeAna, conta_destino_nome: 'Conta salário', pode_editar: false });
   });
 });

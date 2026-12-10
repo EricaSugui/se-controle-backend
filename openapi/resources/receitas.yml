@@ -287,6 +287,16 @@ schemas:
             nullable: true
             readOnly: true
             example: Salário
+          lancado_por_nome:
+            type: string
+            nullable: true
+            readOnly: true
+            description: Nome de quem registrou a receita (3.59.0).
+          conta_destino_nome:
+            type: string
+            nullable: true
+            readOnly: true
+            description: Nome da conta onde o dinheiro entrou (3.59.0).
           pode_editar:
             type: boolean
             readOnly: true

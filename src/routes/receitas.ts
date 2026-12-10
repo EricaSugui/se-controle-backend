@@ -113,6 +113,12 @@ function podeEditarExpr(paramIndex: number): string {
   )) AS pode_editar`;
 }
 
+// Para a leitura da receita no app: quem lançou e a conta onde o dinheiro entrou.
+const NOMES_EXPR = `
+  (SELECT lp.nome FROM pessoas lp WHERE lp.id = r.lancado_por_id) AS lancado_por_nome,
+  (SELECT cd.nome FROM cartoes_contas cd WHERE cd.id = r.conta_destino_id) AS conta_destino_nome
+`;
+
 router.get('/', autenticar, async (req, res, next) => {
   try {
     const { competencia, receita_fixa_id, de, ate } = req.query;
@@ -126,7 +132,7 @@ router.get('/', autenticar, async (req, res, next) => {
     const pessoaId = (req as any).usuario.id;
     const params: unknown[] = [pessoaId];
     let query = `
-      SELECT r.*, p.nome AS pessoa_nome, o.nome AS origem_nome, ${podeEditarExpr(1)}
+      SELECT r.*, p.nome AS pessoa_nome, o.nome AS origem_nome, ${NOMES_EXPR}, ${podeEditarExpr(1)}
       FROM receitas r
       LEFT JOIN pessoas p ON p.id = r.pessoa_id
       LEFT JOIN origens_receita o ON o.id = r.origem_id
@@ -165,7 +171,7 @@ router.get('/:id', autenticar, async (req, res, next) => {
   try {
     const pessoaId = (req as any).usuario.id;
     const { rows } = await pool.query(
-      `SELECT r.*, p.nome AS pessoa_nome, o.nome AS origem_nome, ${podeEditarExpr(2)}
+      `SELECT r.*, p.nome AS pessoa_nome, o.nome AS origem_nome, ${NOMES_EXPR}, ${podeEditarExpr(2)}
        ${FROM_BASE}
        WHERE r.id = $1
          AND r.casa_id IN (SELECT casa_id FROM casa_pessoas WHERE pessoa_id = $2)`,
