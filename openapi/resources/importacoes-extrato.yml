@@ -638,8 +638,9 @@ paths:
       tags: [Importação de Extrato]
       summary: As faturas que uma saída pode ter pago
       description: >
-        Desde 3.62.0. Para escolher à mão a fatura de um pagamento de fatura (pendente ou já marcado). Só
-        saída de conta (400 em entrada ou linha de cartão). Titular da conta ou quem a gerencia.
+        Desde 3.62.0. Para escolher à mão a fatura de um pagamento de fatura (pendente ou já marcado): saída de
+        conta ou crédito de pagamento no cartão (400 no resto). No cartão, e na saída que faz par com um crédito,
+        só as faturas do cartão do crédito. Titular da conta ou quem a gerencia.
       security:
         - bearerAuth: []
       parameters:
@@ -676,7 +677,7 @@ paths:
       summary: Liga ou solta a fatura de um pagamento de fatura
       description: >
         Desde 3.62.0. A linha precisa estar marcada como pagamento de fatura (409 se não); o resto da decisão
-        não muda. fatura_id null solta. Mesmas regras de fatura_id da decisão. Também é o caminho da tela da
+        não muda. fatura_id null solta. Mesmas regras de fatura_id da decisão; com par, vale para as duas pontas. Também é o caminho da tela da
         fatura (GET /faturas/{id}/pagamentos-para-ligar).
       security:
         - bearerAuth: []
@@ -1163,7 +1164,18 @@ schemas:
           Desde 3.62.0, só com motivo fatura numa saída de conta (não de cartão): a fatura do Tenência que a saída
           pagou, de um cartão de crédito da titular da conta (404 se não for). null deixa sem fatura; sem o campo,
           a linha que já era pagamento de fatura mantém a fatura ligada. Com outro motivo, 400. Se a fatura passar
-          do total, vem um aviso em avisos.
+          do total, vem um aviso em avisos. No crédito de pagamento na fatura do cartão, a fatura é do próprio cartão;
+          com par, a do cartão do crédito (400 se não for).
+      par_movimento_id:
+        type: integer
+        nullable: true
+        description: >
+          Desde 3.62.0, só com motivo fatura: a outra ponta do mesmo pagamento (saída na conta ↔ crédito
+          "PAGAMENTO" na fatura do cartão), uma das de pares_de_fatura (409 se deixaram de formar par). A outra
+          ponta vira pagamento de fatura também (aviso em avisos, se estava pendente) e as duas ficam com a mesma
+          fatura: a informada, a que uma delas já tinha ou a mais provável do cartão. null solta o par; sem o
+          campo, o par que existia continua. Trocar a decisão de uma ponta para outra coisa solta o par; desfazer
+          uma ponta volta as duas para revisão.
 
   MovimentoRevisao:
     type: object
@@ -1234,7 +1246,7 @@ schemas:
           outra_conta_tipo, outra_titular_nome, repasse, falta_outro_lado e
           valor_outra_linha — com sinal, nulo se só esta está ligada —,
           pendente_de_confirmacao, contestado, contestacao e quita_casa_nome) ou sem_lancamento (motivo e
-          nota; com motivo divida, também divida_id, divida_descricao e, na saída, divida_parcela e divida_entrada; com motivo fatura, desde 3.62.0, fatura_paga: a fatura ligada, como FaturaResumida, ou null). Sem `pagamento-de-acerto` ou `transferencia-entre-contas` em
+          nota; com motivo divida, também divida_id, divida_descricao e, na saída, divida_parcela e divida_entrada; com motivo fatura, desde 3.62.0, fatura_paga: a fatura ligada, como FaturaResumida, ou null, e par_fatura: a outra ponta ligada, com movimento_id, conta_nome, no_cartao, data e valor com sinal, ou null). Sem `pagamento-de-acerto` ou `transferencia-entre-contas` em
           X-App-Suporta, o acerto ou a transferência vem como sem_lancamento
           com motivo transferencia.
       transferencias_registradas:
@@ -1310,7 +1322,33 @@ schemas:
             pagamento de fatura (sem_lancamento, motivo fatura) numa saída de
             conta traz fatura_id e fatura (FaturaResumida) quando a escolha é
             clara: o nome de um só cartão na descrição, ou, sem nome, uma só
-            fatura em que o que falta é igual ao valor.
+            fatura em que o que falta é igual ao valor. Com um par `unico` em
+            pares_de_fatura, a sugestão vem primeiro como origem candidato,
+            sem_lancamento, motivo fatura e par_movimento_id (e a fatura do
+            cartão do crédito, quando dá para saber), no lugar da sugestão
+            solta de pagamento de fatura.
+      pares_de_fatura:
+        type: array
+        description: >
+          Desde 3.62.0. Linha pendente, ou marcada como pagamento de fatura sem
+          par: a outra ponta possível do mesmo pagamento, com o mesmo valor,
+          sentido contrário, até 5 dias e a mesma titular. Na conta, os créditos
+          "PAGAMENTO" das faturas dos cartões (o crédito do parcelamento não
+          entra); no cartão, as saídas das contas. Ausente quando não há.
+        items:
+          type: object
+          properties:
+            movimento_id: { type: integer }
+            conta_id: { type: integer }
+            conta_nome: { type: string }
+            no_cartao: { type: boolean, description: A outra ponta é crédito no cartão. }
+            data: { type: string, format: date }
+            valor: { type: number, description: "Com sinal, como na outra linha." }
+            descricao: { type: string }
+            ja_marcada: { type: boolean, description: A outra ponta já está marcada como pagamento de fatura. }
+            fatura_paga_id: { type: integer, nullable: true }
+            dias_de_diferenca: { type: integer }
+            unico: { type: boolean, description: Cada uma das duas linhas só tem a outra como par. }
       faturas_candidatas:
         type: array
         description: >

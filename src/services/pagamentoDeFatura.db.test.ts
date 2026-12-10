@@ -8,7 +8,7 @@
 
 import { Client } from 'pg';
 import { desfazerDecisao, faturasParaLinha, ligarFaturaPaga, listarMovimentos, registrarDecisao } from './extrato/revisao';
-import { faturasCandidatas, pagamentosParaLigar, resumirFaturas } from './pagamentoDeFatura';
+import { faturasCandidatas, pagamentosParaLigar, paresDeFatura, resumirFaturas } from './pagamentoDeFatura';
 
 const URL = process.env.TESTE_DB_URL;
 const descrever = URL ? describe : describe.skip;
@@ -22,6 +22,7 @@ descrever('pagamento de fatura ligado à fatura (banco real)', () => {
   let pda: number;
   let casa: number;
   let lote: number;
+  let loteCartao: number;
   let faturaUniclass: number;
   let faturaPda: number;
   let seq = 0;
@@ -48,18 +49,23 @@ descrever('pagamento de fatura ligado à fatura (banco real)', () => {
     return id as number;
   };
 
-  const linha = async (data: string, valor: number, descricao: string, acao: string | null = null) => {
+  const inserir = async (onde: { conta: number; lote: number }, data: string, valor: number, descricao: string, acao: string | null = null) => {
     seq += 1;
     const { id } = await um(
       `INSERT INTO movimentos_bancarios (cartao_conta_id, chave_natural, data_lancamento, valor, descricao, acao, chave_memoria, primeira_importacao_id)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id`,
-      [conta, `teste-fatura-${Date.now()}-${seq}`, data, valor, descricao, acao, `memoria-${Date.now()}-${seq}`, lote]
+      [onde.conta, `teste-fatura-${Date.now()}-${seq}`, data, valor, descricao, acao, `memoria-${Date.now()}-${seq}`, onde.lote]
     );
-    await db.query('INSERT INTO importacao_movimentos (importacao_id, movimento_id) VALUES ($1, $2)', [lote, id]);
+    await db.query('INSERT INTO importacao_movimentos (importacao_id, movimento_id) VALUES ($1, $2)', [onde.lote, id]);
     return id as number;
   };
+  const linha = (data: string, valor: number, descricao: string, acao: string | null = null) => inserir({ conta, lote }, data, valor, descricao, acao);
+  /** Linha da fatura do PDA importada (crédito com valor positivo). */
+  const noCartao = (data: string, valor: number, descricao: string) => inserir({ conta: pda, lote: loteCartao }, data, valor, descricao);
 
-  const revisao = async (id: number) => (await listarMovimentos(db, pessoa, lote, 'todos'))!.movimentos.find((m: any) => m.id === id) as any;
+  const revisao = async (id: number, deLote = lote) => (await listarMovimentos(db, pessoa, deLote, 'todos'))!.movimentos.find((m: any) => m.id === id) as any;
+  const estado = (id: number) =>
+    um('SELECT motivo_sem_lancamento AS motivo, fatura_paga_id AS fatura, par_pagamento_id AS par FROM movimentos_bancarios WHERE id = $1', [id]);
   const resumo = async (f: number) => (await resumirFaturas(db, [f])).get(f)!;
   const ligadaA = async (id: number) => (await um('SELECT fatura_paga_id FROM movimentos_bancarios WHERE id = $1', [id])).fatura_paga_id;
 
@@ -74,6 +80,7 @@ descrever('pagamento de fatura ligado à fatura (banco real)', () => {
     uniclass = (await um(`INSERT INTO cartoes_contas (nome, tipo, titular_id, dia_fechamento, dia_vencimento) VALUES ('Itaú Uniclass', 'credito', $1, 25, 1) RETURNING id`, [pessoa])).id;
     pda = (await um(`INSERT INTO cartoes_contas (nome, tipo, titular_id, dia_fechamento, dia_vencimento) VALUES ('Itaú PDA', 'credito', $1, 30, 6) RETURNING id`, [pessoa])).id;
     lote = (await um(`INSERT INTO importacoes_extrato (cartao_conta_id, importado_por_id, formato) VALUES ($1, $2, 'ofx') RETURNING id`, [conta, pessoa])).id;
+    loteCartao = (await um(`INSERT INTO importacoes_extrato (cartao_conta_id, importado_por_id, formato) VALUES ($1, $2, 'itau_fatura') RETURNING id`, [pda, pessoa])).id;
     faturaUniclass = await fatura(uniclass, 'NOV-26', '2026-11-01', 2000);
     faturaPda = await fatura(pda, 'NOV-26', '2026-11-06', 1000);
   });
@@ -201,5 +208,92 @@ descrever('pagamento de fatura ligado à fatura (banco real)', () => {
     await db.query('DELETE FROM parcelas WHERE fatura_id = $1', [faturaUniclass]);
     await db.query('DELETE FROM faturas WHERE id = $1', [faturaUniclass]);
     expect(await um('SELECT motivo_sem_lancamento, fatura_paga_id FROM movimentos_bancarios WHERE id = $1', [id])).toEqual({ motivo_sem_lancamento: 'fatura', fatura_paga_id: null });
+  });
+
+  // --- par com o cartão (entrega 3) ---
+
+  it('saída e crédito do mesmo pagamento viram par: decidir uma resolve a outra, com a mesma fatura', async () => {
+    const saida = await linha('2026-11-06', -1000, 'FATURA PAGA Pão de Açúca');
+    const credito = await noCartao('2026-11-06', 1000, 'PAGAMENTO EFETUADO');
+
+    const m = await revisao(saida);
+    expect(m.pares_de_fatura).toEqual([expect.objectContaining({ movimento_id: credito, no_cartao: true, unico: true })]);
+    expect(m.sugestoes[0]).toMatchObject({ origem: 'candidato', motivo: 'fatura', par_movimento_id: credito, fatura_id: faturaPda });
+    // a sugestão solta de pagamento de fatura dá lugar à do par
+    expect(m.sugestoes.filter((s: any) => s.motivo === 'fatura')).toHaveLength(1);
+
+    const { avisos } = await registrarDecisao(db, pessoa, saida, { motivo: 'fatura', par_movimento_id: credito });
+    expect(avisos.join(' ')).toMatch(/outra ponta/);
+    expect(await estado(saida)).toEqual({ motivo: 'fatura', fatura: faturaPda, par: null });
+    expect(await estado(credito)).toEqual({ motivo: 'fatura', fatura: faturaPda, par: saida });
+    // o crédito é a outra ponta do mesmo dinheiro: não soma de novo
+    expect(await resumo(faturaPda)).toMatchObject({ situacao: 'paga', pago: 1000 });
+    expect((await revisao(credito, loteCartao)).decisao).toMatchObject({
+      motivo: 'fatura', fatura_paga: { fatura_id: faturaPda }, par_fatura: { movimento_id: saida, no_cartao: false },
+    });
+  });
+
+  it('pelo lado do cartão, com o crédito um dia antes e a saída já marcada', async () => {
+    const saida = await linha('2026-11-07', -444.46, 'FATURA PAGA Pão de Açúca');
+    await registrarDecisao(db, pessoa, saida, { motivo: 'fatura', fatura_id: null });
+    const credito = await noCartao('2026-11-06', 444.46, 'PAGAMENTO EFETUADO');
+
+    expect((await revisao(credito, loteCartao)).sugestoes[0]).toMatchObject({ par_movimento_id: saida });
+    expect((await revisao(saida)).pares_de_fatura).toEqual([expect.objectContaining({ movimento_id: credito })]);
+    const { avisos } = await registrarDecisao(db, pessoa, credito, { motivo: 'fatura', par_movimento_id: saida });
+    expect(avisos.join(' ')).not.toMatch(/outra ponta/);
+    expect(await estado(credito)).toEqual({ motivo: 'fatura', fatura: faturaPda, par: saida });
+    expect(await estado(saida)).toEqual({ motivo: 'fatura', fatura: faturaPda, par: null });
+  });
+
+  it('o crédito do parcelamento não faz par; dois créditos iguais não viram sugestão sozinhos', async () => {
+    const saida = await linha('2026-09-08', -598.14, 'PAG BOLETO');
+    await noCartao('2026-09-07', 598.14, 'Credito Por Parcelamento');
+    expect((await paresDeFatura(db, [saida])).get(saida)).toBeUndefined();
+
+    const outra = await linha('2026-11-06', -300, 'FATURA PAGA Pão de Açúca');
+    const c1 = await noCartao('2026-11-05', 300, 'PAGAMENTO EFETUADO');
+    await noCartao('2026-11-07', 300, 'PAGAMENTO RECEBIDO');
+    const m = await revisao(outra);
+    expect(m.pares_de_fatura).toHaveLength(2);
+    expect(m.pares_de_fatura.every((p: any) => !p.unico)).toBe(true);
+    expect(m.sugestoes.some((s: any) => s.par_movimento_id)).toBe(false);
+    // escolher à mão continua valendo
+    await registrarDecisao(db, pessoa, outra, { motivo: 'fatura', par_movimento_id: c1 });
+    expect(await estado(c1)).toMatchObject({ par: outra });
+  });
+
+  it('desfazer uma ponta volta as duas; trocar a decisão da saída solta o par; a APK antiga mantém', async () => {
+    const saida = await linha('2026-11-06', -1000, 'FATURA PAGA Pão de Açúca');
+    const credito = await noCartao('2026-11-06', 1000, 'PAGAMENTO EFETUADO');
+    await registrarDecisao(db, pessoa, saida, { motivo: 'fatura', par_movimento_id: credito });
+
+    // a APK antiga manda só motivo e nota: o par e a fatura ficam
+    await registrarDecisao(db, pessoa, credito, { motivo: 'fatura', nota: 'conferido' });
+    expect(await estado(credito)).toEqual({ motivo: 'fatura', fatura: faturaPda, par: saida });
+
+    await desfazerDecisao(db, pessoa, credito);
+    expect(await estado(credito)).toEqual({ motivo: null, fatura: null, par: null });
+    expect(await estado(saida)).toEqual({ motivo: null, fatura: null, par: null });
+
+    await registrarDecisao(db, pessoa, credito, { motivo: 'fatura', par_movimento_id: saida });
+    await registrarDecisao(db, pessoa, saida, { motivo: 'outro' });
+    expect(await estado(credito)).toEqual({ motivo: 'fatura', fatura: faturaPda, par: null });
+  });
+
+  it('com par, a fatura é do cartão do crédito e vale para as duas pontas', async () => {
+    const saida = await linha('2026-11-06', -1000, 'FATURA PAGA Pão de Açúca');
+    const credito = await noCartao('2026-11-06', 1000, 'PAGAMENTO EFETUADO');
+    await registrarDecisao(db, pessoa, saida, { motivo: 'fatura', par_movimento_id: credito });
+
+    await expect(ligarFaturaPaga(db, pessoa, saida, faturaUniclass)).rejects.toMatchObject({ status: 400 });
+    await expect(registrarDecisao(db, pessoa, saida, { motivo: 'fatura', fatura_id: faturaUniclass, par_movimento_id: credito })).rejects.toMatchObject({ status: 400 });
+    const outraPda = await fatura(pda, 'DEZ-26', '2026-12-06', 50);
+    await ligarFaturaPaga(db, pessoa, credito, outraPda);
+    expect(await estado(saida)).toMatchObject({ fatura: outraPda });
+    expect(await estado(credito)).toMatchObject({ fatura: outraPda });
+    // as faturas para escolher, na saída com par, são só as do cartão do crédito
+    const opcoes = await faturasParaLinha(db, pessoa, saida);
+    expect(new Set(opcoes.candidatas.map((c) => c.cartao_conta_id))).toEqual(new Set([pda]));
   });
 });

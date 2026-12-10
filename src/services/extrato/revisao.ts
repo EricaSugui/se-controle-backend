@@ -16,7 +16,9 @@ import {
 import { ehEstornoSql, ErroEstorno, ESTORNADO_EXPR, PARCELAS_CANCELADAS_EXPR, registrarEstorno, registrarEstornoAIdentificar } from '../estorno';
 import { lerVinculos, primeiraCompraSql, primeiraParcelaSql, resumirVinculos, temDespesaSql, type Vinculo } from './vinculos';
 import { combinacoesQueSomam } from './somaDeDespesas';
-import { avisoDaFatura, ErroPagamentoDeFatura, faturasCandidatas, validarFaturaParaLinha, type FaturaCandidata } from '../pagamentoDeFatura';
+import {
+  avisoDaFatura, ErroPagamentoDeFatura, faturaDoPar, faturasCandidatas, paresDeFatura, validarFaturaParaLinha, type FaturaCandidata, type ParDeFatura,
+} from '../pagamentoDeFatura';
 
 /** A fatura que uma saída paga, como a revisão mostra. */
 export type FaturaResumida = { fatura_id: number; cartao_nome: string; mes_referencia: string; data_vencimento: string };
@@ -55,7 +57,8 @@ export type Sugestao =
   | { origem: 'memoria' | 'juros'; decisao: 'compra'; preenchimento: Record<string, unknown> }
   | { origem: 'memoria'; decisao: 'receita'; preenchimento: Record<string, unknown> }
   // fatura_id: a fatura que a saída paga, quando a escolha é clara (pagamento de fatura unido)
-  | { origem: 'memoria' | 'fatura' | 'transferencia' | 'estorno'; decisao: 'sem_lancamento'; motivo: string; nota: string | null; fatura_id?: number; fatura?: FaturaResumida }
+  // par_movimento_id: a outra ponta do pagamento de fatura (saída na conta ↔ crédito no cartão)
+  | { origem: 'memoria' | 'fatura' | 'transferencia' | 'estorno' | 'candidato'; decisao: 'sem_lancamento'; motivo: string; nota: string | null; fatura_id?: number; fatura?: FaturaResumida; par_movimento_id?: number }
   | { origem: 'candidato'; decisao: 'vinculo'; tipo: 'compra' | 'receita'; id: number; parcela?: number | null }
   | { origem: 'candidato'; decisao: 'acerto'; pagamento_id: number }
   | { origem: 'candidato'; decisao: 'transferencia'; transferencia_id: number }
@@ -134,7 +137,8 @@ const COLUNAS_MOVIMENTO = `
   mb.tipo_banco, mb.chave_memoria, ${primeiraCompraSql('mb')} AS compra_id, mb.receita_id, mb.motivo_sem_lancamento, mb.nota,
   mb.decidido_em, mb.parcela_numero, mb.parcela_total, ${primeiraParcelaSql('mb')} AS compra_parcela,
   mb.moeda_original, mb.valor_original, mb.acerto_pagamento_id, mb.transferencia_id, mb.divida_id, mb.divida_parcela_id, mb.divida_antecipacao_id, mb.divida_entrada,
-  mb.outro_banco, mb.outra_conta_final, mb.fatura_paga_id,
+  mb.outro_banco, mb.outra_conta_final, mb.fatura_paga_id, mb.par_pagamento_id,
+  (SELECT p.id FROM movimentos_bancarios p WHERE p.par_pagamento_id = mb.id) AS espelhado_por,
   CASE WHEN ${temDespesaSql('mb')} OR mb.receita_id IS NOT NULL OR mb.motivo_sem_lancamento IS NOT NULL
          OR mb.acerto_pagamento_id IS NOT NULL OR mb.transferencia_id IS NOT NULL
        THEN 'resolvido' ELSE 'pendente' END AS status`;
@@ -313,13 +317,30 @@ export async function listarMovimentos(
     return [...validas.slice(0, i), proposta, ...(marca.origem === 'memoria' ? [marca] : []), ...validas.slice(i + 1)];
   };
 
-  const sugestoesDaLinha = new Map<number, Sugestao[]>(
-    pendentes.map((m) => [
-      m.id,
-      comOutraConta(m, sugerir(m, candidatos.get(m.id) ?? [], memorias.get(m.chave_memoria) ?? [], titular_nome, categoriaTaxas, ehCartao, valoresParcelados)),
-    ])
+  // pagamento de fatura: a outra ponta (crédito no cartão ↔ saída na conta), nas pendentes e nas marcadas sem par
+  const semPar = (m: any) => !m.par_pagamento_id && !m.espelhado_por;
+  const paresFatura = await paresDeFatura(
+    db,
+    visiveis.filter((m) => m.status === 'pendente' || (m.motivo_sem_lancamento === 'fatura' && semPar(m))).map((m) => m.id)
   );
+  const parUnico = (id: number): ParDeFatura | null => {
+    const lista = paresFatura.get(id) ?? [];
+    return lista.length === 1 && lista[0].unico ? lista[0] : null;
+  };
   const ehSugestaoDeFatura = (s: Sugestao) => s.decisao === 'sem_lancamento' && s.motivo === 'fatura';
+  const sugestoesDaLinha = new Map<number, Sugestao[]>(
+    pendentes.map((m) => {
+      const sugestoes = comOutraConta(m, sugerir(m, candidatos.get(m.id) ?? [], memorias.get(m.chave_memoria) ?? [], titular_nome, categoriaTaxas, ehCartao, valoresParcelados));
+      const par = parUnico(m.id);
+      // o par vem primeiro e substitui a sugestão solta de pagamento de fatura
+      return [
+        m.id,
+        par
+          ? [{ origem: 'candidato', decisao: 'sem_lancamento', motivo: 'fatura', nota: null, par_movimento_id: par.movimento_id } as Sugestao, ...sugestoes.filter((s) => !ehSugestaoDeFatura(s))]
+          : sugestoes,
+      ];
+    })
+  );
   // saídas da conta que pagam (ou parecem pagar) fatura: as faturas que podem ter pago
   const deFatura = ehCartao
     ? []
@@ -332,8 +353,10 @@ export async function listarMovimentos(
     db,
     deFatura.map((m) => ({ ...m, titular_id: importacao.titular_id }))
   );
-  // a fatura ligada pode estar fora da janela (ligada à mão)
-  const ligadas = [...new Set(deFatura.map((m) => m.fatura_paga_id).filter((id) => id))];
+  // a fatura ligada pode estar fora da janela (ligada à mão); no cartão, o crédito também tem a sua
+  const ligadas = [
+    ...new Set([...visiveis.map((m) => m.fatura_paga_id), ...[...paresFatura.values()].flat().map((p) => p.fatura_paga_id)].filter((id) => id)),
+  ];
   const { rows: faturasLigadas } = ligadas.length
     ? await db.query(
         `SELECT f.id AS fatura_id, cc.nome AS cartao_nome, f.mes_referencia, f.data_vencimento::text AS data_vencimento
@@ -342,6 +365,16 @@ export async function listarMovimentos(
       )
     : { rows: [] };
   const faturaLigada = new Map<number, FaturaResumida>(faturasLigadas.map((f: FaturaResumida) => [f.fatura_id, f]));
+  // a outra ponta das já ligadas
+  const outrasPontas = visiveis.map((m) => m.par_pagamento_id ?? m.espelhado_por).filter((id) => id);
+  const { rows: pontas } = outrasPontas.length
+    ? await db.query(
+        `SELECT mb.id AS movimento_id, cc.nome AS conta_nome, cc.tipo = 'credito' AS no_cartao, mb.data_lancamento::text AS data, mb.valor
+           FROM movimentos_bancarios mb JOIN cartoes_contas cc ON cc.id = mb.cartao_conta_id WHERE mb.id = ANY($1::int[])`,
+        [outrasPontas]
+      )
+    : { rows: [] };
+  const outraPonta = new Map<number, any>(pontas.map((p: any) => [p.movimento_id, { ...p, valor: Number(p.valor) }]));
 
   const movimentos = visiveis.map((m) => {
     const daFatura = faturasDaLinha.get(m.id);
@@ -361,12 +394,16 @@ export async function listarMovimentos(
       valor_original: m.valor_original === null || m.valor_original === undefined ? null : Number(m.valor_original),
       status: m.status,
       ...(daFatura ? { faturas_candidatas: daFatura.candidatas } : {}),
+      ...(paresFatura.has(m.id) ? { pares_de_fatura: paresFatura.get(m.id) } : {}),
     };
     if (m.status === 'resolvido') {
       const decisao = descreverDecisao(m, { comPagamentoDeAcerto, comTransferencia, vinculos: vinculosDasLinhas.get(m.id) });
       return {
         ...base,
-        decisao: m.motivo_sem_lancamento === 'fatura' ? { ...decisao, fatura_paga: faturaLigada.get(m.fatura_paga_id) ?? null } : decisao,
+        decisao:
+          m.motivo_sem_lancamento === 'fatura'
+            ? { ...decisao, fatura_paga: faturaLigada.get(m.fatura_paga_id) ?? null, par_fatura: outraPonta.get(m.par_pagamento_id ?? m.espelhado_por) ?? null }
+            : decisao,
         sugestoes: [], candidatos: [], pagamentos_de_acerto: [],
         transferencias_registradas: transferencias.get(m.id) ?? [],
         pares_de_transferencia: pares.get(m.id) ?? [],
@@ -377,9 +414,17 @@ export async function listarMovimentos(
     const registradas = transferencias.get(m.id) ?? [];
     const meusPares = pares.get(m.id) ?? [];
     const sugerida = daFatura?.sugerida ? daFatura.candidatas.find((c) => c.fatura_id === daFatura.sugerida) : undefined;
-    const sugestoes = (sugestoesDaLinha.get(m.id) ?? []).map((s) =>
-      sugerida && ehSugestaoDeFatura(s) ? { ...s, fatura_id: sugerida.fatura_id, fatura: resumida(sugerida) } : s
-    );
+    const sugestoes = (sugestoesDaLinha.get(m.id) ?? []).map((s) => {
+      if (!ehSugestaoDeFatura(s)) return s;
+      if (s.decisao === 'sem_lancamento' && s.par_movimento_id) {
+        // no par, a fatura é do cartão do crédito: a que a outra ponta já tem, ou a mais provável dele
+        const par = parUnico(m.id)!;
+        const doCartao = daFatura?.candidatas.find((c) => c.cartao_conta_id === par.conta_id && (!par.fatura_paga_id || c.fatura_id === par.fatura_paga_id));
+        const fatura = doCartao ?? (par.fatura_paga_id ? faturaLigada.get(par.fatura_paga_id) : undefined);
+        return fatura ? { ...s, fatura_id: fatura.fatura_id, fatura: 'cartao_conta_id' in fatura ? resumida(fatura as FaturaCandidata) : fatura } : s;
+      }
+      return sugerida ? { ...s, fatura_id: sugerida.fatura_id, fatura: resumida(sugerida) } : s;
+    });
     return {
       ...base,
       decisao: null,
@@ -913,7 +958,8 @@ export type EntradaDecisao =
   | { transferencia_par: { movimento_id: number } }
   | { transferencia_manual: { movimento_id?: number; transferencia_id?: number } }
   // fatura_id, só com motivo 'fatura': a fatura que a saída pagou; null solta; sem o campo, mantém a que estava
-  | { motivo: 'fatura' | 'transferencia' | 'estorno' | 'outro'; nota?: string | null; fatura_id?: number | null }
+  // par_movimento_id, só com motivo 'fatura': a outra ponta (saída na conta ↔ crédito no cartão); null solta o par; sem o campo, mantém
+  | { motivo: 'fatura' | 'transferencia' | 'estorno' | 'outro'; nota?: string | null; fatura_id?: number | null; par_movimento_id?: number | null }
   // crédito de uma dívida: o dinheiro do empréstimo que entrou na conta
   | { motivo: 'divida'; divida_id: number; parcela?: number | null; antecipacao_id?: number | null; entrada?: boolean; nota?: string | null };
 
@@ -944,7 +990,8 @@ const MOTIVOS_ACEITOS = [...MOTIVOS, 'divida'];
 async function lerMovimento(db: Consulta, pessoaId: number, movimentoId: number) {
   const { rows } = await db.query(
     `SELECT mb.id, mb.valor, mb.cartao_conta_id, mb.transferencia_id, cc.tipo AS conta_tipo, cc.titular_id,
-            mb.motivo_sem_lancamento, mb.fatura_paga_id
+            mb.motivo_sem_lancamento, mb.fatura_paga_id, mb.par_pagamento_id, mb.data_lancamento::text AS data_lancamento, mb.descricao,
+            (SELECT p.id FROM movimentos_bancarios p WHERE p.par_pagamento_id = mb.id) AS espelhado_por
        FROM movimentos_bancarios mb
        JOIN cartoes_contas cc ON cc.id = mb.cartao_conta_id
       WHERE mb.id = $1
@@ -1016,6 +1063,9 @@ export async function registrarDecisao(
   let dividaAntecipacaoId: number | null = null;
   let dividaEntrada = false;
   let faturaPagaId: number | null = null;
+  // pagamento de fatura com par: o crédito aponta a saída; a outra ponta é marcada junto
+  let parPagamentoId: number | null = null;
+  let outraPonta: Awaited<ReturnType<typeof lerPonta>> = null;
 
   if ('repasse_pessoa' in entrada) {
     try {
@@ -1167,7 +1217,20 @@ export async function registrarDecisao(
     nota = entrada.nota?.trim() || null;
     if (motivo === 'fatura') {
       const informada = (entrada as { fatura_id?: unknown }).fatura_id;
-      if (informada === undefined) {
+      const ponta = await outraPontaDaDecisao(db, movimento, (entrada as { par_movimento_id?: unknown }).par_movimento_id);
+      if (ponta) {
+        // o par: as duas pontas apontam a mesma fatura, do cartão do crédito
+        const [saidaDoPar, creditoDoPar] = movimento.conta_tipo === 'credito' ? [ponta, movimento] : [movimento, ponta];
+        try {
+          const validada = informada === undefined || informada === null ? informada : await validarFaturaParaLinha(db, movimento, informada, creditoDoPar.cartao_conta_id);
+          faturaPagaId = await faturaDoPar(db, saidaDoPar, creditoDoPar, validada as number | null | undefined);
+        } catch (err) {
+          if (err instanceof ErroPagamentoDeFatura) throw new ErroDecisao(err.status, err.message);
+          throw err;
+        }
+        outraPonta = ponta;
+        if (movimento.conta_tipo === 'credito') parPagamentoId = ponta.id;
+      } else if (informada === undefined) {
         // app que não conhece a ligação: trocar só a nota não solta a fatura
         faturaPagaId = movimento.motivo_sem_lancamento === 'fatura' ? movimento.fatura_paga_id ?? null : null;
       } else if (informada !== null) {
@@ -1187,16 +1250,36 @@ export async function registrarDecisao(
 
   try {
     await soltarParcelaDaLinha(db, movimentoId);
+    // o crédito que espelhava esta saída deixa de espelhar (a não ser que continue o par)
+    await db.query('UPDATE movimentos_bancarios SET par_pagamento_id = NULL WHERE par_pagamento_id = $1 AND id IS DISTINCT FROM $2', [
+      movimentoId,
+      outraPonta && movimento.conta_tipo !== 'credito' ? outraPonta.id : null,
+    ]);
     // o vínculo de despesa mora em movimento_compras
     await db.query(
       `UPDATE movimentos_bancarios
           SET receita_id = $2, motivo_sem_lancamento = $3, nota = $4,
               decidido_por_id = $5, decidido_em = now(), acerto_pagamento_id = $6,
               transferencia_id = $7, divida_id = $8, divida_parcela_id = $9, divida_antecipacao_id = $10, divida_entrada = $11,
-              fatura_paga_id = $12
+              fatura_paga_id = $12, par_pagamento_id = $13
         WHERE id = $1`,
-      [movimentoId, receitaId, motivo, nota, pessoaId, pagamentoId, transferenciaId, dividaId, dividaParcelaId, dividaAntecipacaoId, dividaEntrada, faturaPagaId]
+      [movimentoId, receitaId, motivo, nota, pessoaId, pagamentoId, transferenciaId, dividaId, dividaParcelaId, dividaAntecipacaoId, dividaEntrada, faturaPagaId, parPagamentoId]
     );
+    if (outraPonta) {
+      // a outra ponta vira pagamento de fatura também (estava pendente ou já marcada), com a mesma fatura
+      await db.query(
+        `UPDATE movimentos_bancarios
+            SET motivo_sem_lancamento = 'fatura', fatura_paga_id = $2,
+                par_pagamento_id = CASE WHEN $3::boolean THEN $4::int ELSE NULL END,
+                decidido_por_id = CASE WHEN motivo_sem_lancamento IS NULL THEN $5 ELSE decidido_por_id END,
+                decidido_em = CASE WHEN motivo_sem_lancamento IS NULL THEN now() ELSE decidido_em END
+          WHERE id = $1`,
+        [outraPonta.id, faturaPagaId, outraPonta.conta_tipo === 'credito', movimentoId, pessoaId]
+      );
+      if (outraPonta.motivo_sem_lancamento === null) {
+        avisos.push(`A outra ponta (${outraPonta.conta_nome}, ${outraPonta.data_lancamento.split('-').reverse().join('/')}) também ficou como pagamento de fatura.`);
+      }
+    }
     if (dividaParcelaId !== null) {
       // a parcela passou pelo banco: vale como paga, tenha vencido ou não
       await db.query('UPDATE divida_parcelas SET paga_manual = true WHERE id = $1', [dividaParcelaId]);
@@ -1266,9 +1349,10 @@ async function marcarQuitacao(db: Consulta, pessoaId: number, transferenciaId: n
 /** A linha do outro extrato entra na transferência recém-criada. */
 async function ligarOutraLinha(db: Consulta, pessoaId: number, movimentoId: number, transferenciaId: number) {
   await soltarParcelaDaLinha(db, movimentoId);
+  await db.query('UPDATE movimentos_bancarios SET par_pagamento_id = NULL WHERE par_pagamento_id = $1', [movimentoId]);
   await db.query(
     `UPDATE movimentos_bancarios
-        SET transferencia_id = $2, motivo_sem_lancamento = NULL, fatura_paga_id = NULL, divida_id = NULL, divida_parcela_id = NULL, divida_antecipacao_id = NULL, divida_entrada = false, nota = NULL, decidido_por_id = $3, decidido_em = now()
+        SET transferencia_id = $2, motivo_sem_lancamento = NULL, fatura_paga_id = NULL, par_pagamento_id = NULL, divida_id = NULL, divida_parcela_id = NULL, divida_antecipacao_id = NULL, divida_entrada = false, nota = NULL, decidido_por_id = $3, decidido_em = now()
       WHERE id = $1`,
     [movimentoId, transferenciaId, pessoaId]
   );
@@ -1573,9 +1657,20 @@ export async function desfazerDecisao(db: Consulta, pessoaId: number, movimentoI
   // aparecer como candidato. Solta todas as despesas ligadas (P6).
   await soltarParcelaDaLinha(db, movimentoId);
   await db.query('DELETE FROM movimento_compras WHERE movimento_id = $1', [movimentoId]);
+  // pagamento de fatura com par: desfazer solta as duas pontas, e as duas voltam para revisão
+  const outra = outraPontaLigada(movimento);
+  await db.query('UPDATE movimentos_bancarios SET par_pagamento_id = NULL WHERE par_pagamento_id = $1', [movimentoId]);
+  if (outra) {
+    await db.query(
+      `UPDATE movimentos_bancarios
+          SET motivo_sem_lancamento = NULL, fatura_paga_id = NULL, par_pagamento_id = NULL, nota = NULL, decidido_por_id = NULL, decidido_em = NULL
+        WHERE id = $1 AND motivo_sem_lancamento = 'fatura'`,
+      [outra]
+    );
+  }
   await db.query(
     `UPDATE movimentos_bancarios
-        SET receita_id = NULL, motivo_sem_lancamento = NULL, fatura_paga_id = NULL, nota = NULL, divida_id = NULL, divida_parcela_id = NULL, divida_antecipacao_id = NULL, divida_entrada = false,
+        SET receita_id = NULL, motivo_sem_lancamento = NULL, fatura_paga_id = NULL, par_pagamento_id = NULL, nota = NULL, divida_id = NULL, divida_parcela_id = NULL, divida_antecipacao_id = NULL, divida_entrada = false,
             acerto_pagamento_id = NULL,
             decidido_por_id = NULL, decidido_em = NULL
       WHERE id = $1`,
@@ -1862,11 +1957,14 @@ export async function sugerirPorSoma(db: Consulta, pessoaId: number, movimentoId
 export async function faturasParaLinha(db: Consulta, pessoaId: number, movimentoId: number) {
   const movimento = await lerMovimento(db, pessoaId, movimentoId);
   if (!movimento) throw new ErroDecisao(404, 'Movimento não encontrado');
-  if (Number(movimento.valor) >= 0 || movimento.conta_tipo === 'credito') {
-    throw new ErroDecisao(400, 'Só a saída de uma conta pode ser ligada à fatura que pagou.');
+  const credito = movimento.conta_tipo === 'credito';
+  if (credito ? Number(movimento.valor) <= 0 : Number(movimento.valor) >= 0) {
+    throw new ErroDecisao(400, 'Só a saída de uma conta, ou o crédito do pagamento no cartão, se liga à fatura paga.');
   }
-  const { rows } = await db.query('SELECT data_lancamento::text AS data_lancamento, descricao FROM movimentos_bancarios WHERE id = $1', [movimentoId]);
-  const linha = { ...movimento, ...rows[0] };
+  // no cartão, e na saída que faz par com um crédito, só as faturas do cartão do crédito
+  const outra = outraPontaLigada(movimento);
+  const ponta = !credito && outra ? await lerPonta(db, outra) : null;
+  const linha = { ...movimento, so_cartao_id: credito ? movimento.cartao_conta_id : ponta?.cartao_conta_id ?? null };
   return (await faturasCandidatas(db, [linha])).get(movimentoId)!;
 }
 
@@ -1881,15 +1979,56 @@ export async function ligarFaturaPaga(db: Consulta, pessoaId: number, movimentoI
     throw new ErroDecisao(409, 'Esta linha não está marcada como pagamento de fatura.');
   }
   await db.query('SELECT 1 FROM movimentos_bancarios WHERE id = $1 FOR UPDATE', [movimentoId]);
+  // com par, a fatura vale para as duas pontas e precisa ser do cartão do crédito
+  const outra = outraPontaLigada(movimento);
+  const ponta = outra ? await lerPonta(db, outra) : null;
+  const cartaoDoCredito = movimento.conta_tipo === 'credito' ? movimento.cartao_conta_id : ponta?.cartao_conta_id ?? null;
   let id: number | null = null;
   if (faturaId !== null) {
     try {
-      id = await validarFaturaParaLinha(db, movimento, faturaId);
+      id = await validarFaturaParaLinha(db, movimento, faturaId, cartaoDoCredito);
     } catch (err) {
       if (err instanceof ErroPagamentoDeFatura) throw new ErroDecisao(err.status, err.message);
       throw err;
     }
   }
-  await db.query('UPDATE movimentos_bancarios SET fatura_paga_id = $2 WHERE id = $1', [movimentoId, id]);
+  await db.query('UPDATE movimentos_bancarios SET fatura_paga_id = $2 WHERE id = ANY($1::int[])', [[movimentoId, ...(outra ? [outra] : [])], id]);
   return { avisos: id !== null && id !== movimento.fatura_paga_id ? await avisoDaFatura(db, id) : [] };
+}
+
+/** Uma ponta do pagamento de fatura, com o que a decisão precisa. */
+async function lerPonta(db: Consulta, id: number) {
+  const { rows } = await db.query(
+    `SELECT mb.id, mb.valor, mb.cartao_conta_id, cc.tipo AS conta_tipo, cc.titular_id, cc.nome AS conta_nome, mb.motivo_sem_lancamento,
+            mb.fatura_paga_id, mb.data_lancamento::text AS data_lancamento, mb.descricao
+       FROM movimentos_bancarios mb JOIN cartoes_contas cc ON cc.id = mb.cartao_conta_id WHERE mb.id = $1`,
+    [id]
+  );
+  return (rows[0] ?? null) as
+    | { id: number; valor: string; cartao_conta_id: number; conta_tipo: string; titular_id: number; conta_nome: string; motivo_sem_lancamento: string | null; fatura_paga_id: number | null; data_lancamento: string; descricao: string | null }
+    | null;
+}
+
+/**
+ * A outra ponta que fica com a decisão: a informada (precisa ainda formar par), a
+ * que já estava (sem o campo: a APK antiga não solta o par) ou nenhuma (null).
+ */
+async function outraPontaDaDecisao(db: Consulta, movimento: any, informado: unknown) {
+  if (informado === null) return null;
+  if (informado === undefined) {
+    const atual = movimento.motivo_sem_lancamento === 'fatura' ? movimento.par_pagamento_id ?? movimento.espelhado_por : null;
+    return atual ? lerPonta(db, atual) : null;
+  }
+  if (!Number.isInteger(informado) || (informado as number) < 1) throw new ErroDecisao(400, 'par_movimento_id inválido');
+  await db.query('SELECT 1 FROM movimentos_bancarios WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE', [[movimento.id, informado]]);
+  const par = (await paresDeFatura(db, [movimento.id])).get(movimento.id)?.find((p) => p.movimento_id === informado);
+  // já ligadas uma à outra: continua valendo
+  const jaLigadas = movimento.par_pagamento_id === informado || movimento.espelhado_por === informado;
+  if (!par && !jaLigadas) throw new ErroDecisao(409, 'Essas duas linhas não formam mais um par. Atualize a tela.');
+  return lerPonta(db, informado as number);
+}
+
+/** As duas pontas ligadas: a outra, se houver. */
+function outraPontaLigada(m: { par_pagamento_id: number | null; espelhado_por: number | null }): number | null {
+  return m.par_pagamento_id ?? m.espelhado_por ?? null;
 }

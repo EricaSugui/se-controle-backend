@@ -3,6 +3,8 @@
 // (movimentos_bancarios.fatura_paga_id); a fatura soma as saídas até o total.
 // Plano: se-controle-workspace, docs/planos/pagamento-de-fatura-unido.md.
 
+import { temDespesaSql } from './extrato/vinculos';
+
 type Consulta = { query: (sql: string, params?: unknown[]) => Promise<{ rows: any[] }> };
 
 /** Vencimento até 10 dias antes da saída (pagamento atrasado) e até 40 depois (antecipado, antes do fechamento). */
@@ -177,6 +179,8 @@ export type LinhaDePagamento = {
   descricao: string | null;
   titular_id: number;
   fatura_paga_id?: number | null;
+  /** Só as faturas deste cartão (o crédito no cartão, ou o par com ele). */
+  so_cartao_id?: number | null;
 };
 
 const somarDias = (data: string, dias: number) =>
@@ -217,6 +221,7 @@ export async function faturasCandidatas(
     const peloNome = cartoesPeloNome(linha.descricao, cartoes.filter((c) => c.titular_id === linha.titular_id));
     const candidatas: FaturaCandidata[] = faturas
       .filter((f) => f.titular_id === linha.titular_id && f.data_vencimento >= de && f.data_vencimento <= ate)
+      .filter((f) => !linha.so_cartao_id || f.cartao_conta_id === linha.so_cartao_id)
       .map((f) => {
         const r = resumos.get(f.id)!;
         // a própria linha, se já ligada a esta fatura, não conta no que falta
@@ -262,24 +267,33 @@ export class ErroPagamentoDeFatura extends Error {
 }
 
 /**
- * A fatura que a linha pode pagar: saída de conta (não de cartão), e fatura de um
- * cartão de crédito da mesma titular.
+ * A fatura que a linha pode pagar: na saída de conta, fatura de um cartão de
+ * crédito da mesma titular; no crédito "pagamento" do cartão, fatura do próprio
+ * cartão. `soCartaoId`: a linha faz par com o crédito desse cartão.
  */
 export async function validarFaturaParaLinha(
   db: Consulta,
-  linha: { valor: number | string; conta_tipo: string; titular_id: number },
-  faturaId: unknown
+  linha: { valor: number | string; conta_tipo: string; titular_id: number; cartao_conta_id?: number },
+  faturaId: unknown,
+  soCartaoId: number | null = null
 ): Promise<number> {
   if (!Number.isInteger(faturaId) || (faturaId as number) < 1) throw new ErroPagamentoDeFatura(400, 'fatura_id inválido');
-  if (Number(linha.valor) >= 0 || linha.conta_tipo === 'credito') {
-    throw new ErroPagamentoDeFatura(400, 'Só a saída de uma conta pode ser ligada à fatura que pagou.');
+  const credito = linha.conta_tipo === 'credito';
+  if (credito ? Number(linha.valor) <= 0 : Number(linha.valor) >= 0) {
+    throw new ErroPagamentoDeFatura(400, 'Só a saída de uma conta, ou o crédito do pagamento no cartão, se liga à fatura paga.');
   }
+  const cartao = credito ? linha.cartao_conta_id ?? null : soCartaoId;
   const { rows } = await db.query(
     `SELECT f.id FROM faturas f JOIN cartoes_contas cc ON cc.id = f.cartao_conta_id
-      WHERE f.id = $1 AND cc.tipo = 'credito' AND cc.titular_id = $2`,
-    [faturaId, linha.titular_id]
+      WHERE f.id = $1 AND cc.tipo = 'credito' AND cc.titular_id = $2 AND ($3::int IS NULL OR cc.id = $3)`,
+    [faturaId, linha.titular_id, cartao]
   );
-  if (rows.length === 0) throw new ErroPagamentoDeFatura(404, 'Fatura não encontrada entre os cartões da titular da conta.');
+  if (rows.length === 0) {
+    throw new ErroPagamentoDeFatura(
+      cartao !== null ? 400 : 404,
+      cartao !== null ? 'A fatura precisa ser do cartão em que o pagamento entrou.' : 'Fatura não encontrada entre os cartões da titular da conta.'
+    );
+  }
   return faturaId as number;
 }
 
@@ -329,4 +343,103 @@ export async function pagamentosParaLigar(db: Consulta, faturaId: number) {
         Number(b.valor_igual) - Number(a.valor_igual) ||
         Math.abs(Date.parse(a.data) - Date.parse(fatura.data_vencimento)) - Math.abs(Date.parse(b.data) - Date.parse(fatura.data_vencimento))
     );
+}
+
+// ---------------------------------------------------------------------------
+// Par com o cartão (entrega 3, parte B): a saída da conta e o crédito
+// "PAGAMENTO" na fatura do cartão são as duas pontas do mesmo dinheiro.
+// ---------------------------------------------------------------------------
+
+/** Dias entre a saída e o crédito: o banco pode lançar o crédito antes ou depois. */
+export const JANELA_DO_PAR = 5;
+
+export type ParDeFatura = {
+  movimento_id: number;
+  conta_id: number;
+  conta_nome: string;
+  /** A outra ponta é crédito no cartão (true) ou saída na conta (false). */
+  no_cartao: boolean;
+  data: string;
+  /** Com sinal, como na outra linha. */
+  valor: number;
+  descricao: string;
+  /** A outra ponta já está marcada como pagamento de fatura. */
+  ja_marcada: boolean;
+  fatura_paga_id: number | null;
+  dias_de_diferenca: number;
+  /** Cada uma das duas linhas só tem a outra como par. */
+  unico: boolean;
+};
+
+/**
+ * A linha pode fazer par: pendente ou marcada só como pagamento de fatura; no
+ * cartão, o crédito de pagamento (não o do parcelamento) ainda sem par; na conta,
+ * a saída que nenhum crédito espelha.
+ */
+const podeFazerPar = (a: string, tipo: string) => `(
+  ${a}.receita_id IS NULL AND ${a}.acerto_pagamento_id IS NULL AND ${a}.transferencia_id IS NULL AND ${a}.divida_id IS NULL
+  AND NOT ${temDespesaSql(a)}
+  AND (${a}.motivo_sem_lancamento IS NULL OR ${a}.motivo_sem_lancamento = 'fatura')
+  AND CASE WHEN ${tipo} = 'credito'
+    THEN ${a}.valor > 0 AND ${a}.par_pagamento_id IS NULL
+         AND upper(ltrim(${a}.descricao)) ~ '^PAGAMENTO' AND upper(${a}.descricao) !~ 'PARCELAMENT'
+    ELSE ${a}.valor < 0 AND ${tipo} <> 'dinheiro'
+         AND NOT EXISTS (SELECT 1 FROM movimentos_bancarios par_ WHERE par_.par_pagamento_id = ${a}.id)
+  END)`;
+
+/** As linhas da outra ponta (mesmo valor, sentido contrário, até 5 dias, mesma titular) de cada linha. */
+export async function paresDeFatura(db: Consulta, ids: number[]): Promise<Map<number, ParDeFatura[]>> {
+  const porLinha = new Map<number, ParDeFatura[]>();
+  if (ids.length === 0) return porLinha;
+  const { rows } = await db.query(
+    `SELECT l.id AS linha_id, o.id AS movimento_id, oc.id AS conta_id, oc.nome AS conta_nome, oc.tipo = 'credito' AS no_cartao,
+            o.data_lancamento::text AS data, o.valor, o.descricao, o.motivo_sem_lancamento = 'fatura' AS ja_marcada,
+            o.fatura_paga_id, abs(o.data_lancamento - l.data_lancamento) AS dias,
+            (SELECT count(*) FROM movimentos_bancarios o2 JOIN cartoes_contas oc2 ON oc2.id = o2.cartao_conta_id
+              WHERE oc2.titular_id = lc.titular_id AND (oc2.tipo = 'credito') = (oc.tipo = 'credito')
+                AND o2.valor = o.valor AND abs(o2.data_lancamento - l.data_lancamento) <= $2
+                AND ${podeFazerPar('o2', 'oc2.tipo')})::int AS da_linha,
+            (SELECT count(*) FROM movimentos_bancarios l2 JOIN cartoes_contas lc2 ON lc2.id = l2.cartao_conta_id
+              WHERE lc2.titular_id = lc.titular_id AND (lc2.tipo = 'credito') = (lc.tipo = 'credito')
+                AND l2.valor = l.valor AND abs(l2.data_lancamento - o.data_lancamento) <= $2
+                AND ${podeFazerPar('l2', 'lc2.tipo')})::int AS da_outra
+       FROM movimentos_bancarios l
+       JOIN cartoes_contas lc ON lc.id = l.cartao_conta_id
+       JOIN cartoes_contas oc ON oc.titular_id = lc.titular_id AND (oc.tipo = 'credito') <> (lc.tipo = 'credito')
+       JOIN movimentos_bancarios o ON o.cartao_conta_id = oc.id AND o.valor = -l.valor
+                                  AND abs(o.data_lancamento - l.data_lancamento) <= $2
+      WHERE l.id = ANY($1::int[]) AND ${podeFazerPar('l', 'lc.tipo')} AND ${podeFazerPar('o', 'oc.tipo')}
+      ORDER BY abs(o.data_lancamento - l.data_lancamento), o.id`,
+    [ids, JANELA_DO_PAR]
+  );
+  for (const r of rows) {
+    const lista = porLinha.get(r.linha_id) ?? [];
+    lista.push({
+      movimento_id: r.movimento_id, conta_id: r.conta_id, conta_nome: r.conta_nome, no_cartao: r.no_cartao, data: r.data,
+      valor: Number(r.valor), descricao: r.descricao, ja_marcada: r.ja_marcada === true, fatura_paga_id: r.fatura_paga_id ?? null,
+      dias_de_diferenca: Number(r.dias), unico: r.da_linha === 1 && r.da_outra === 1,
+    });
+    porLinha.set(r.linha_id, lista);
+  }
+  return porLinha;
+}
+
+/**
+ * A fatura das duas pontas: a informada (do cartão do crédito), a que uma delas já
+ * tem (se for desse cartão) ou a mais provável do cartão. Nula se o cartão não
+ * tiver fatura perto.
+ */
+export async function faturaDoPar(
+  db: Consulta,
+  saida: { id: number; data_lancamento: string; valor: number | string; descricao: string | null; titular_id: number; fatura_paga_id: number | null },
+  credito: { cartao_conta_id: number; fatura_paga_id: number | null },
+  informada: number | null | undefined
+): Promise<number | null> {
+  if (informada === null) return null;
+  const { candidatas } = (await faturasCandidatas(db, [{ ...saida, so_cartao_id: credito.cartao_conta_id }])).get(saida.id)!;
+  if (informada !== undefined) return informada;
+  const doCartao = new Set(candidatas.map((c) => c.fatura_id));
+  for (const id of [saida.fatura_paga_id, credito.fatura_paga_id]) if (id !== null && doCartao.has(id)) return id;
+  if (credito.fatura_paga_id !== null) return credito.fatura_paga_id;
+  return candidatas[0]?.fatura_id ?? null;
 }
