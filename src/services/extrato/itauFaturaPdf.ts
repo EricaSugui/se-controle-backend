@@ -22,7 +22,49 @@ const FIM = /^(Total dos lan[cç]amentos atuais|Compras parceladas - pr[oó]xima
 /** Onde começa a coluna da direita. */
 const MEIO_DA_PAGINA = 345;
 
-export function ehItauFaturaPdf(itens: ItemPdf[]): boolean {
+/**
+ * Alguns PDFs da fatura chegam com espaços soltos no meio das palavras e dos números ("Lan çamen tos : co m pr as",
+ * "14 5,85", "10/ 09"). Aqui os rótulos fixos, as datas, os valores e o cartão voltam à forma de sempre; nas demais
+ * linhas só se juntam os números, e as descrições que o banco repete (parcela de refinanciamento, crédito do
+ * parcelamento, IOF) são refeitas. Um PDF sem esses espaços passa direto.
+ */
+const ROTULOS = new Map(
+  [
+    'Total desta fatura', 'Pagamentos efetuados', 'Lançamentos: compras e saques', 'Lançamentos: produtos e serviços',
+    'Lançamentos internacionais', 'Total dos lançamentos atuais', 'Compras parceladas - próximas faturas',
+    'Limites de crédito', 'Encargos cobrados nesta fatura', 'Total de encargos em R$', 'Titular',
+  ].map((r) => [r.replace(/\s+/g, '').toLowerCase(), r] as [string, string])
+);
+const DESCRICOES = new Map<string, string>([
+  ['parceladeref', 'PARCELA DE REF'], ['parceladerefinanciamento', 'PARCELA DE REFINANCIAMENTO'],
+  ['creditoporparcelament', 'CREDITO POR PARCELAMENT'], ['creditoporparcelamento', 'CREDITO POR PARCELAMENTO'],
+  ['iofrefinanciamentode', 'IOF REFINANCIAMENTO DE'], ['pagamentoviaconta', 'Pagamento via conta'],
+]);
+
+export function normalizarItauFaturaPdf(itens: ItemPdf[]): ItemPdf[] {
+  const semEspacos = (t: string) => t.replace(/\s+/g, '');
+  const solto = itens.some((i) => {
+    const rotulo = ROTULOS.get(semEspacos(i.texto).toLowerCase());
+    return rotulo !== undefined && rotulo !== i.texto;
+  });
+  if (!solto) return itens;
+  return itens.map((i) => {
+    const c = semEspacos(i.texto);
+    const rotulo = ROTULOS.get(c.toLowerCase());
+    if (rotulo) return { ...i, texto: rotulo };
+    const prazo = c.match(/^(Vencimento|Emiss[aã]o):(\d{2}\/\d{2}\/\d{4})$/);
+    if (prazo) return { ...i, texto: `${prazo[1]}: ${prazo[2]}` };
+    if (DATA_CURTA.test(c) || VALOR.test(c) || /^\d{4}\.X{4}\.X{4}\.\d{4}$/.test(c)) return { ...i, texto: c };
+    // descrição: junta os números partidos ("12/1 2", "10/ 09") e refaz as descrições conhecidas do banco
+    const juntada = i.texto.replace(/\/\s+/g, '/').replace(/(\d)\s+(?=[\d,])/g, '$1').replace(/(\d)\s+,/g, '$1,');
+    const m = semEspacos(juntada).match(/^(.*?)(\d{2}\/\d{2})?$/);
+    const conhecida = m ? DESCRICOES.get(m[1].toLowerCase()) : undefined;
+    return { ...i, texto: conhecida ? (m![2] ? `${conhecida} ${m![2]}` : conhecida) : juntada };
+  });
+}
+
+export function ehItauFaturaPdf(entrada: ItemPdf[]): boolean {
+  const itens = normalizarItauFaturaPdf(entrada);
   return (
     itens.some((i) => i.texto === 'Total desta fatura') &&
     itens.some((i) => i.texto === 'Pagamentos efetuados' || i.texto === 'Lançamentos: compras e saques') &&
@@ -47,7 +89,8 @@ function dataDe(itens: ItemPdf[], rotulo: RegExp): Date | null {
   return m ? new Date(Date.UTC(Number(m[3]), Number(m[2]) - 1, Number(m[1]))) : null;
 }
 
-export function lerItauFaturaPdf(itens: ItemPdf[]): LeituraExtrato {
+export function lerItauFaturaPdf(entrada: ItemPdf[]): LeituraExtrato {
+  const itens = normalizarItauFaturaPdf(entrada);
   const linhas: LinhaExtrato[] = [];
   const ilegiveis: LinhaIlegivel[] = [];
   const vencimento = dataDe(itens, /^Vencimento:\s*(\d{2})\/(\d{2})\/(\d{4})/);

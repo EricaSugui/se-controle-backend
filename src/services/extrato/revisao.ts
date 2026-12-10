@@ -801,7 +801,7 @@ function sugerir(
       return [{ origem: 'estorno', decisao: 'sem_lancamento', motivo: 'outro', nota: 'Virou compra parcelada' }];
     }
     // crédito pelo parcelamento da fatura: a fatura anterior foi parcelada, não paga
-    if (!saida && /PARCELAMENTO/.test(descricao)) {
+    if (!saida && /PARCELAMENT/.test(descricao)) {
       return [{ origem: 'fatura', decisao: 'sem_lancamento', motivo: 'fatura', nota: 'Parcelamento da fatura' }];
     }
     if (!saida && /(CANCELAMENTO|ESTORNO|DEVOLUCAO|REEMBOLSO)/.test(descricao)) {
