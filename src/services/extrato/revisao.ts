@@ -824,6 +824,10 @@ function sugerir(
   if (saida && ehPagamentoDeFatura(m)) {
     return [{ origem: 'fatura', decisao: 'sem_lancamento', motivo: 'fatura', nota: null }];
   }
+  // a entrada do parcelamento da fatura sai da conta corrente e vale como pagamento dela
+  if (saida && /ENTRADA DE PARCELAMENTO/.test(semAcento(m.acao))) {
+    return [{ origem: 'fatura', decisao: 'sem_lancamento', motivo: 'fatura', nota: 'Entrada do parcelamento da fatura' }];
+  }
   // 3. transferência para a própria titular, ou vinda de investimento
   if (ehParaATitular(m, nomeTitular) || (!saida && ehDeInvestimento(m))) {
     return [{ origem: 'transferencia', decisao: 'sem_lancamento', motivo: 'transferencia', nota: null }];
@@ -1063,13 +1067,19 @@ export async function registrarDecisao(
         // a parcela debitada da conta: só no empréstimo do banco, e daquela conta
         const numero = (entrada as { parcela?: unknown }).parcela;
         const idAntecipacao = (entrada as { antecipacao_id?: unknown }).antecipacao_id;
-        if (dividas[0].tipo !== 'banco' && dividas[0].tipo !== 'fatura') throw new ErroDecisao(400, 'Só o empréstimo do banco e o parcelamento de fatura têm parcela ligada ao extrato.');
-        if (dividas[0].cartao_conta_id !== movimento.cartao_conta_id) throw new ErroDecisao(400, 'Esta dívida é debitada de outra conta.');
         if ((entrada as { entrada?: unknown }).entrada === true) {
-          // a entrada do parcelamento, cobrada na fatura a vencer: não é parcela nem gasto novo
+          // a entrada do parcelamento é debitada da conta corrente (qualquer conta sua), não do cartão: vale como
+          // pagamento da fatura, não é parcela nem gasto novo
           if (dividas[0].tipo !== 'fatura') throw new ErroDecisao(400, 'Só o parcelamento de fatura tem entrada.');
           dividaEntrada = true;
-        } else if (idAntecipacao !== undefined && idAntecipacao !== null) {
+          const { rows: ent } = await db.query('SELECT entrada FROM dividas WHERE id = $1', [dividaId]);
+          if (ent[0]?.entrada !== null && ent[0]?.entrada !== undefined && Math.abs(Math.abs(Number(movimento.valor)) - Number(ent[0].entrada)) > 0.005) {
+            avisos.push('O valor da linha é diferente da entrada cadastrada na dívida.');
+          }
+        } else {
+        if (dividas[0].tipo !== 'banco' && dividas[0].tipo !== 'fatura') throw new ErroDecisao(400, 'Só o empréstimo do banco e o parcelamento de fatura têm parcela ligada ao extrato.');
+        if (dividas[0].cartao_conta_id !== movimento.cartao_conta_id) throw new ErroDecisao(400, 'Esta dívida é debitada de outra conta.');
+        if (idAntecipacao !== undefined && idAntecipacao !== null) {
           // a quitação antecipada: o pagamento de uma vez que encerrou parcelas
           if (!Number.isInteger(idAntecipacao) || (idAntecipacao as number) < 1) throw new ErroDecisao(400, 'antecipacao_id inválido');
           const { rows: qs } = await db.query('SELECT valor_pago FROM divida_antecipacoes WHERE id = $1 AND divida_id = $2', [idAntecipacao, dividaId]);
@@ -1085,6 +1095,7 @@ export async function registrarDecisao(
         dividaParcelaId = ps[0].id;
         if (Math.abs(Math.abs(Number(movimento.valor)) - Number(ps[0].valor)) > 0.005) {
           avisos.push('O valor da linha é diferente do valor da parcela.');
+        }
         }
         }
       }

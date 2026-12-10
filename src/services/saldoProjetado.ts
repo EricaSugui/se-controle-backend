@@ -158,7 +158,8 @@ export async function calcularSaldoProjetado(
       adicionarEvento(q.cartao_conta_id, { data: q.data, tipo: 'quitacao_divida', descricao: `Quitação do empréstimo ${q.descricao}`, valor: -Number(q.valor) });
     }
 
-    // - parcelamento de fatura: as parcelas (e a entrada) entram nas faturas do cartão e saem da conta no vencimento delas.
+    // - parcelamento de fatura: as parcelas entram nas faturas do cartão e saem da conta no vencimento delas; a entrada
+    //   sai da conta corrente no dia em que o banco a cobra.
     //   O juro, quando já virou despesa no cartão, já está na fatura: aqui vai só o principal. A fatura parcelada, se foi
     //   escolhida, sai pelo valor parcelado (mais a entrada) na leitura das faturas abaixo.
     const { rows: parcelasDeFatura } = await pool.query(
@@ -169,11 +170,11 @@ export async function calcularSaldoProjetado(
       [contaIds]
     );
     const entradasDeFatura = await pool.query(
-      `SELECT cc.conta_debito_id AS conta_id, cc.dia_fechamento, cc.dia_vencimento, d.descricao,
+      `SELECT COALESCE(mb.cartao_conta_id, cc.conta_debito_id) AS conta_id, d.descricao,
               to_char(COALESCE(mb.data_lancamento, d.entrada_data), 'YYYY-MM-DD') AS data, COALESCE(d.entrada, abs(mb.valor)) AS valor
          FROM dividas d JOIN cartoes_contas cc ON cc.id = d.cartao_conta_id
          LEFT JOIN movimentos_bancarios mb ON mb.divida_id = d.id AND mb.divida_entrada
-        WHERE d.tipo = 'fatura' AND cc.conta_debito_id = ANY($1) AND COALESCE(d.entrada, abs(mb.valor)) IS NOT NULL`,
+        WHERE d.tipo = 'fatura' AND COALESCE(mb.cartao_conta_id, cc.conta_debito_id) = ANY($1) AND COALESCE(d.entrada, abs(mb.valor)) IS NOT NULL`,
       [contaIds]
     );
     function adicionarNaFatura(f: { conta_id: number; dia_fechamento: number; dia_vencimento: number; data: string }, descricao: string, valor: number) {
@@ -184,7 +185,10 @@ export async function calcularSaldoProjetado(
       } catch { /* cartão com datas inválidas: fora da projeção */ }
     }
     for (const p of parcelasDeFatura) adicionarNaFatura(p, `Parcelamento de fatura ${p.descricao}`, Number(p.valor));
-    for (const e of entradasDeFatura.rows) adicionarNaFatura(e, `Entrada do parcelamento ${e.descricao}`, Number(e.valor));
+    // a entrada sai direto da conta corrente, no dia (não passa pela fatura do cartão)
+    for (const e of entradasDeFatura.rows) {
+      adicionarEvento(e.conta_id, { data: e.data, tipo: 'parcela_divida', descricao: `Entrada do parcelamento ${e.descricao}`, valor: -Number(e.valor) });
+    }
 
     // ± pagamentos de acerto vistos no extrato (valor e data da linha da conta)
     const { rows: acertos } = await pool.query(
