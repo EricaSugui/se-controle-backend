@@ -971,7 +971,7 @@ schemas:
         description: Com motivo divida numa saída, no lugar de parcela, a quitação antecipada da dívida paga por esta linha (avisos se o valor difere).
       entrada:
         type: boolean
-        description: Com motivo divida numa saída, no lugar de parcela e antecipacao_id, a entrada de um parcelamento de fatura cobrada na fatura a vencer (não é parcela nem gasto novo; uma por dívida; só dívida do tipo fatura).
+        description: Com motivo divida numa saída, no lugar de parcela e antecipacao_id, a entrada de um parcelamento de fatura debitada da conta corrente (qualquer conta sua; não é parcela nem gasto novo; uma por dívida; só dívida do tipo fatura).
       nota:
         type: string
         nullable: true

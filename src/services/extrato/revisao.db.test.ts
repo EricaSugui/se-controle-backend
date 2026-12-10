@@ -23,6 +23,7 @@ const PADARIA = '2026-08-13;Pagamento de Pix QR Code;PADARIA SOL LTDA;PIX QRS PA
 const FATURA = '2026-08-10;Pagamento de fatura;Fatura Paga Itau;FATURA PAGA ITAU UNICLAS;TEF;-320,00;';
 const PARA_MIM = '2026-08-11;Pix enviado;FULANA BELTRANA DE TAL;PIX TRANSF FULANA 11/08;PIX;-100,00;';
 const SALARIO = '2026-08-05;Entrada;PAGTO SALARIO;PAGTO SALARIO;CONTA_CORRENTE;3.000,00;';
+const ENTRADA = '2026-08-09;Entrada de parcelamento;Cartao;ENTRADA PARCELAMENTO CARTAO;CONTA_CORRENTE;-86,64;';
 const IOF = '2026-08-03;IOF limite da conta;BANCO;IOF LIMITE DA CONTA;CONTA_CORRENTE;-0,29;';
 
 descrever('revisão do extrato (banco real)', () => {
@@ -135,6 +136,13 @@ descrever('revisão do extrato (banco real)', () => {
       { origem: 'fatura', decisao: 'sem_lancamento', motivo: 'fatura', nota: null },
     ]);
     expect((await linha(lote, 'PIX TRANSF FULANA 11/08')).sugestoes[0]).toMatchObject({ origem: 'transferencia', motivo: 'transferencia' });
+  });
+
+  it('sugere "não é gasto" para a entrada do parcelamento, debitada da conta corrente', async () => {
+    const lote = await importar([ENTRADA]);
+    expect((await linha(lote, 'ENTRADA PARCELAMENTO CARTAO')).sugestoes).toEqual([
+      { origem: 'fatura', decisao: 'sem_lancamento', motivo: 'fatura', nota: 'Entrada do parcelamento da fatura' },
+    ]);
   });
 
   it('sugere despesa em "Impostos e taxas" para IOF e juros', async () => {
@@ -353,6 +361,17 @@ descrever('revisão do extrato (banco real)', () => {
       expect((await db.query('SELECT divida_entrada FROM movimentos_bancarios WHERE id = $1', [a.id])).rows[0].divida_entrada).toBe(false);
       const banco = await emprestimo();
       await expect(registrarDecisao(db, pessoaId, a.id, { motivo: 'divida', divida_id: banco, entrada: true })).rejects.toMatchObject({ status: 400 });
+    });
+
+    it('a entrada sai da conta corrente: vale numa conta que não é a do cartão e avisa se o valor difere da cadastrada', async () => {
+      const lote = await importar([ENTRADA]);
+      const cartao = (await db.query(`INSERT INTO cartoes_contas (nome, tipo, titular_id, dia_fechamento, dia_vencimento) VALUES ('Cartão', 'credito', $1, 20, 28) RETURNING id`, [pessoaId])).rows[0].id;
+      const divida = await emprestimo({ tipo: 'fatura', conta: cartao });
+      await db.query('UPDATE dividas SET entrada = 100, entrada_data = $2 WHERE id = $1', [divida, '2026-08-09']);
+      const l = await linha(lote, 'ENTRADA PARCELAMENTO CARTAO');
+      const r = await registrarDecisao(db, pessoaId, l.id, { motivo: 'divida', divida_id: divida, entrada: true });
+      expect(r.avisos.join(' ')).toMatch(/diferente da entrada/);
+      expect((await linha(lote, 'ENTRADA PARCELAMENTO CARTAO')).decisao).toMatchObject({ motivo: 'divida', divida_id: divida, divida_entrada: true });
     });
 
     it('o crédito do parcelamento é do cartão parcelado, não de outro', async () => {
