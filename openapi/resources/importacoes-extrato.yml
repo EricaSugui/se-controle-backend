@@ -41,9 +41,11 @@ paths:
           description: >
             Dados inválidos, conta incompatível (`codigo: conta_incompativel`)
             ou desativada, formato não reconhecido (`codigo:
-            formato_nao_reconhecido`, também para planilha com senha), PDF que
-            pede senha (`codigo: pdf_com_senha`) ou senha que não abriu o PDF
-            (`codigo: senha_incorreta`).
+            formato_nao_reconhecido`, também para planilha protegida num
+            formato que não se abre: .xls antigo ou .ods), arquivo que pede
+            senha (`codigo: pdf_com_senha`; desde 3.60.0 vale também para o
+            .xlsx protegido, como a fatura do BTG) ou senha que não abriu o
+            arquivo (`codigo: senha_incorreta`).
           content:
             application/json:
               schema:
@@ -1257,8 +1259,9 @@ schemas:
         nullable: true
         maxLength: 200
         description: >
-          Só para PDF protegido (fatura do Mercado Pago). Usada para abrir o
-          arquivo em memória; nunca é gravada nem registrada.
+          Para arquivo protegido: PDF (fatura do Mercado Pago) e, desde
+          3.60.0, planilha .xlsx (fatura do BTG). Usada para abrir o arquivo
+          em memória; nunca é gravada nem registrada.
       confirmar_titular:
         type: boolean
         description: Importa mesmo com o nome do arquivo diferente do titular da conta.

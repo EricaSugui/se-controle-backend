@@ -3,7 +3,9 @@
 // inclusive o de créditos, que não tem "Tipo de compra".
 
 import * as XLSX from 'xlsx';
-import { lerExtrato } from './index';
+import { lerExtrato, lerExtratoArquivo } from './index';
+import { abrirPlanilhaCifrada } from './planilhaCifrada';
+import { cifrarAgile, cifrarStandard } from './planilhaCifradaSintetica';
 
 type Linha = (string | number | Date | null)[];
 const d = (iso: string) => new Date(`${iso}T00:00:00`);
@@ -83,4 +85,32 @@ describe('fatura com senha', () => {
     const bytes = Buffer.from(CFB.write(cfb, { type: 'buffer' }));
     expect(() => lerExtrato(bytes)).toThrow(/protegido por senha/);
   });
+});
+
+describe.each([
+  ['Agile (a do BTG)', (b: Buffer, s: string) => cifrarAgile(b, s, 1000)],
+  ['Standard', cifrarStandard],
+] as const)('fatura com senha, formato %s, na importação', (_nome, cifrar) => {
+  const cifrada = cifrar(faturaBtg('xlsx'), 'Senha!123');
+
+  it('sem senha, pede a senha com o mesmo código do PDF', async () => {
+    await expect(lerExtratoArquivo(cifrada)).rejects.toMatchObject({ codigo: 'pdf_com_senha', message: expect.stringContaining('arquivo está protegido') });
+  });
+
+  it('com a senha errada, diz que não abriu', async () => {
+    await expect(lerExtratoArquivo(cifrada, { senha: 'outra' })).rejects.toMatchObject({ codigo: 'senha_incorreta' });
+  });
+
+  it('com a senha certa, lê a fatura como a sem senha', async () => {
+    const lido = await lerExtratoArquivo(cifrada, { senha: 'Senha!123' });
+    expect(lido.formato).toBe('btg_fatura');
+    expect(lido.fatura).toEqual({ vencimento: '2026-10-05', totalCentavos: 148682 });
+    expect(lido.linhas).toHaveLength(lerExtrato(faturaBtg('xlsx')).linhas.length);
+  });
+});
+
+it('planilha protegida maior que um segmento (4 KB) abre inteira', () => {
+  const grande = Buffer.from(Array.from({ length: 10000 }, (_, i) => i % 251));
+  expect(abrirPlanilhaCifrada(cifrarAgile(grande, 'x', 10), 'x').equals(grande)).toBe(true);
+  expect(abrirPlanilhaCifrada(cifrarStandard(grande, 'x'), 'x').equals(grande)).toBe(true);
 });

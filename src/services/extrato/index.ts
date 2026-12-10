@@ -10,7 +10,8 @@ import { ehItauPdf, lerItauPdf } from './itauPdf';
 import { lerItauTxt, ehItauTxt } from './itauTxt';
 import { atribuirChaves, decodificar } from './normalizar';
 import { ehPlanilhaComSenha } from './planilha';
-import { ehPdf, extrairItensPdf } from './pdf';
+import { ehPdf, extrairItensPdf, PdfComSenha } from './pdf';
+import { abrirPlanilhaCifrada, CifraNaoSuportada, ehPlanilhaCifrada, SenhaIncorreta } from './planilhaCifrada';
 import { ehMercadoPagoContaPdf, lerMercadoPagoContaPdf } from './mercadoPagoContaPdf';
 import { ehMercadoPagoPdf, lerMercadoPagoPdf } from './mercadoPagoPdf';
 import { ehNubankCsv, lerNubankCsv } from './nubank';
@@ -18,6 +19,11 @@ import { ehNubankCartaoCsv, lerNubankCartaoCsv } from './nubankCartao';
 import { ehNubankFaturaPdf, lerNubankFaturaPdf } from './nubankFaturaPdf';
 import { ehOfx, lerOfx } from './ofx';
 import { FormatoNaoReconhecido, type ExtratoLido, type LeituraExtrato } from './tipos';
+
+// Planilha protegida que não passa pela senha: lida sem senha (lerExtrato) ou
+// num formato de proteção que o Tenência não abre (.xls antigo, .ods).
+const MENSAGEM_PLANILHA_COM_SENHA =
+  'Este arquivo está protegido por senha. Abra no Excel ou no LibreOffice com a senha, salve uma cópia sem senha e importe a cópia.';
 
 type Leitor = {
   reconhece: (texto: string, bytes: Buffer) => boolean;
@@ -38,11 +44,7 @@ const LEITORES: Leitor[] = [
 export function lerExtrato(bytes: Buffer): ExtratoLido {
   const texto = decodificar(bytes);
   const leitor = LEITORES.find((l) => l.reconhece(texto, bytes));
-  if (!leitor && ehPlanilhaComSenha(bytes)) {
-    throw new FormatoNaoReconhecido(
-      'Este arquivo está protegido por senha. Abra no Excel ou no LibreOffice com a senha, salve uma cópia sem senha e importe a cópia.'
-    );
-  }
+  if (!leitor && ehPlanilhaComSenha(bytes)) throw new FormatoNaoReconhecido(MENSAGEM_PLANILHA_COM_SENHA);
   if (!leitor) throw new FormatoNaoReconhecido();
 
   const leitura = leitor.ler(texto, bytes);
@@ -54,7 +56,22 @@ export function lerExtrato(bytes: Buffer): ExtratoLido {
  * com a senha, se houver). É o que a rota de importação usa.
  */
 export async function lerExtratoArquivo(bytes: Buffer, opcoes: { senha?: string | null } = {}): Promise<ExtratoLido> {
-  if (!ehPdf(bytes)) return lerExtrato(bytes);
+  if (!ehPdf(bytes)) {
+    // .xlsx protegido (a fatura do BTG): pede a senha como o PDF e abre em memória
+    if (ehPlanilhaCifrada(bytes)) {
+      if (!opcoes.senha) throw new PdfComSenha('pdf_com_senha', 'planilha');
+      let aberta: Buffer;
+      try {
+        aberta = abrirPlanilhaCifrada(bytes, opcoes.senha);
+      } catch (err) {
+        if (err instanceof SenhaIncorreta) throw new PdfComSenha('senha_incorreta', 'planilha');
+        if (err instanceof CifraNaoSuportada) throw new FormatoNaoReconhecido(MENSAGEM_PLANILHA_COM_SENHA);
+        throw err;
+      }
+      return lerExtrato(aberta);
+    }
+    return lerExtrato(bytes);
+  }
   const itens = await extrairItensPdf(bytes, opcoes.senha);
   const leitor = [
     { reconhece: ehItauPdf, ler: lerItauPdf },

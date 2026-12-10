@@ -30,7 +30,7 @@ function decodificarBase64(valor: string): Buffer | null {
 router.post('/', autenticar, async (req, res, next) => {
   try {
     const pessoaId = (req as any).usuario.id;
-    // senha: só para abrir PDF protegido, em memória; nunca gravada nem logada
+    // senha: só para abrir arquivo protegido (PDF ou .xlsx), em memória; nunca gravada nem logada
     // nome_arquivo ainda pode vir (app antigo), mas não é lido nem gravado
     const { cartao_conta_id, nome_arquivo, conteudo_base64, senha, confirmar_titular } = req.body ?? {};
     if (senha !== undefined && senha !== null && (typeof senha !== 'string' || senha.length > 200)) {
