@@ -364,7 +364,7 @@ schemas:
           de crédito seu, com fechamento e vencimento, em cartao_conta_id; o juro vira despesa no cartão e o principal não é gasto).
       cartao_conta_id: { type: integer, nullable: true, description: "Tipo banco: conta de débito do titular. Tipo fatura: cartão de crédito do titular." }
       fatura_id: { type: integer, nullable: true, description: "Só no tipo fatura: a fatura do cartão que foi parcelada (opcional)" }
-      entrada: { type: number, nullable: true, description: "Só no tipo fatura: a entrada do parcelamento, debitada da conta corrente no dia da contratação, como pagamento da fatura (não faz parte do principal, que é o total menos a entrada). Exige entrada_data." }
+      entrada: { type: number, nullable: true, description: "Só no tipo fatura: a entrada do parcelamento, debitada da conta corrente no dia da contratação, como pagamento da fatura (o principal é o valor financiado, que já não inclui a entrada; a entrada não entra na conta dos juros e serve à projeção, que a tira da conta e abate da fatura parcelada junto com o principal). Exige entrada_data." }
       entrada_data: { type: string, format: date, nullable: true, description: "Data em que o banco debita a entrada da conta" }
       casa_id:
         type: integer
