@@ -126,7 +126,7 @@ descrever('projeção com empréstimo do banco (banco real)', () => {
       return { cartao, fatura };
     };
 
-    it('as parcelas entram na fatura do mês, a entrada na fatura a vencer e a fatura parcelada sai pelo que não foi parcelado', async () => {
+    it('as parcelas entram na fatura do mês, a entrada sai da conta no dia e a fatura parcelada sai pelo que não foi parcelado', async () => {
       const { cartao, fatura } = await cartaoComFatura();
       const id = (
         await db.query(
@@ -145,7 +145,7 @@ descrever('projeção com empréstimo do banco (banco real)', () => {
       // a fatura de janeiro (1000) foi toda parcelada (900 + entrada 100): não sai da conta
       expect(c.eventos.find((e) => e.tipo === 'fatura')).toBeUndefined();
       const porData = c.eventos.filter((e) => e.tipo === 'parcela_divida').map((e) => [e.data, e.valor]);
-      expect(porData).toEqual([['2050-01-28', -100], ['2050-02-28', -480], ['2050-03-28', -480]]);
+      expect(porData).toEqual([['2050-01-10', -100], ['2050-02-28', -480], ['2050-03-28', -480]]);
     });
 
     it('sem a fatura escolhida, nada é abatido', async () => {
