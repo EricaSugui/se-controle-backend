@@ -242,8 +242,93 @@ pessoa autorizou (gravado em `cartao_conta_gestores`). Só titular e autorizados
 a veem, com `saldo_atual`; os outros leem "Carteira de {nome}" na despesa. Dela
 só mudam o saldo de partida e a autorização. Saque e depósito à mão
 (`services/saqueEDeposito.ts`, `POST /transferencias`) são transferências sem
-linha de extrato. Ainda não: criar o saque a partir da linha do extrato, a
-projeção; a carteira fica fora de repasse e importação.
+linha de extrato. Desde a migration `1785300000053` (contrato 3.57.0): na revisão, a
+linha de saque (ou depósito em dinheiro) sugere a transferência para a carteira de
+quem é titular da conta, para o app com `carteira` em `X-App-Suporta`; cada correção
+do valor na mão entra em `ajustes_saldo_base` com a opção `carteira`
+(`GET /cartoes-contas/{id}/ajustes-da-carteira`); a projeção parte do valor na mão de
+agora. Desde a `1785300000054` (contrato 3.58.0), a forma com
+`formas_pagamento.aceita_carteira` (o Boleto) também pode sair da carteira. A
+carteira segue fora de repasse e importação.
+
+## Idempotência na criação (contrato 3.40.0)
+
+`services/idempotencia.ts` (migration `1785300000039`, tabela `requisicoes_idempotentes`). O app
+manda um UUID em `Idempotency-Key` nos POST de despesa, receita, acerto, saque e depósito, estorno,
+despesa e receita fixas e meta. A chave é gravada na mesma transação do lançamento: se ele falha, a
+chave não é consumida; um segundo envio simultâneo espera na chave primária e recebe a resposta
+guardada. Sem o cabeçalho, a rota funciona como antes. Registros com mais de 7 dias são apagados.
+
+## Acerto: fora da conta, quem pagou e substituir (contratos 3.41.0 a 3.43.0)
+
+- `acerto_despesas.contada` (migration `1785300000040`): a despesa que ficou fora da conta não
+  conta no snapshot e volta a entrar no próximo acerto; os avisos listam cada uma, por motivo.
+- `pagou_pessoa_id` e a tabela `acerto_despesa_partes` (`1785300000041`): o relatório (tela, PDF e
+  CSV) mostra quem lançou, quem pagou e a parte de cada pessoa. Acertos anteriores ficam sem esses dados.
+- `compras.substitui_compra_id` (`1785300000042`, `services/substituirCompra.ts`): a despesa já
+  acertada com valor errado é cancelada (estorno no próximo acerto) e uma nova, com o valor certo, a
+  substitui; o relatório junta o par em "era X, agora Y".
+
+## Compra paga por mais de um meio (contrato 3.46.0)
+
+`services/compraEmGrupo.ts` (migration `1785300000043`): uma despesa por meio, ligadas por
+`grupo_id`, cada uma com a própria conta (a regra "uma conta por despesa" continua). Editar e
+excluir pelo conjunto (`PUT /compras/grupos/:grupoId`). `services/juntarCompras.ts`: "Juntar com
+outra despesa" transforma despesas já lançadas num conjunto, com prévia; a principal manda nos campos
+comuns, e quem já entrou num acerto é recusada.
+
+## Dívidas (contratos 3.47.0 a 3.56.2)
+
+Rotas em `routes/dividas.ts` (migrations `1785300000044` a `…052`). Tipos: consignado, empréstimo do
+banco e parcelamento de fatura (com entrada opcional, que sai da conta corrente; o valor informado é o
+**financiado**). `calculoDivida.ts` deduz o juro pela tabela Price a partir do principal, do número e
+do valor das parcelas; `antecipacaoDivida.ts` faz a quitação antecipada total ou parcial, com prévia e
+desfazer. `jurosDeDivida.ts`: o juro de cada parcela vira despesa pessoal ("Juros e encargos") no
+vencimento, no primeiro acesso depois dele (middleware `jurosEmDia`, sem rotina agendada); o
+principal nunca vira despesa. Na revisão do extrato, a entrada pode ser o crédito da dívida e a saída
+a parcela; a projeção inclui as parcelas e abate a fatura parcelada.
+
+## Importação: planilha com senha e excluir uma importação (contrato 3.60.0)
+
+- `services/extrato/planilhaCifrada.ts`: abre em memória o .xlsx protegido (MS-OFFCRYPTO, formatos
+  Agile e Standard) com o `crypto` do Node e o leitor de contêiner do SheetJS. A senha nunca é
+  gravada nem registrada. O erro continua `pdf_com_senha`, para o app antigo pedir a senha.
+- `services/extrato/excluirImportacao.ts`: `GET /importacoes-extrato/{id}/exclusao` (prévia) e
+  `DELETE /importacoes-extrato/{id}`, numa transação. A linha pertence à conta, não à importação: só
+  saem as que vieram apenas nesta importação, com a decisão desfeita como no "desfazer"; as que vieram
+  também em outra ficam e passam a ter a outra como `primeira_importacao_id`. Os lançamentos ligados
+  saem junto se a pessoa escolher (acertada vira estorno).
+
+## Manutenção parcial (contrato 3.61.0)
+
+`services/manutencao.ts` (migration `1785300000055`, tabela `manutencao` de uma linha). Com
+`ativa = true`, toda gravação responde 503 com `codigo: "manutencao"` e a leitura continua; os
+juros em dia e o `/auth/me` deixam de gravar. `GET /health/manutencao` informa o estado para o app.
+Liga e desliga por SQL no Supabase (ver `docs/ambiente/release.md` no workspace).
+
+## Pagamento de fatura (contrato 3.62.0)
+
+`services/pagamentoDeFatura.ts` (migration `1785300000056`). Na linha com motivo `fatura`:
+
+- `fatura_paga_id` liga o pagamento à fatura que pagou (só com motivo `fatura`, por CHECK; quem zera
+  o motivo zera também as ligações). A revisão sugere a fatura pelo nome do cartão na descrição ou pelo
+  valor que falta, numa janela de 10 dias antes a 40 depois do vencimento.
+- A fatura soma os pagamentos (só saídas), a entrada da dívida e o valor financiado, e diz a situação:
+  aberta, paga em parte, paga, parcelada ou paga a mais (tolerância de R$ 0,10).
+  `GET /faturas/{id}` traz `pagamento`; `GET /faturas/{id}/pagamentos-para-ligar` lista o que ligar.
+- `par_pagamento_id`, no crédito do cartão, aponta para a saída da conta (índice único parcial). Par
+  sugerido: mesmo valor, até 5 dias, mesma pessoa titular; o crédito do parcelamento nunca faz par.
+  Decidir uma ponta marca a outra com a mesma fatura (a do cartão do crédito); desfazer volta as duas.
+- Ligar e soltar à mão: `GET /movimentos-bancarios/{id}/faturas-candidatas` e
+  `PUT /movimentos-bancarios/{id}/fatura`. Sem `fatura_id` ou `par_movimento_id` (app antigo), a
+  ligação existente fica.
+
+## Índices das chaves estrangeiras
+
+Migration `1785300000057`: índices nas chaves usadas em filtro ou junção, ou cuja linha mãe pode ser
+apagada (primeira importação da linha, fatura da dívida, repasse pendente, pagamento de acerto da
+transferência). As chaves de auditoria (`*_por_id`), a parte fiscal e as tabelas pequenas ficam sem
+índice de propósito; o lint `unindexed_foreign_keys` do Supabase continua apontando para elas.
 
 ## CPF na importação
 

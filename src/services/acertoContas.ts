@@ -105,8 +105,11 @@ interface Share {
 
 // Divide um valor em centavos conforme os percentuais, distribuindo a sobra
 // de arredondamento pelo método do maior resto — a soma das partes é sempre
-// exatamente o valor rateado.
-function ratear(valorCents: number, shares: Share[]): Map<number, number> {
+// exatamente o valor rateado. No empate de resto (50/50 de um valor ímpar), o
+// centavo vai para o menor id de pessoa, e não para quem veio primeiro na
+// lista: a despesa usa o combinado do mês e o estorno a cópia em
+// compra_pagadores, e as duas consultas não garantem a mesma ordem.
+export function ratear(valorCents: number, shares: Share[]): Map<number, number> {
   // estorno: rateia como a despesa e inverte o sinal, para o centavo que
   // sobrou ir para a mesma pessoa e o estorno total zerar
   if (valorCents < 0) return new Map([...ratear(-valorCents, shares)].map(([id, cents]) => [id, -cents]));
@@ -117,7 +120,7 @@ function ratear(valorCents: number, shares: Share[]): Map<number, number> {
 
   const ordemResto = brutos
     .map((b, i) => ({ i, resto: b - Math.floor(b) }))
-    .sort((a, b) => b.resto - a.resto);
+    .sort((a, b) => b.resto - a.resto || shares[a.i].pessoaId - shares[b.i].pessoaId);
   for (const { i } of ordemResto) {
     if (sobra <= 0) break;
     pisos[i] += 1;
