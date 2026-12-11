@@ -130,6 +130,10 @@ Railway não tem pré-deploy): `npm run db:backup:prod` antes, depois
 `main` faz deploy automático, então a migration vem **antes** do merge e
 precisa ser compatível com o código antigo. Passo a passo no roteiro de
 release do workspace (`se-controle-workspace`, `docs/ambiente/release.md`).
+Depois de aplicar, conferir na tabela `pgmigrations` (é a conferência que
+vale). Numa migration que mexe em tabelas em uso, ligar antes a manutenção
+parcial (tabela `manutencao`, desde a migration `1785300000055`): as
+gravações respondem 503 e a leitura continua.
 Toda tabela nova precisa de `ENABLE ROW LEVEL SECURITY` na própria
 migration (`src/migrations.rls.test.ts` falha se faltar).
 

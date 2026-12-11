@@ -2,8 +2,8 @@
 
 > Análise de 2026-07-25. A implementação atual também persiste um relatório
 > imutável a cada confirmação. Caso concreto que guiou o desenho: Casa da Mamãe —
-> Erica e irmã compartilham a gestão; o combinado é a irmã bancar 100%, e
-> ela reembolsa a Erica pelo que a Erica desembolsa. Às vezes atrasa, às
+> a autora e a irmã compartilham a gestão; o combinado é a irmã bancar 100%, e
+> ela reembolsa a autora pelo que a autora desembolsa. Às vezes atrasa, às
 > vezes acumula, e existe o cenário de adiantamento ("estou te enviando
 > 5000 para os gastos desse mês"). Implementa em código a regra já
 > documentada em `regra-rateio-custeio.md`.

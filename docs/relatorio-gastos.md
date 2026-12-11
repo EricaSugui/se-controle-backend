@@ -3,7 +3,7 @@
 > Análise de 2026-07-25. O endpoint e a tela correspondente já estão
 > implementados. Motivação: "para onde foi meu dinheiro" é pergunta
 > diferente da que o dashboard responde. Casos concretos que guiaram o
-> desenho: gastos da filha; comparar educação lançada como da Erica vs do
+> desenho: gastos da filha; comparar educação lançada como da autora vs do
 > marido; oportunidades de enxugamento.
 
 ## Endpoint
