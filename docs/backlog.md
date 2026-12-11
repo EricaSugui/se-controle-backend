@@ -1,14 +1,25 @@
 # Backlog — se-controle-backend
 
-> Atualizado em 2026-12-05. Fonte da verdade dos pendentes; as decisões já
+> Atualizado em 2026-12-10. Fonte da verdade dos pendentes; as decisões já
 > tomadas estão em `decisoes-superficie-api.md`.
 
 ## Entregue recentemente
 
-- 🟡 **Comprovante é de quem enviou, envio por grupo e CPF fora da importação** (2026-12-05,
-  contrato 3.34.0, **fora de PROD**; migration `1785300000031` e, depois dela,
+- ✅ **Pagamento de fatura, manutenção parcial, excluir importação, planilha com senha, boleto na
+  carteira e índices** (em PROD em 2026-12-10, #137 a #142, contrato 3.62.0, migrations `…054` a
+  `…057`). Ver `docs/architecture.md`.
+- ✅ **Carteira: saque no extrato, histórico do valor na mão e projeção** (em PROD em 2026-12-10,
+  #135/#136, contrato 3.57.0, migration `…053`).
+- ✅ **Idempotência, acerto (fora da conta, quem pagou, substituir), compra em mais de um meio e
+  dívidas** (em PROD em 2026-12-09, #122 a #128, contrato 3.56.0, migrations `…039` a `…052`; ajustes
+  das dívidas até 3.56.2 em 2026-12-10).
+- ✅ **Espaço por moeda e carteira de dinheiro vivo** (em PROD em 2026-12-08, contratos 3.38.0 e
+  3.39.0, migrations `…035` a `…038`); **conta com moeda e P6** (em PROD em 2026-12-06, migrations
+  `…032` a `…034`).
+- ✅ **Comprovante é de quem enviou, envio por grupo e CPF fora da importação** (2026-12-05,
+  contrato 3.34.0, em PROD; migration `1785300000031` e, depois dela,
   `mascararCpfImportado --aplicar`).
-- 🟡 **Relatório de acerto por período** (2026-12-05, contrato 3.33.0, **fora de PROD**, sem
+- ✅ **Relatório de acerto por período** (2026-12-05, contrato 3.33.0, em PROD, sem
   migration) — cada acerto confirmado mostra as contas do seu período; `docs/acerto-contas.md`.
 - ✅ **Transferências: pares, casos difíceis e repasse entre pessoas** (em PROD em 2026-12-05,
   contrato 3.32.0, migrations `1785300000028` a `…030`). Plano no workspace:
@@ -74,10 +85,10 @@
   GET /casas/:id/acerto (conta corrente entre pessoas) + POST/DELETE de
   pagamentos/adiantamentos; eixo competência|caixa com precedência
   casa→compra. Implementa em código a regra de `regra-rateio-custeio.md`.
-  Dados de produção: Karina criada (pessoa 39, admin da casa 2, inicialmente
-  sem e-mail). Quando o acesso for ativado, manter `auth.users.email` e
+  Dados de produção: a irmã da autora criada como pessoa (admin da casa,
+  inicialmente sem e-mail). Quando o acesso for ativado, manter `auth.users.email` e
   `pessoas.email` sincronizados antes de usar a recuperação de senha.
-  Combinado JUL-26 registrado (Karina 100 / Erica 0). **Frontend concluído**
+  Combinado JUL-26 registrado (irmã 100 / autora 0). **Frontend concluído**
   (PR #37 do se-controle-rn, jul/2026).
 - ✅ **Convites internos e por e-mail** (PR #50, contrato 3.9.x) — o
   backend decide o tipo consultando o Supabase Auth e vincula a pessoa já
