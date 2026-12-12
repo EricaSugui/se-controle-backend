@@ -145,9 +145,9 @@ describe('/auth/me', () => {
     query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [{ id: 6 }] });
     query.mockResolvedValue({ rows: [] }); // carteira: ainda sem país de residência
     const res = criarRes();
-    await handler(authRouter, '/me', 'get')({ usuario: { id: 1, nome: 'Erica' } }, res, jest.fn());
+    await handler(authRouter, '/me', 'get')({ usuario: { id: 1, nome: 'Ana' }, get: () => undefined }, res, jest.fn());
     expect(query.mock.calls[0][0]).toContain('INSERT INTO casas');
-    expect(res.json).toHaveBeenCalledWith({ id: 1, nome: 'Erica' });
+    expect(res.json).toHaveBeenCalledWith({ id: 1, nome: 'Ana', app_instalado: { iphone: null, ipad: null } });
   });
 });
 

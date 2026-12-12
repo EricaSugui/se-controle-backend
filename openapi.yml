@@ -5,7 +5,7 @@ info:
     API para gerenciar transações, receitas, metas e cadastros de apoio do controle financeiro familiar.
     Durante a manutenção parcial (desde 3.61.0), toda gravação responde 503 com codigo "manutencao"
     (ver GET /health/manutencao).
-  version: "3.62.0"
+  version: "3.63.0"
 
 servers:
   - url: http://localhost:3000

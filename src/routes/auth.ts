@@ -6,6 +6,7 @@ import { garantirCasaPessoal } from '../services/casaPessoal';
 import { garantirCarteira } from '../services/carteira';
 import { definirPaisDeResidencia } from '../services/paisDeResidencia';
 import { emManutencao } from '../services/manutencao';
+import { aberturasDoAppInstalado, aparelhoDoCabecalho, registrarAbertura } from '../services/appInstalado';
 import { ErroPaisDeResidencia } from '../services/moedaDoPais';
 
 const router = Router();
@@ -15,12 +16,17 @@ router.get('/me', autenticar, async (req, res, next) => {
     // Rede de segurança: quem tem login e ainda não tem espaço pessoal ganha
     // o seu aqui (o app chama /auth/me ao abrir). Idempotente.
     // Durante a manutenção, espera: a leitura não grava.
+    const usuario = (req as any).usuario;
+    // aberto pelo app instalado na tela de início (iPhone ou iPad): anota o dia
+    const aparelho = aparelhoDoCabecalho(req.get('X-App-Instalado'));
     if (!(await emManutencao())) {
-      await garantirCasaPessoal(pool, (req as any).usuario.id);
+      await garantirCasaPessoal(pool, usuario.id);
       // a carteira nasce depois que a pessoa diz onde mora (a moeda dela)
-      await garantirCarteira(pool, (req as any).usuario.id);
+      await garantirCarteira(pool, usuario.id);
+      if (aparelho) await registrarAbertura(pool, usuario.id, aparelho, usuario.fuso_horario);
     }
-    res.json((req as any).usuario);
+    // a web aberta pelo navegador usa para não sugerir a instalação a quem já tem o app
+    res.json({ ...usuario, app_instalado: await aberturasDoAppInstalado(pool, usuario.id) });
   } catch (err) {
     next(err);
   }

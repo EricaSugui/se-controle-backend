@@ -6,15 +6,47 @@ paths:
       description: >
         Também garante o espaço pessoal (Casa Pessoal) da pessoa: se ela
         ainda não tiver, ele é criado nesta chamada (idempotente).
+        O app aberto pela tela de início de um iPhone ou iPad (web instalada)
+        manda `X-App-Instalado`, e o back anota o dia por pessoa e tipo de
+        aparelho (fora da manutenção). Desde o contrato 3.63.0.
       security:
         - bearerAuth: []
+      parameters:
+        - name: X-App-Instalado
+          in: header
+          required: false
+          description: >
+            Tipo de aparelho em que o app instalado na tela de início foi aberto.
+            Outros valores são ignorados.
+          schema:
+            type: string
+            enum: [iphone, ipad]
       responses:
         "200":
           description: Dados da pessoa autenticada
           content:
             application/json:
               schema:
-                $ref: "./pessoas.yml#/schemas/Pessoa"
+                allOf:
+                  - $ref: "./pessoas.yml#/schemas/Pessoa"
+                  - type: object
+                    properties:
+                      app_instalado:
+                        type: object
+                        description: >
+                          Último dia (no fuso da pessoa) em que ela abriu o app
+                          instalado na tela de início, por tipo de aparelho; null
+                          se nunca. A web aberta pelo navegador usa para não sugerir
+                          a instalação a quem já tem o app naquele tipo de aparelho.
+                        properties:
+                          iphone:
+                            type: string
+                            format: date
+                            nullable: true
+                          ipad:
+                            type: string
+                            format: date
+                            nullable: true
         "401":
           $ref: "../components/responses.yml#/responses/NaoAutenticado"
         "403":
