@@ -323,6 +323,14 @@ Liga e desliga por SQL no Supabase (ver `docs/ambiente/release.md` no workspace)
   `PUT /movimentos-bancarios/{id}/fatura`. Sem `fatura_id` ou `par_movimento_id` (app antigo), a
   ligação existente fica.
 
+## App instalado no iPhone (contrato 3.63.0)
+
+`services/appInstalado.ts` (migration `1785300000058`, tabela `aberturas_app_instalado`, chave
+pessoa e tipo de aparelho `iphone`/`ipad`). O app aberto pelo ícone da tela de início manda
+`X-App-Instalado` no `GET /auth/me`, que grava o dia no fuso da pessoa (só avança; fica sem gravar em
+manutenção) e devolve `app_instalado: { iphone, ipad }` para o app decidir se mostra o cartão de
+instalar. Guarda só o tipo de aparelho, sem identificar o aparelho.
+
 ## Índices das chaves estrangeiras
 
 Migration `1785300000057`: índices nas chaves usadas em filtro ou junção, ou cuja linha mãe pode ser
